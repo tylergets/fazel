@@ -152,6 +152,24 @@ chmod u+w "$demo/data" "$demo/shell"
 cat "$demo/data/fazel-bin/"*number "$demo/shell/fazel-bin/result"
 ```
 
+Two more projects use an upstream [Python package manager](https://github.com/bazelbuild/examples/tree/b3cd1925b9623075a53a45cb82fc4df045d64275/bzlmod/utils/librarian).
+Its module extension selects book editions requested by several modules.
+The development dependency example excludes a transitive dev-only request,
+so the two projects select different editions. Keep the sibling directory
+layout used by `local_path_override`:
+
+```sh
+mkdir -p "$demo/utils"
+cp -R "$MODULE_BOOKS_SRC/../utils/librarian" "$demo/utils/"
+cp -R "$MODULE_BOOKS_SRC" "$demo/books"
+cp -R "$MODULE_DEV_SRC" "$demo/dev"
+chmod u+w "$demo/books" "$demo/dev"
+for dir in books dev; do
+  (cd "$demo/$dir" && "$fazel" build --stats //:all)
+  cat "$demo/$dir/fazel-bin/books"
+done
+```
+
 Five more workloads use [isolated upstream packages](flake.nix). Nix copies
 the BUILD files, `.bzl` files and sources unchanged, omitting unrelated
 workspace setup. The tests compare both FlatBuffers compilers, 46 objects and two headers,
@@ -177,6 +195,12 @@ the five targets above in one invocation. Across three rounds at `895c50b`,
 all nine artifacts matched. Median build time was **263 ms cold and 6 ms
 warm** with Fazel, versus **3.655 s and 3.446 s** with Bazel in batch mode.
 These timings exclude running the programs.
+
+The [module extension benchmarks](EXTENSIONS_BENCHMARKS.md) include
+running the upstream Python package manager. Across three rounds at
+`fe71e74`, the two projects took **84 and 90 ms cold**, versus **2.180
+and 2.128 s** for Bazel in batch mode. Both restored in **5 ms** with
+Fazel, versus **2.112 and 2.105 s** with Bazel.
 
 The [provider benchmarks](PROVIDERS_BENCHMARKS.md) took **127 ms cold and
 6 ms warm** for the three upstream examples. A separate synthetic graph
@@ -299,9 +323,10 @@ With this file in `docs/BUILD`, `fazel build //docs:manual` writes
 | --- | --- |
 | `build`, `run`, `test`, `//:all`, `//...`, `--jobs` | Query commands, test sharding and runfiles manifests |
 | `.bzl` macros, `native`, `glob`, `package`, `exports_files`, `alias`, `local_repository`, offline WORKSPACE `http_archive` | General WORKSPACE macros and network fetches |
-| `bazel_dep`, local registry version selection, `local_path_override`, `use_extension`, `use_repo` and offline `http_file` | Multiple compatibility levels, version overrides and extension tags |
+| `bazel_dep`, local registry version selection, `local_path_override`, `use_extension`, `use_repo` and offline `http_file` | Multiple compatibility levels and root version overrides |
+| `tag_class`, `module_ctx.modules`, dev dependencies, `repository_rule` attributes, `path(Label(...))`, `execute`, `read` and generated files | Label-valued tags, arbitrary host commands and generated symlinks |
 | Explicit `register_toolchains` labels, Linux x86-64 constraints, `ToolchainInfo` and `ctx.toolchains` | Toolchain patterns and cross-compilation |
-| Custom `rule` implementations with label, output, string and integer attributes, custom `provider` fields, `DefaultInfo(files=…)` and transitive file depsets | Applying aspects, provider initializers, non-file depsets and orders other than default and postorder |
+| Custom `rule` implementations with label, output, string, string list, boolean and integer attributes, custom `provider` fields, `DefaultInfo(files=…)` and transitive file depsets | Applying aspects, provider initializers, non-file depsets and orders other than default and postorder |
 | Starlark `executable` and `test` rules, `ctx.outputs.executable`, `DefaultInfo(executable=…, runfiles=…)`, `ctx.runfiles(files=…, transitive_files=…)` and `ctx.expand_location` with explicit targets | Runfiles symlink maps, `runfiles.merge` and full test attributes |
 | `ctx.actions.write`, `expand_template`, `declare_file`, `run_shell`, `run`, `args().add` and `add_all` | Parameter files, tree artifacts and full action APIs |
 | Native `py_binary`, `py_library` and `py_test` with local Python 3, Bazel 7's launcher and the `rules_python` 0.25.0 `py_binary` macro | Custom Python runtimes, zip launchers and full `rules_python` support |
@@ -352,9 +377,10 @@ For the same command, compilation mode, C++ flags and target list, Fazel checks 
 transitive BUILD and `.bzl` contents, glob results and package boundaries.
 An uncommitted change to a dependency can invalidate the graph.
 For external dependencies, Fazel also checks the repository declarations,
-registry metadata and patches, extension code and declared
-`repository_rule(environ = …)` values. A warm
-hit reuses generated BUILD files without rerunning the extension.
+registry metadata and patches, extension code, repository tool contents
+and declared `repository_rule(environ = …)` values. Generated repositories
+travel with the analysis graph. A fresh worker can restore their files
+from the HTTP cache without running the extension or its tools again.
 Within each request, packages that load the same macro reuse its compiled
 Starlark program. Globs share directory listings and skip unrelated subtrees.
 
@@ -414,6 +440,7 @@ nix develop -c go test -count=1 -v ./...          # Run tests with verbose outpu
 ./scripts/benchmark.sh --exec 3                   # Target and exec generators
 ./scripts/benchmark.sh --providers 3              # Provider examples and 2,048 libraries
 ./scripts/benchmark.sh --runtime 3                # Custom executables, tests and rules_cc
+./scripts/benchmark.sh --extensions 3             # Tagged module extensions and Python tools
 nix develop -c go test -run '^$' -bench '^BenchmarkMemory$' -benchtime=3x ./integration
 nix develop -c go test -run '^$' -bench '^BenchmarkSources$' -benchtime=5x ./integration
 ```
