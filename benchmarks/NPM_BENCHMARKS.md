@@ -1,15 +1,15 @@
 # Vitest npm imports with Bazel 9
 
-2026-12-14 18:44 UTC. Median seconds over 3 runs per tool and cache state. Each CLI invocation
+2026-12-14 18:52 UTC. Median seconds over 3 runs per tool and cache state. Each CLI invocation
 uses a fresh workspace from the sources pinned in [flake.lock](../flake.lock).
 Both tools use the [same lockfile](../integration/vitest/package-lock.json). The harness checks file type, relative path, SHA-256,
 executable bits and any symlink targets after every build.
 
 | Package | Products | Cache | Fazel (s) | Bazel (s) | Bazel / Fazel |
 | --- | ---: | --- | ---: | ---: | ---: |
-| rules_js npm_import + Vitest 3.2.6 | 103 | Cold | 0.842 | 4.926 | 5.85× |
-| rules_js npm_import + Vitest 3.2.6 | 103 | Warm disk | 0.028 | 3.508 | 124.55× |
-| rules_js npm_import + Vitest 3.2.6 | 103 | Package version edit | 0.407 | 3.053 | 7.50× |
+| rules_js npm_import + Vitest 3.2.6 | 103 | Cold | 0.857 | 3.944 | 4.60× |
+| rules_js npm_import + Vitest 3.2.6 | 103 | Warm disk | 0.028 | 2.718 | 95.95× |
+| rules_js npm_import + Vitest 3.2.6 | 103 | Package version edit | 0.130 | 2.740 | 21.02× |
 
 ## Stage medians (ms)
 
@@ -21,9 +21,9 @@ Separate medians exclude some process overhead and need not sum to wall time.
 
 | Package | Cache | Fazel analysis | Inputs | Execution | Bazel init + patterns | Bazel load + build |
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
-| rules_js npm_import + Vitest 3.2.6 | Cold | 779.405 | 3.125 | 54.885 | 1252.849 | 2503.923 |
-| rules_js npm_import + Vitest 3.2.6 | Warm disk | 16.637 | 3.667 | 4.822 | 1389.875 | 1013.201 |
-| rules_js npm_import + Vitest 3.2.6 | Package version edit | 390.500 | 3.674 | 16.078 | 1177.904 | 911.093 |
+| rules_js npm_import + Vitest 3.2.6 | Cold | 798.301 | 3.331 | 47.866 | 1017.678 | 2058.195 |
+| rules_js npm_import + Vitest 3.2.6 | Warm disk | 16.692 | 2.270 | 5.171 | 1043.337 | 837.697 |
+| rules_js npm_import + Vitest 3.2.6 | Package version edit | 107.190 | 1.357 | 16.185 | 1042.924 | 867.563 |
 
 ## Targets
 
