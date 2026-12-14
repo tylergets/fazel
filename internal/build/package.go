@@ -44,6 +44,7 @@ type rule struct {
 	shDeps                                           stringList
 	executable                                       bool
 	cc                                               *ccAttrs
+	custom                                           *customRule
 }
 
 func (r *rule) isTest() bool { return strings.HasSuffix(r.kind, "_test") || r.kind == "test_suite" }
@@ -101,6 +102,8 @@ func (a *analyzer) evaluate(pkg, filename string, data []byte) (map[string]*rule
 	}
 	env["native"] = starlarkstruct.FromStringDict(starlark.String("native"), env)
 	env["struct"] = starlark.NewBuiltin("struct", starlarkstruct.Make)
+	env["rule"] = starlark.NewBuiltin("rule", p.defineRule)
+	env["attr"] = attributes
 	env["cc_common"] = starlarkstruct.FromStringDict(starlark.String("cc_common"), nil)
 	p.env = env
 	thread := p.thread(filename, pkg)

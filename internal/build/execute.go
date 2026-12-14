@@ -101,6 +101,14 @@ func (e *executor) execute(ctx context.Context, a *action) (bool, error) {
 			}
 		}
 	}
+	// A terminal write needs neither a shell nor a private execution tree.
+	if a.Text != nil && len(a.Inputs) == 0 && len(e.files[a.Outputs[0]].producer.children) == 0 {
+		data := []byte(a.Text.Content)
+		if key != "" {
+			e.store.Put(key, data)
+		}
+		return false, e.publish(a, [][]byte{data}, "")
+	}
 	var dir string
 	if e.local {
 		root, err := e.openRoot()
@@ -159,23 +167,8 @@ func (e *executor) execute(ctx context.Context, a *action) (bool, error) {
 			return false, err
 		}
 	}
-	args := a.Args
-	if len(args) == 0 {
-		args = []string{"bash", "-e", "-o", "pipefail", "-c", a.Command}
-	}
-	tool, err := e.executable(args[0])
-	if err != nil {
+	if err := e.runAction(ctx, a, dir); err != nil {
 		return false, err
-	}
-	cmd := exec.CommandContext(ctx, tool, args[1:]...)
-	cmd.Dir = dir
-	cmd.Env = []string{e.pathEnv, "LC_ALL=C"}
-	if args[0] == "gcc" {
-		// GCC embeds PWD in DWARF. Keep debug objects location independent.
-		cmd.Env = append(cmd.Env, "PWD=/proc/self/cwd")
-	}
-	if log, err := cmd.CombinedOutput(); err != nil {
-		return false, fmt.Errorf("%w: %s", err, log)
 	}
 	files := make([][]byte, len(a.Outputs))
 	for i, name := range a.Outputs {
@@ -207,6 +200,42 @@ func (e *executor) execute(ctx context.Context, a *action) (bool, error) {
 		e.store.Put(key, encodeOutputs(files))
 	}
 	return false, e.publish(a, files, dir)
+}
+
+func (e *executor) runAction(ctx context.Context, a *action, dir string) error {
+	if text := a.Text; text != nil {
+		content := text.Content
+		if len(a.Inputs) > 0 {
+			data, err := os.ReadFile(filepath.Join(dir, a.Inputs[0]))
+			if err != nil {
+				return err
+			}
+			content = string(data)
+			for _, pair := range text.Substitutions {
+				content = strings.ReplaceAll(content, pair[0], pair[1])
+			}
+		}
+		return os.WriteFile(filepath.Join(dir, a.Outputs[0]), []byte(content), 0555)
+	}
+	args := a.Args
+	if len(args) == 0 {
+		args = []string{"bash", "-e", "-o", "pipefail", "-c", a.Command}
+	}
+	tool, err := e.executable(args[0])
+	if err != nil {
+		return err
+	}
+	cmd := exec.CommandContext(ctx, tool, args[1:]...)
+	cmd.Dir = dir
+	cmd.Env = []string{e.pathEnv, "LC_ALL=C"}
+	if args[0] == "gcc" {
+		// GCC embeds PWD in DWARF. Keep debug objects location independent.
+		cmd.Env = append(cmd.Env, "PWD=/proc/self/cwd")
+	}
+	if log, err := cmd.CombinedOutput(); err != nil {
+		return fmt.Errorf("%w: %s", err, log)
+	}
+	return nil
 }
 
 func (e *executor) publish(a *action, files [][]byte, dir string) error {

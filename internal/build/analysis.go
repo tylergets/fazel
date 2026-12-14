@@ -20,9 +20,10 @@ func (opts Options) binPrefix() string {
 
 type action struct {
 	Inputs, Outputs []string
-	Command         string   `json:",omitempty"`
-	Args            []string `json:",omitempty"`
-	Depfile         string   `json:",omitempty"`
+	Command         string      `json:",omitempty"`
+	Args            []string    `json:",omitempty"`
+	Depfile         string      `json:",omitempty"`
+	Text            *textAction `json:",omitempty"`
 }
 
 type graph struct {
@@ -356,6 +357,9 @@ func (a *analyzer) resolve(l label, from string) (target, error) {
 }
 
 func (a *analyzer) resolveRule(l label, r *rule) (target, error) {
+	if r.custom != nil {
+		return a.resolveCustom(l, r)
+	}
 	binPrefix := a.opts.binPrefix()
 	locations := make(map[label][]string)
 	get := func(labels []string, runtime bool) ([]string, error) {
