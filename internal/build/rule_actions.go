@@ -146,8 +146,14 @@ func (s *ruleActions) symlink(_ *starlark.Thread, _ *starlark.Builtin, args star
 		// Unlike target_file, target_path may point at a sibling output
 		// that isn't built. Preserve its spelling and don't add an edge.
 		resolved := path.Join(path.Dir(output.name), relative)
+		inside := strings.HasPrefix(resolved, s.analyzer.binPrefix())
+		if !inside {
+			repo := linkedRepository(output.name, relative)
+			r := s.analyzer.graph.Repositories[repo]
+			inside = repo != "" && r != nil && (r.Archive != nil || r.Generated != nil)
+		}
 		if target != nil || executable || relative == "" || path.IsAbs(relative) ||
-			!strings.HasPrefix(resolved, s.analyzer.binPrefix()) || resolved == output.name ||
+			!inside || resolved == output.name ||
 			(targetType != "" && targetType != "directory" && targetType != "file") {
 			return nil, fmt.Errorf("invalid unresolved symlink %s -> %q", output, relative)
 		}

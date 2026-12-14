@@ -93,6 +93,7 @@ type graph struct {
 	ExecPrefix        string              `json:",omitempty"`
 	Workspace         string              `json:",omitempty"`
 	Repositories      repositories        // an empty map still requires module and environment validation
+	RepoLinks         map[string]string   `json:",omitempty"` // output -> canonical external repository
 	RepoEnv           map[string]string   `json:",omitempty"`
 	RepoTools         map[string]string   `json:",omitempty"`
 	RepoWhich         map[string]string   `json:",omitempty"`
@@ -170,6 +171,14 @@ func (a *analyzer) materializeFiles(files []string) {
 		}
 		if act := a.producers[name]; act != nil && !act.emitted {
 			act.emitted = true
+			if act.LinkTarget != "" {
+				if repo := linkedRepository(name, act.LinkTarget); repo != "" {
+					if a.graph.RepoLinks == nil {
+						a.graph.RepoLinks = map[string]string{}
+					}
+					a.graph.RepoLinks[name] = repo
+				}
+			}
 			a.materializeFiles(act.Inputs)
 			a.graph.Actions = append(a.graph.Actions, *act)
 		}
@@ -519,7 +528,7 @@ func analyze(targets []string, store cache.Store, stats *Stats, opts Options) (g
 	if err != nil {
 		return graph{}, err
 	}
-	keyParts := []string{"graph-v72", runtime.GOOS, runtime.GOARCH, version, opts.Mode, opts.Command, os.Getenv("FAZEL_SCRIPT_SHELL"), ignoreDigest}
+	keyParts := []string{"graph-v73", runtime.GOOS, runtime.GOARCH, version, opts.Mode, opts.Command, os.Getenv("FAZEL_SCRIPT_SHELL"), ignoreDigest}
 	// Worktrees often build identical labels with different SDK versions.
 	// Keep their analysis records side by side rather than overwriting the
 	// last graph whenever a checkout changes the root module.

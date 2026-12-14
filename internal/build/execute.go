@@ -174,11 +174,11 @@ func (e *executor) execute(ctx context.Context, a *action, stageJobs int) (bool,
 	}
 	var dir string
 	if e.local {
-		root, err := e.openRoot()
+		var err error
+		dir, err = e.openRoot()
 		if err != nil {
 			return false, err
 		}
-		dir = root.Name()
 	} else {
 		var err error
 		dir, err = os.MkdirTemp("", "fazel-action-*")
@@ -186,6 +186,10 @@ func (e *executor) execute(ctx context.Context, a *action, stageJobs int) (bool,
 			return false, err
 		}
 		defer os.RemoveAll(dir)
+		dir, err = e.executionDir(dir)
+		if err != nil {
+			return false, err
+		}
 	}
 	if err := e.stageInputs(dir, a.Inputs, stageJobs); err != nil {
 		return false, err
@@ -319,26 +323,30 @@ func (e *executor) publishLink(a *action, key string, store cache.Store) (bool, 
 		}
 	}
 	dest := e.outputPath(name)
+	return hit, publishSymlink(target, dest)
+}
+
+func publishSymlink(target, dest string) error {
 	if previous, err := os.Readlink(dest); err == nil && previous == target {
-		return hit, nil
+		return nil
 	}
 	dir := filepath.Dir(dest)
 	if err := os.MkdirAll(dir, 0755); err != nil {
-		return false, err
+		return err
 	}
 	if err := os.Symlink(target, dest); !os.IsExist(err) {
-		return hit, err
+		return err
 	}
 	tmp, err := os.MkdirTemp(dir, ".fazel-link-")
 	if err != nil {
-		return false, err
+		return err
 	}
 	defer os.RemoveAll(tmp)
 	link := filepath.Join(tmp, "link")
 	if err := os.Symlink(target, link); err != nil {
-		return false, err
+		return err
 	}
-	return hit, os.Rename(link, dest)
+	return os.Rename(link, dest)
 }
 
 func (e *executor) stageInputs(dir string, names []string, jobs int) error {

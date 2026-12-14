@@ -364,7 +364,7 @@ func (e *executor) linkRunfiles(root, name string, manifest runfileManifest, sou
 		// relative target inside runfiles so Node sees the package's
 		// real directory and resolves dependencies from its siblings.
 		var target string
-		if in := e.files[file]; in != nil && in.producer != nil {
+		if in := e.files[file]; in != nil && in.producer != nil && e.repoLinks[file] == "" {
 			target = in.producer.a.LinkTarget
 		}
 		if target == "" {

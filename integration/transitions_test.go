@@ -41,12 +41,15 @@ load(":format.bzl", "formatter")
 exports_files(["bash.patch"])
 bazel_env(name = "env", tools = {"node": "$(NODE_PATH)"},
           toolchains = {"node": "@rules_nodejs//nodejs:toolchain_type", "local": ":sdk"})
-bazel_env(name = "dev", tools = {"format": ":formatter"})
+bazel_env(name = "dev", tools = {"format": ":formatter", "node": "$(NODE_PATH)"},
+          toolchains = {"node": "@rules_nodejs//nodejs:toolchain_type"})
 formatter(name = "formatter", data = ["version"],
           args = ["--mode=$(COMPILATION_MODE)", "$(location :version)", "two words", "\"don't\""])
 filegroup(name = "sdk", srcs = ["version"])
 genrule(name = "node_path", outs = ["node.path"], toolchains = ["@rules_nodejs//nodejs:toolchain_type"],
         cmd = "echo $(NODE_PATH) > $@")
+genrule(name = "node_link", srcs = [":env/toolchains/node"], outs = ["node.link"],
+        cmd = "readlink $< > $@")
 genrule(
     name = "report",
     srcs = [":env.genrule_or_toolchain.local"],
@@ -61,7 +64,7 @@ genrule(
 		return dir
 	}
 	ref := checkout()
-	targets := []string{"//:report", "//:dev", "//:env/tools/node", "//:node_path"}
+	targets := []string{"//:report", "//:dev", "//:env/tools/node", "//:node_path", "//:node_link"}
 	run(t, ref, os.Getenv("BAZEL_9"), bazel9Args(t.TempDir(), "build", targets...)...)
 	out, err := filepath.EvalSymlinks(filepath.Join(ref, "bazel-out"))
 	if err != nil {
@@ -80,8 +83,8 @@ genrule(
 				got[config+"/"+name] = file
 			}
 		}
-		if len(got) != 12 {
-			t.Fatalf("%s: expected twelve environment and selection products: %v", tool, got)
+		if len(got) != 17 {
+			t.Fatalf("%s: expected seventeen environment and selection products: %v", tool, got)
 		}
 		return got
 	}
@@ -101,6 +104,8 @@ genrule(
 	}
 	run(t, ref, "env", "BUILD_WORKSPACE_DIRECTORY="+ref, "bash", filepath.Join(out, "bazel_env-opt/bin/dev.sh"), "update-symlink")
 	wantOutput := tool(ref)
+	node := ".dev/toolchains/node/bin/nodejs/bin/node"
+	wantNode := run(t, ref, "sha256sum", node)
 	if !strings.Contains(wantOutput, "opt\nlocal SDK\n<--mode=opt>") || !strings.HasSuffix(wantOutput, "<user input>\n") {
 		t.Fatalf("unexpected Bazel tool output: %q", wantOutput)
 	}
@@ -109,25 +114,52 @@ genrule(
 	for _, warm := range []bool{false, true} {
 		dir, local := checkout(), t.TempDir()
 		flags := []string{"--remote-cache=" + remote.URL, "--remote-upload", "--repository_disable_download"}
+		if warm {
+			// A new worker can already have unrelated outputs. Adopting
+			// Bazel's physical bin depth must preserve them.
+			writeWorkspace(t, dir, map[string]string{"fazel-bin/previous": "keep\n"})
+		}
 		st := s.build(t, dir, local, append(flags, targets...)...)
 		// The upstream dev_all_tools action explicitly sets no-cache.
-		if st.Hit != warm || st.Executed+st.Restored != 11 || warm && (st.Restored != 10 || st.Evaluations != 0) {
+		if st.Hit != warm || st.Executed+st.Restored != 15 || warm && (st.Restored != 14 || st.Evaluations != 0) {
 			t.Fatalf("warm=%v: %+v", warm, st)
 		}
+		if warm {
+			previous := filepath.Join(dir, "fazel-bin/previous")
+			if b, err := os.ReadFile(previous); err != nil || string(b) != "keep\n" {
+				t.Fatalf("previous output lost: %q: %v", b, err)
+			}
+			if err := os.Remove(previous); err != nil {
+				t.Fatal(err)
+			}
+		}
 		compareProducts(t, want, products(dir, "fazel", filepath.Join(local, "repositories")))
-		t.Logf("twelve products match Bazel: %+v", st)
+		t.Logf("seventeen products match Bazel: %+v", st)
 		// Delete the installed tool's runfiles to exercise replacement from
 		// the run graph, including a separate worker with immediate cleanup.
 		if err := os.Remove(filepath.Join(dir, "fazel-out/bazel_env-opt/bin/dev/tools/format.runfiles/_main/format.sh")); err != nil {
 			t.Fatal(err)
 		}
+		strategy := "local"
+		if warm {
+			strategy = "isolated"
+		}
 		got := run(t, dir, s.binary, "run", "--cache-dir="+local, "--remote-cache="+remote.URL, "--remote-upload",
-			"--cleanup=immediate", "--repository_disable_download", "//:dev", "--", "print-path")
+			"--cleanup=immediate", "--spawn_strategy="+strategy, "--repository_disable_download", "//:dev", "--", "print-path")
 		if strings.TrimSpace(string(got)) != filepath.Join(dir, ".dev/bin") {
 			t.Fatalf("unexpected tool directory: %q", got)
 		}
 		if actual := tool(dir); actual != wantOutput {
 			t.Fatalf("installed tool: got %q, Bazel %q", actual, wantOutput)
+		}
+		if got := run(t, dir, "sha256sum", node); string(got) != string(wantNode) {
+			t.Fatalf("installed Node SDK: got %q, Bazel %q", got, wantNode)
+		}
+		// The upstream ELF interpreter isn't present in Nix's build sandbox.
+		if _, err := os.Stat("/lib64/ld-linux-x86-64.so.2"); err == nil {
+			if got := run(t, dir, "./.dev/bin/node", "--version"); string(got) != "v22.23.4\n" {
+				t.Fatalf("installed node version: %q", got)
+			}
 		}
 		t.Logf("installed tool matches Bazel: %q", wantOutput)
 	}

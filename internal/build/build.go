@@ -65,6 +65,7 @@ type task struct {
 
 type executor struct {
 	repos     repositories
+	repoLinks map[string]string
 	store     cache.Store
 	progress  Progress
 	messages  map[string]string
@@ -75,7 +76,7 @@ type executor struct {
 	pathEnv   string
 	platform  string
 	existing  bool
-	openRoot  func() (*os.File, error)
+	openRoot  func() (string, error)
 	staged    atomic.Int64
 }
 
@@ -109,6 +110,12 @@ func Run(targets []string, store cache.Store, opts Options) (Stats, error) {
 	e := executor{store: store, local: opts.Strategy == "local", binPrefix: opts.binPrefix(), files: make(map[string]*artifact, len(g.Sources)+len(g.Actions))}
 	e.prepareExecution()
 	e.repos = g.Repositories
+	e.repoLinks = g.RepoLinks
+	if len(e.repoLinks) != 0 {
+		if err := e.prepareRepoLinks(); err != nil {
+			return stats, err
+		}
+	}
 	e.progress, e.messages = opts.Progress, g.Messages
 	if g.WorkspaceStatus {
 		if err := e.workspaceStatus(); err != nil {
@@ -117,10 +124,13 @@ func Run(targets []string, store cache.Store, opts Options) (Stats, error) {
 	}
 	// Don't allocate an execution tree at all for a fully warm build.
 	var lease *os.File
-	e.openRoot = sync.OnceValues(func() (*os.File, error) {
+	e.openRoot = sync.OnceValues(func() (string, error) {
 		f, err := store.ExecRoot()
+		if err != nil {
+			return "", err
+		}
 		lease = f
-		return f, err
+		return e.executionDir(f.Name())
 	})
 	defer func() {
 		if lease != nil {

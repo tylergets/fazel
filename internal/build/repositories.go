@@ -200,6 +200,14 @@ func (g *graph) finishRepositories(c repositoryCache) error {
 			return err
 		}
 	}
+	// A directory symlink has no source-file input of its own, but its
+	// repository still has to be reconstructed on another worker.
+	for _, repo := range g.RepoLinks {
+		delete(ephemeral, repo)
+		if err := g.Repositories[repo].ensureFiles(c); err != nil {
+			return err
+		}
+	}
 	// Tool validation requires the actual executable and its mode.
 	for name := range g.RepoTools {
 		repo, _ := splitRepository(name)

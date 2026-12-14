@@ -964,12 +964,11 @@ loads the upstream 0.5.2 extension with uploads disabled, declares a
 `bazel_env.bzl` 0.11.1 environment and runs `//:format`. Loading this macro
 uses the SHA-512-pinned `rules_coreutils` 1.0.2 archive. A separate
 [integration test](integration/transitions_test.go) distinguishes a Node
-toolchain type from a concrete filegroup. It builds the `$(NODE_PATH)` launcher
-through the resolved `rules_nodejs` toolchain and runs a formatter environment
-with upstream `chmod` and `sha256sum` toolchains. Twelve products across five
-configurations match Bazel 9.3.3. A fresh HTTP worker restores ten actions and
-executes the upstream `no-cache` action. Repository-root symlinks for toolchain
-directories are still unsupported.
+toolchain type from a concrete filegroup. It builds a formatter and a
+`$(NODE_PATH)` launcher using upstream Node, `chmod` and `sha256sum` toolchains.
+Seventeen products across five configurations match Bazel 9.3.3, including
+the SDK directory links. A fresh HTTP worker restores fourteen actions and
+executes the upstream `no-cache` action.
 
 ## How cache reuse works
 
@@ -1031,8 +1030,10 @@ match their local metadata, including inode and change time. A downstream
 cache miss stages a verified copy from the record. `Args.add_all` and
 `add_joined` expand declared directory inputs into sorted file paths at
 that point. Use `expand_directories = False` to pass the directory itself.
-Relative links are separate outputs and keep their original spelling in
-runfiles.
+Relative links are separate outputs. For links to an external repository
+root, Fazel mirrors Bazel's directory depth under `fazel-out/.layout/` and
+points the corresponding bin directory there. The link keeps its original
+spelling while each checkout uses its own local repository cache.
 
 `Args.use_param_file` lets a tool read long argument lists from a file in
 the execution tree. Fazel uses Bazel's default 32 KiB command-line budget,
