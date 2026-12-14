@@ -518,7 +518,7 @@ func (s *ruleActions) run(_ *starlark.Thread, _ *starlark.Builtin, args starlark
 	if toolchain != nil {
 		switch toolchain.(type) {
 		case starlark.String, labelValue:
-			// Execution and target platforms are both Linux x86-64.
+			// All actions execute on the local Linux x86-64 platform.
 		default:
 			return nil, fmt.Errorf("expected a toolchain label, got %s", toolchain)
 		}

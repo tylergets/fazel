@@ -22,6 +22,9 @@ var (
 // alias of the host) for the configuration fingerprint.
 func (a *analyzer) platformOption(v starlark.Value) (starlark.Value, error) {
 	if list, ok := v.(*starlark.List); ok {
+		if list.Len() == 0 {
+			return a.settingDefault(platformsOption)
+		}
 		if list.Len() != 1 {
 			return nil, fmt.Errorf("expected one target platform, got %s", v)
 		}

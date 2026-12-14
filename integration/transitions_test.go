@@ -2,9 +2,66 @@ package integration_test
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
+
+// rules_go adds cgo_off even to linux_amd64. A toolchain that requires
+// the target's constraints on the execution platform cannot run there.
+func TestGoPlatformToolchains(t *testing.T) {
+	s := setup(t)
+	t.Setenv("USE_BAZEL_VERSION", "9.3.3")
+	checkout := func() string {
+		dir := vitestProject.checkout(t)
+		module, err := os.ReadFile(filepath.Join(dir, "MODULE.bazel"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		writeWorkspace(t, dir, map[string]string{
+			"MODULE.bazel": string(module) + `
+bazel_dep(name = "platforms", version = "1.1.0")
+bazel_dep(name = "rules_go", version = "0.65.0", repo_name = "io_bazel_rules_go")
+bazel_dep(name = "rules_cc", version = "0.2.30")
+bazel_dep(name = "rules_shell", version = "0.10.0")
+register_toolchains("//:local", "//:arm", "//:intel")`,
+			"types.bzl": `def _impl(ctx):
+    return [platform_common.ToolchainInfo(which = ctx.label.name)]
+impl = rule(implementation = _impl)
+def _report(ctx):
+    out = ctx.actions.declare_file("selected")
+    ctx.actions.write(out, "%s %s %s\n" % (ctx.toolchains["//:kind"].which, ctx.var["BINDIR"], ctx.var["TARGET_CPU"]))
+    return [DefaultInfo(files = depset([out]))]
+report = rule(implementation = _report, toolchains = ["//:kind"])`,
+			"BUILD": `load("@libtools//lib:transitions.bzl", "platform_transition_filegroup")
+load(":types.bzl", "impl", "report")
+exports_files(["bash.patch"])
+toolchain_type(name = "kind")
+impl(name = "host")
+impl(name = "cross_arm")
+impl(name = "cross_intel")
+toolchain(name = "local", toolchain_type = ":kind", toolchain = ":host", use_target_platform_constraints = True)
+toolchain(name = "arm", toolchain_type = ":kind", toolchain = ":cross_arm",
+          exec_compatible_with = ["@platforms//cpu:x86_64"], target_compatible_with = ["@platforms//cpu:aarch64"])
+toolchain(name = "intel", toolchain_type = ":kind", toolchain = ":cross_intel",
+          exec_compatible_with = ["@platforms//cpu:x86_64"], target_compatible_with = ["@platforms//cpu:x86_64"])
+report(name = "generate")
+platform_transition_filegroup(name = "amd64", target_platform = "@io_bazel_rules_go//go/toolchain:linux_amd64", srcs = [":generate"])
+platform_transition_filegroup(name = "arm64", target_platform = "@io_bazel_rules_go//go/toolchain:linux_arm64", srcs = [":generate"])
+genrule(name = "compare", srcs = [":amd64", ":arm64", ":generate"], outs = ["combined"], cmd = "cat $(SRCS) > $@")`,
+		})
+		return dir
+	}
+	ref, dir := checkout(), checkout()
+	run(t, ref, os.Getenv("BAZEL_9"), bazel9Args(t.TempDir(), "build", "//:compare")...)
+	s.build(t, dir, t.TempDir(), "--repository_disable_download", "//:compare")
+	bin, err := filepath.EvalSymlinks(filepath.Join(ref, "bazel-bin"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	compare(t, bin, dir, ".")
+}
 
 // Upstream's CPU split prints its results and indexes branches by name.
 // Make iteration order and combined native/Starlark fingerprints observable
@@ -42,7 +99,7 @@ def _split(settings, attr):
     if type(settings[platforms][0]) != "Label":
         fail("expected platform Label")
     return {k: {"//:flag": b, "//:names": n, "//:count": c, "//command_line_option:cpu": cpu,
-                platforms: ["//:worker"] if k == "worker" else settings[platforms]}
+                platforms: ["//:worker"] if k == "worker" else [] if k == "duplicate" else settings[platforms]}
             for k, b, n, c, cpu in [
                 ("bool", True, [], 7, "k8"), ("int", False, [], 1, "k8"),
                 ("list", False, ["a", "b"], 7, "k8"), ("cpu", False, [], 7, "x86"),

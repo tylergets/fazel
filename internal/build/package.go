@@ -776,10 +776,15 @@ func (p *loader) declare(_ *starlark.Thread, fn *starlark.Builtin, args starlark
 	if err := starlark.UnpackArgs(fn.Name(), args, omitNone(kwargs), params...); err != nil {
 		return nil, err
 	}
-	// The local execution and target platforms coincide. Bazel prohibits
-	// combining this shorthand with explicit platform constraints.
-	if useTargetPlatform && len(r.execConstraints)+len(r.targetConstraints) > 0 {
-		return nil, fmt.Errorf("%s: use_target_platform_constraints conflicts with explicit constraints", r.name)
+	if useTargetPlatform {
+		if len(r.execConstraints)+len(r.targetConstraints) > 0 {
+			return nil, fmt.Errorf("%s: use_target_platform_constraints conflicts with explicit constraints", r.name)
+		}
+		// The default target already matches the local execution platform.
+		// After a transition every target constraint must also hold on it.
+		for _, value := range p.a.platform {
+			r.execConstraints = append(r.execConstraints, labelValue{value}.String())
+		}
 	}
 	if properties != nil {
 		if _, err := stringDictAttr("exec_properties", "string_dict", properties); err != nil {

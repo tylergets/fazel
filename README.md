@@ -133,9 +133,11 @@ the eight tests. Upstream `js_run_binary` uses `Args.add_all(map_each=…)`
 for the output directory and passes a JavaScript launcher with its runfiles
 to `spawn_binary`. `bazel_lib`'s `output_files` selects the generated
 declaration from a `js_library` by checking and indexing its `types`
-output group. The test compares 824 products with Bazel 9. A fresh HTTP
-worker restores 154 actions. Editing the generator input reruns only its
-copy and the generator.
+output group. Its `platform_transition_filegroup` also selects the worker
+runtime for `//architect/composer/concept_sdk:file_runtime_build`. The test
+compares 826 products with Bazel 9, including the transitioned directory.
+A fresh HTTP worker restores 156 actions. Editing the generator input
+reruns only its copy and the generator.
 
 `TestPatchedVite` also loads `@npm//:vite/package_json.bzl` and patches
 Vite 7.3.8 through `npm_translate_lock`. The upstream `aspect_rules_ts`
@@ -155,8 +157,9 @@ reruns the source copy and compiler. The workspace registers upstream
 `@llvm//toolchain:all` from `llvm` 0.8.27 with `rules_cc` 0.2.30 and
 two local toolchains using `rules_venv` 0.40.0 and `rules_python` 2.5.2.
 The JavaScript tests and `TestGofumpt` also register `@tf_toolchains//:all`
-from `rules_tf` 0.0.10. The formatter test compares the entire `tf/def.bzl`
-after a two-hunk override against Bazel 9. These registrations don't require
+from `rules_tf` 0.0.10. The formatter gets the OpenTofu executable through
+`@tf_toolchains//:tofu`'s `DefaultInfo.files_to_run` and compares the entire
+`tf/def.bzl` after a two-hunk override against Bazel 9. These registrations don't require
 building LLVM, Python runners or Terraform. `TestPatchedVite` and `TestOxfmt`
 also load `aspect_gazelle_js` 2.0.0 and `rules_go` 0.65.0 before the JavaScript
 toolchains. This evaluates `@default_rust_toolchains//...` and
@@ -832,7 +835,9 @@ Fazel splits quoted arguments and passes them before any arguments after `--`.
 target `--cxxopt` flags. Changing the target mode can reuse these cached
 tools. The default configuration goes under `fazel-bin/`. Transitioned
 outputs use `fazel-out/<configuration>/bin/` so different variants of the
-same library can coexist. CPU transitions affect analysis; the C++ toolchain
+same library can coexist. `TestGoPlatformToolchains` compares toolchain
+selection, `BINDIR` and `TARGET_CPU` for the host and the `rules_go`
+`linux_amd64` and `linux_arm64` platforms against Bazel 9. The C++ toolchain
 only targets Linux x86-64.
 
 `ctx.actions.run` passes arguments directly to the executable. Tool runfiles

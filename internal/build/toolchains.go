@@ -243,7 +243,7 @@ func (a *analyzer) toolchainType(l label) (label, error) {
 }
 
 // Registration order breaks ties among toolchains compatible with the
-// current Linux x86-64 execution and target platforms.
+// local execution platform and the configured target platform.
 func (a *analyzer) toolchain(r *resolver, want label) (starlark.Value, error) {
 	if selected := a.selected[want]; selected != nil {
 		return selected, nil
