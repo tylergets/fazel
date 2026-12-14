@@ -18,7 +18,8 @@ import (
 )
 
 type downloadedFile struct {
-	File, SHA256 string
+	File, SHA256   string
+	NPM, Integrity string `json:",omitempty"`
 }
 
 func offlineAuth(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
@@ -78,7 +79,7 @@ func firstURL(v starlark.Value) (string, error) {
 	return urls[0], nil
 }
 
-// Resolve only pinned files in the offline distdir. npm uses SHA-512 SRI;
+// Resolve only pinned files. npm uses SHA-512 SRI;
 // also record a SHA-256 digest for local reconstruction and action keys.
 func (w *repoWork) download(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 	var urls, target starlark.Value
@@ -105,10 +106,6 @@ func (w *repoWork) download(_ *starlark.Thread, fn *starlark.Builtin, args starl
 		return nil, fmt.Errorf("invalid download URL for %s", output)
 	}
 	filename := path.Base(u.Path)
-	source, err := distPath(filename)
-	if err != nil {
-		return nil, err
-	}
 	if (digest == "") == (integrity == "") {
 		return nil, fmt.Errorf("download %s requires exactly one of sha256 and integrity", filename)
 	}
@@ -119,6 +116,14 @@ func (w *repoWork) download(_ *starlark.Thread, fn *starlark.Builtin, args starl
 		if err != nil {
 			return nil, err
 		}
+	}
+	pin := &downloadedFile{File: filename, NPM: npmURL(raw)}
+	if pin.NPM != "" {
+		pin.Integrity = integrity
+	}
+	source, err := pinnedPath(w.a.cacheDir, filename, pin.NPM, digest, integrity)
+	if err != nil {
+		return nil, err
 	}
 	src, err := os.Open(source)
 	if err != nil {
@@ -161,7 +166,8 @@ func (w *repoWork) download(_ *starlark.Thread, fn *starlark.Builtin, args starl
 	if w.downloads == nil {
 		w.downloads = map[string]*downloadedFile{}
 	}
-	w.downloads[output] = &downloadedFile{filename, sum}
+	pin.SHA256 = sum
+	w.downloads[output] = pin
 	return downloadResult(sum, integrity), nil
 }
 

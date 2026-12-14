@@ -865,6 +865,25 @@ func checkRulesJS(t *testing.T, p project, command string) {
 				}
 			}
 			t.Setenv("BAZEL_DISTDIR", dist)
+			if os.Getenv("FAZEL_FETCH_NPM") == "1" {
+				// A cold cache needs the missing tarball. Drop the expanded
+				// repositories to force an offline reconstruction from the pin.
+				local := t.TempDir()
+				for _, warm := range []bool{false, true} {
+					if warm {
+						if err := os.RemoveAll(filepath.Join(local, "repositories")); err != nil {
+							t.Fatal(err)
+						}
+						t.Setenv("FAZEL_FETCH_NPM", "")
+					}
+					fresh := p.checkout(t)
+					st := s.build(t, fresh, local, p.targets...)
+					if st.Hit != warm || st.Restored != p.expectedHits(warm) {
+						t.Fatalf("npm fetch warm=%v: %+v", warm, st)
+					}
+					compareProducts(t, want, p.products(t, filepath.Join(fresh, "fazel-bin")))
+				}
+			}
 			if st := s.build(t, other, primed, p.targets...); st.Hit || st.Executed != 2 || st.Restored != p.actions()-2 {
 				t.Fatalf("changed @vitest/pretty-format: %+v", st)
 			}

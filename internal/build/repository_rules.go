@@ -49,9 +49,10 @@ func (r *resolver) httpFile(prefix string) builtinFunc {
 		build := fmt.Sprintf(`package(default_visibility=["//visibility:public"])
 exports_files([%q])
 filegroup(name="file", srcs=[%q])`, filename, filename)
-		if executable || filename != "downloaded" {
+		npm := npmURL(urls[0])
+		if executable || filename != "downloaded" || npm != "" {
 			// Keep unselected platforms lazy and never chmod the distdir.
-			file := repoFile{Download: &downloadedFile{path.Base(u.Path), digest}}
+			file := repoFile{Download: &downloadedFile{File: path.Base(u.Path), SHA256: digest, NPM: npm}}
 			if executable {
 				file.Exec = 0111
 			}

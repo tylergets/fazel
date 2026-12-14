@@ -597,13 +597,13 @@ func (r *repository) materializeGenerated(cacheDir string) error {
 		return err
 	}
 	defer os.RemoveAll(temp)
-	if err := r.writeGenerated(temp, ""); err != nil {
+	if err := r.writeGenerated(temp, "", cacheDir); err != nil {
 		return err
 	}
 	return r.publish(temp)
 }
 
-func (r *repository) writeGenerated(dir, prefix string) error {
+func (r *repository) writeGenerated(dir, prefix, cacheDir string) error {
 	for name, file := range r.Generated {
 		name, ok := strings.CutPrefix(name, prefix)
 		if !ok {
@@ -617,8 +617,8 @@ func (r *repository) writeGenerated(dir, prefix string) error {
 			return err
 		}
 		mode := 0444 | file.Exec&0111
-		if file.Download != nil {
-			src, err := distPath(file.Download.File)
+		if pin := file.Download; pin != nil {
+			src, err := pinnedPath(cacheDir, pin.File, pin.NPM, pin.SHA256, pin.Integrity)
 			if err != nil {
 				return err
 			}

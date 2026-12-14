@@ -106,28 +106,21 @@ func (repos repositories) restore(cacheDir string, jobs int) error {
 		if src := repo.Archive; src != nil && !repo.archiveReady(cacheDir) {
 			// Start the largest archives first so other workers can finish
 			// the smaller ones while a large dependency is unpacking.
-			file, err := distPath(src.File)
-			if err != nil {
-				return err
-			}
-			info, err := os.Stat(file)
-			if err != nil {
-				return err
-			}
-			size := info.Size()
-			for _, part := range src.Additional {
+			var size int64
+			for _, part := range append([]*archiveSource{src}, src.Additional...) {
 				if part == nil {
 					return fmt.Errorf("invalid additional archive")
 				}
 				filename, err := distPath(part.File)
-				if err != nil {
-					return err
+				if err == nil {
+					if info, err := os.Stat(filename); err == nil {
+						size += info.Size()
+						continue
+					}
 				}
-				info, err := os.Stat(filename)
-				if err != nil {
-					return err
-				}
-				size += info.Size()
+				// A missing distfile may be fetched by the extraction worker.
+				// Keep network I/O out of the serial scheduling pass.
+				size += 1 << 20
 			}
 			pending = append(pending, extraction{repo, size})
 		} else if repo.Generated != nil {

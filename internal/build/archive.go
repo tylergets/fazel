@@ -26,6 +26,7 @@ import (
 type archiveSource struct {
 	File, SHA256, Prefix string
 	Integrity            string `json:",omitempty"`
+	NPM                  string `json:",omitempty"`
 	CanonicalID          string `json:",omitempty"`
 	Format               string `json:",omitempty"`
 	PatchStrip           int
@@ -42,7 +43,7 @@ func pinnedArchive(raw, digest, integrity, prefix, format string) (*archiveSourc
 	if err != nil || !validPath(path.Base(u.Path)) || prefix != "" && !fs.ValidPath(prefix) {
 		return nil, fmt.Errorf("invalid archive URL or strip_prefix: %q, %q", raw, prefix)
 	}
-	source := &archiveSource{File: path.Base(u.Path), Prefix: prefix}
+	source := &archiveSource{File: path.Base(u.Path), Prefix: prefix, NPM: npmURL(raw)}
 	if integrity != "" {
 		if digest != "" {
 			return nil, fmt.Errorf("specify only one of sha256 and integrity")
@@ -249,11 +250,12 @@ func (r *repository) extractArchive(jobs int) error {
 			return err
 		}
 	}
-	if err := src.unpack(dest, jobs); err != nil {
+	cacheDir := path.Dir(base)
+	if err := src.unpack(dest, cacheDir, jobs); err != nil {
 		return err
 	}
 	if len(src.Additional) > 0 {
-		if err := src.unpackAdditional(temp, jobs); err != nil {
+		if err := src.unpackAdditional(temp, cacheDir, jobs); err != nil {
 			return err
 		}
 	}
@@ -311,7 +313,7 @@ func (r *repository) extractArchive(jobs int) error {
 // A rules_ts repository adds one archive per native platform. Reserve
 // disjoint directories before starting workers; never traverse a symlink
 // from the primary archive or overwrite one of its members.
-func (src *archiveSource) unpackAdditional(dir string, jobs int) error {
+func (src *archiveSource) unpackAdditional(dir, cacheDir string, jobs int) error {
 	for i, part := range src.Additional {
 		if part == nil || !validPath(part.Output) {
 			return fmt.Errorf("invalid additional archive destination")
@@ -338,12 +340,12 @@ func (src *archiveSource) unpackAdditional(dir string, jobs int) error {
 	workers := max(1, min(jobs, 8, len(src.Additional)))
 	return parallelInputs(len(src.Additional), workers, func(i int) error {
 		part := src.Additional[i]
-		return part.unpack(path.Join(dir, part.Output), jobs/workers)
+		return part.unpack(path.Join(dir, part.Output), cacheDir, jobs/workers)
 	})
 }
 
-func (src *archiveSource) unpack(dest string, jobs int) error {
-	file, err := distPath(src.File)
+func (src *archiveSource) unpack(dest, cacheDir string, jobs int) error {
+	file, err := pinnedPath(cacheDir, src.File, src.NPM, src.SHA256, src.Integrity)
 	if err != nil {
 		return err
 	}
