@@ -25,14 +25,22 @@ func TestJSRunBinary(t *testing.T) {
 		dir := p.checkout(t)
 		writeWorkspace(t, dir, map[string]string{
 			"BUILD": strings.ReplaceAll(string(build), `data = [":lib",`, `data = ["//architect/datum:main_types", ":lib",`),
-			"architect/datum/BUILD": `load("@aspect_rules_js//js:defs.bzl", "js_binary", "js_run_binary")
+			"architect/datum/BUILD": `load("@aspect_rules_js//js:defs.bzl", "js_binary", "js_library", "js_run_binary")
+load("@libtools//lib:output_files.bzl", "output_files")
 js_binary(name = "generator", entry_point = "generate.mjs")
 js_run_binary(
-    name = "main_types",
+    name = "generate",
     tool = ":generator",
     srcs = ["name.txt"],
     args = ["$(execpath name.txt)", "$@"],
     outs = ["main.d.ts"],
+)
+js_library(name = "declarations", srcs = [":generate"])
+output_files(
+    name = "main_types",
+    target = ":declarations",
+    output_group = "types",
+    paths = ["architect/datum/main.d.ts"],
     visibility = ["//visibility:public"],
 )`,
 			"architect/datum/name.txt": "Datum\n",

@@ -5,7 +5,6 @@ import (
 	"slices"
 
 	"go.starlark.net/starlark"
-	"go.starlark.net/starlarkstruct"
 )
 
 // Keep transitive sets as a DAG. A library forwarding its dependencies
@@ -57,7 +56,7 @@ func newFileSet(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kw
 			var kind string
 			switch v := item.(type) {
 			case *ruleFile:
-			case *starlarkstruct.Struct:
+			case providerInstance:
 				p, ok := v.Constructor().(*provider)
 				if !ok || p.key == "" {
 					return nil, fmt.Errorf("expected exported provider in depset")

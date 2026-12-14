@@ -79,7 +79,12 @@ def _manifest(ctx):
     direct = ctx.attr.tool[platform_common.ToolchainInfo]
     ctx.actions.write(out, ctx.attr.exec_properties["Pool"] + ":" + direct.mode + ":" + ctx.toolchains["//:type"].mode + ":" + ",".join(entries))
     ctx.actions.write(unused, "not requested")
-    return [DefaultInfo(files = depset([unused])), OutputGroupInfo(index = depset([out]))]
+    groups = OutputGroupInfo(index = depset([out]), docs = [])
+    if type(groups) != "OutputGroupInfo" or len(groups) != 2 or list(groups) != ["docs", "index"]:
+        fail("unexpected output groups", groups)
+    if "docs" not in groups or "missing" in groups or groups["index"].to_list() != [out]:
+        fail("incorrect group lookup", groups)
+    return [DefaultInfo(files = depset([unused])), groups]
 manifest = rule(implementation = _manifest, attrs = {
     "deps": attr.label_keyed_string_dict(),
     "tools": attr.string_keyed_label_dict(providers = [platform_common.ToolchainInfo]),

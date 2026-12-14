@@ -132,7 +132,7 @@ func (p *provider) construct(args starlark.Tuple, kwargs []starlark.Tuple) (star
 			}
 			groups[name] = group
 		}
-		return starlarkstruct.FromStringDict(p, groups), nil
+		return &outputGroups{p, groups}, nil
 	}
 	for _, pair := range kwargs {
 		name, ok := starlark.AsString(pair[0])
@@ -141,6 +141,51 @@ func (p *provider) construct(args starlark.Tuple, kwargs []starlark.Tuple) (star
 		}
 	}
 	return starlarkstruct.FromKeywords(p, kwargs), nil
+}
+
+type providerInstance interface {
+	starlark.HasAttrs
+	Constructor() starlark.Value
+}
+
+// Unlike ordinary structs, OutputGroupInfo supports dynamic group names.
+// Keep the depsets lazy even when a rule enumerates all available groups.
+type outputGroups struct {
+	ctor   *provider
+	groups starlark.StringDict
+}
+
+func (g *outputGroups) Constructor() starlark.Value { return g.ctor }
+func (*outputGroups) Type() string                  { return "OutputGroupInfo" }
+func (g *outputGroups) String() string              { return record("struct", g.groups).String() }
+func (g *outputGroups) Freeze()                     { g.groups.Freeze() }
+func (*outputGroups) Truth() starlark.Bool          { return true }
+func (*outputGroups) Hash() (uint32, error)         { return 0, fmt.Errorf("unhashable: OutputGroupInfo") }
+func (g *outputGroups) Len() int                    { return len(g.groups) }
+func (g *outputGroups) AttrNames() []string         { return g.groups.Keys() }
+func (g *outputGroups) Attr(name string) (starlark.Value, error) {
+	return g.groups[name], nil
+}
+func (g *outputGroups) Has(key starlark.Value) (bool, error) {
+	name, ok := starlark.AsString(key)
+	return ok && g.groups[name] != nil, nil
+}
+func (g *outputGroups) Iterate() starlark.Iterator {
+	names := make(starlark.Tuple, len(g.groups))
+	for i, name := range g.AttrNames() {
+		names[i] = starlark.String(name)
+	}
+	return names.Iterate()
+}
+func (g *outputGroups) Get(key starlark.Value) (starlark.Value, bool, error) {
+	name, ok := starlark.AsString(key)
+	if !ok {
+		return nil, false, fmt.Errorf("output group names must be strings, got %s instead", key.Type())
+	}
+	if group := g.groups[name]; group != nil {
+		return group, true, nil
+	}
+	return nil, false, fmt.Errorf("output group %s not present", name)
 }
 
 func defineProvider(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
@@ -271,7 +316,7 @@ func (t *target) acceptProviders(result starlark.Value) error {
 	}
 	hasDefault := false
 	for item := range starlark.Elements(items) {
-		info, ok := item.(*starlarkstruct.Struct)
+		info, ok := item.(providerInstance)
 		if !ok {
 			return fmt.Errorf("expected provider instance, got %s", item.Type())
 		}

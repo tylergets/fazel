@@ -862,7 +862,7 @@ py_binary(name = "builder", srcs = ["builder.py"])`,
 			"BUILD": `load("@npm//:vite/package_json.bzl", vite_bin = "bin")
 load("@aspect_rules_ts//ts:defs.bzl", "ts_project")
 ` + strings.ReplaceAll(read("BUILD"), `data = [":lib",`, `data = [":compile", ":lib",`) + `
-ts_project(name = "compile", srcs = ["src/add.ts"], tsconfig = "tsconfig.json", transpiler = "tsc")
+ts_project(name = "compile", srcs = ["src/add.ts"], deps = [":lib"], tsconfig = "tsconfig.json", transpiler = "tsc")
 `,
 		})
 		registerGazelle(t, dir, true)

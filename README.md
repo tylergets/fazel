@@ -131,7 +131,9 @@ nix develop -c env FAZEL_TEST_NETWORK=1 go test -count=1 -v -run '^TestNodeRelea
 `TestJSRunBinary` adds a shared `//architect/datum:main_types` generator to
 the eight tests. Upstream `js_run_binary` uses `Args.add_all(map_each=…)`
 for the output directory and passes a JavaScript launcher with its runfiles
-to `spawn_binary`. The test compares 824 products with Bazel 9. A fresh HTTP
+to `spawn_binary`. `bazel_lib`'s `output_files` selects the generated
+declaration from a `js_library` by checking and indexing its `types`
+output group. The test compares 824 products with Bazel 9. A fresh HTTP
 worker restores 154 actions. Editing the generator input reruns only its
 copy and the generator.
 
@@ -140,7 +142,8 @@ Vite 7.3.8 through `npm_translate_lock`. The upstream `aspect_rules_ts`
 3.9.2 extension reads TypeScript 7.0.2's extracted `package.json`, adds
 20 pinned native packages and generates `@npm_typescript`'s BUILD file
 from a template. An upstream `ts_project` validates the configuration and
-compiles `src/add.ts`. All eight Vitest targets import the compiled JavaScript
+compiles `src/add.ts`, checking its `js_library` dependency for the
+`transitive_typecheck` output group. All eight Vitest targets import the compiled JavaScript
 in both loader modes and set `exec_properties` on `js_test`. Repository
 rules read the root-relative patch `//:3rdparty/vite/vite.patch` even
 though `3rdparty/vite` has its own BUILD file. Ordinary target dependencies
