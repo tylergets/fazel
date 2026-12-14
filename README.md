@@ -290,10 +290,19 @@ Run `nix develop -c python3 scripts/benchmark_staging.py --rounds 3` to
 compare isolated and shared staging, then measure deferred cleanup separately.
 
 The [memory benchmark](integration/memory_test.go) builds 128 files of 2 MiB
-and feeds them into a final action. Across three runs with eight workers,
-Fazel’s median peak RSS was **75.2 MiB** cold and **65.3 MiB** on an unchanged
-rebuild. This measures the Fazel process alone. The benchmark checks all
-129 files against Bazel after each build.
+and feeds them into a final action. Streaming large outputs reduced peak
+memory in all three scenarios. These are medians over five alternating
+rounds with eight workers. RSS covers the Fazel process alone. All 129
+files matched Bazel after each build.
+
+| Workspace and cache | Peak RSS before → after | Wall time before → after |
+| --- | ---: | ---: |
+| Fresh, cold | 77.27 → 14.88 MiB | 198.4 → 174.7 ms |
+| Fresh, warm disk | 49.29 → 13.30 MiB | 72.25 → 62.12 ms |
+| Unchanged, warm disk | 81.47 → 13.38 MiB | 89.05 → 48.85 ms |
+
+To reproduce at `8ef65fc`, set `FAZEL_BENCHMARK_BASELINE` to the absolute
+path of a binary from `fe71e74` and run `BenchmarkMemory` below.
 
 With 256 MiB of **source inputs** instead, parallel hashing and bounded
 buffering reduced median cold time from 519 ms to 265 ms and unchanged
@@ -393,6 +402,12 @@ Up to eight workers hash sources, respecting `--jobs`. Fazel retains up to
 32 MiB of small source files for staging. Larger files are streamed and
 checked again when an action needs a staged copy.
 
+With local execution, single-output actions stream files of 1 MiB or more
+between the execution tree, cache and checkout. An existing file can stay
+in place if its mode, size and checksum match. The HTTP server accepts
+records up to 4 GiB including the checksum, verifies uploads as they arrive
+and publishes them atomically.
+
 For C and C++, Fazel uses GCC dependency files to track the headers read by
 each translation unit. Editing an unused header can reuse the object. Changing
 the set of declared paths forces a fresh check because a new header can change
@@ -441,7 +456,7 @@ nix develop -c go test -count=1 -v ./...          # Run tests with verbose outpu
 ./scripts/benchmark.sh --providers 3              # Provider examples and 2,048 libraries
 ./scripts/benchmark.sh --runtime 3                # Custom executables, tests and rules_cc
 ./scripts/benchmark.sh --extensions 3             # Tagged module extensions and Python tools
-nix develop -c go test -run '^$' -bench '^BenchmarkMemory$' -benchtime=3x ./integration
+nix develop -c go test -run '^$' -bench '^BenchmarkMemory$' -benchtime=5x ./integration
 nix develop -c go test -run '^$' -bench '^BenchmarkSources$' -benchtime=5x ./integration
 ```
 
