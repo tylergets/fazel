@@ -149,6 +149,16 @@ func TestSingleVersionOverride(t *testing.T) {
 bazel_dep(name="external_test_repo", version="0.0.0", dev_dependency=True)
 local_path_override(module_name="external_test_repo", path="./lib/tests/external_test_repo")
 local_path_override(module_name="shared", path="./unused")
+# Protobuf 36.2 pins unpublished development dependencies to archives.
+bazel_dep(name="rules_fuzzing", version="0.5.3", dev_dependency=True)
+archive_override(
+    module_name="rules_fuzzing",
+    integrity="sha256-CCdEIsQ4NBbfX5gpQ+QNWBQfdJwJAIu3gEQO7OaxE+Q=",
+    strip_prefix="rules_fuzzing-0.5.3",
+    urls=["https://github.com/bazelbuild/rules_fuzzing/archive/v0.5.3.tar.gz"],
+)
+git_override(module_name="dev_git", remote="https://example.invalid/dev", commit="abcd")
+multiple_version_override(module_name="dev_multi", versions=["1.0", "2.0"])
 `
 	add("bridge", "0.9", deps, nil)
 	// Neither requested version of shared exists. The root pin must take

@@ -656,6 +656,10 @@ With `bazel_dep(repo_name = None, ...)`, a version participates in selection
 only when another dependency brings that module into the graph. The declaration
 doesn't introduce a repository name.
 
+Only the root module's overrides apply. Dependencies such as Protobuf 36.2
+can declare `archive_override` for their own development tools without
+requiring downstream builds to fetch those archives.
+
 A root `single_version_override` pins direct and transitive requests before
 Fazel reads registry metadata. It also accepts a local `file://` registry and
 root patch labels with `patch_strip`. Changes to `MODULE.bazel` in those patches

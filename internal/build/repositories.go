@@ -295,11 +295,6 @@ func (r *resolver) declarations(m *module, repo, filename string, data []byte) e
 			if err := unpack(key, &name, "path", &dir); err != nil {
 				return nil, err
 			}
-			// Only the root module controls overrides. Dependencies may
-			// refer to development checkouts absent from their releases.
-			if repo != "" {
-				return starlark.None, nil
-			}
 			if dir == "" || !validRepo(name) {
 				return nil, fmt.Errorf("invalid local repository @%s", name)
 			}
@@ -388,16 +383,27 @@ func (r *resolver) declarations(m *module, repo, filename string, data []byte) e
 				r.toolchains = append(r.toolchains, text)
 			}
 		case "single_version_override":
-			if repo == "" {
-				return starlark.None, r.singleVersionOverride(args, kwargs)
-			}
+			return starlark.None, r.singleVersionOverride(args, kwargs)
+		default:
+			return nil, fmt.Errorf("%s is not supported in the root module", fn.Name())
 		}
 		return starlark.None, nil
 	}
 	env := starlark.StringDict{}
 	names := []string{"workspace", "local_repository", "register_toolchains"}
 	if path.Base(filename) == "MODULE.bazel" {
-		names = []string{"module", "bazel_dep", "local_path_override", "use_extension", "use_repo", "use_repo_rule", "register_toolchains", "single_version_override"}
+		names = []string{"module", "bazel_dep", "use_extension", "use_repo", "use_repo_rule", "register_toolchains"}
+		// Dependency MODULE files can override their own dev checkouts,
+		// archives and extension imports. Only the root's overrides apply.
+		override := call
+		if repo != "" {
+			override = func(*starlark.Thread, *starlark.Builtin, starlark.Tuple, []starlark.Tuple) (starlark.Value, error) {
+				return starlark.None, nil
+			}
+		}
+		for _, name := range []string{"local_path_override", "single_version_override", "archive_override", "git_override", "multiple_version_override", "inject_repo", "override_repo"} {
+			env[name] = starlark.NewBuiltin(name, override)
+		}
 	}
 	for _, name := range names {
 		env[name] = starlark.NewBuiltin(name, call)
