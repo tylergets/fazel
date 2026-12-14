@@ -81,6 +81,9 @@ func (types *toolchainRequirements) Unpack(v starlark.Value) error {
 			mandatory = bool(m.Truth())
 		}
 		name, ok := starlark.AsString(item)
+		if l, isLabel := item.(labelValue); isLabel {
+			name, ok = l.String(), true
+		}
 		if !ok {
 			return fmt.Errorf("expected toolchain label or config_common.toolchain_type")
 		}

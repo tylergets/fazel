@@ -129,7 +129,7 @@ func (p *loader) deferRule(fn *starlark.Builtin, kwargs []starlark.Tuple, err er
 func (a *analyzer) newLoader(pkg string) *loader {
 	p := &loader{a: a, pkg: pkg, rules: make(map[string]*rule), conditions: make(map[string]bool), modules: make(map[string]starlark.StringDict)}
 	env := starlark.StringDict{}
-	for _, kind := range []string{"filegroup", "genrule", "alias", "sh_binary", "sh_test", "sh_library", "py_binary", "py_library", "py_test", "test_suite", "cc_library", "cc_binary", "cc_test", "toolchain"} {
+	for _, kind := range []string{"filegroup", "genrule", "alias", "sh_binary", "sh_test", "sh_library", "py_binary", "py_library", "py_test", "test_suite", "cc_library", "cc_binary", "cc_test", "java_binary", "toolchain"} {
 		env[kind] = starlark.NewBuiltin(kind, p.declare)
 	}
 	for _, name := range []string{"package", "licenses", "exports_files", "config_setting", "select", "glob", "package_name", "repository_name"} {
@@ -141,11 +141,18 @@ func (a *analyzer) newLoader(pkg string) *loader {
 	env["py_runtime"] = starlark.NewBuiltin("py_runtime", func(_ *starlark.Thread, _ *starlark.Builtin, _ starlark.Tuple, _ []starlark.Tuple) (starlark.Value, error) {
 		return nil, fmt.Errorf("custom py_runtime is unsupported")
 	})
+	// rules_java re-exports both proto rules from java:defs.bzl.
+	for _, name := range []string{"java_proto_library", "java_lite_proto_library"} {
+		env[name] = starlark.NewBuiltin(name, func(_ *starlark.Thread, fn *starlark.Builtin, _ starlark.Tuple, _ []starlark.Tuple) (starlark.Value, error) {
+			return nil, fmt.Errorf("%s is unsupported", fn.Name())
+		})
+	}
 	env["native"] = starlarkstruct.FromStringDict(starlark.String("native"), env)
 	env["aspect"] = starlark.NewBuiltin("aspect", defineAspect)
-	for _, name := range []string{"PyInfo", "PyRuntimeInfo", "OutputGroupInfo", "CcInfo", "CcToolchainConfigInfo", "DebugPackageInfo"} {
+	for _, name := range []string{"PyInfo", "PyRuntimeInfo", "JavaInfo", "JavaPluginInfo", "OutputGroupInfo", "CcInfo", "CcToolchainConfigInfo", "DebugPackageInfo"} {
 		env[name] = &provider{key: name}
 	}
+	env["java_common"] = record("java_common", starlark.StringDict{"JavaRuntimeInfo": &provider{key: "JavaRuntimeInfo"}})
 	env["struct"] = starlark.NewBuiltin("struct", starlarkstruct.Make)
 	env["rule"] = starlark.NewBuiltin("rule", p.defineRule)
 	env["transition"] = starlark.NewBuiltin("transition", defineTransition)
@@ -335,6 +342,8 @@ func (p *loader) declare(_ *starlark.Thread, fn *starlark.Builtin, args starlark
 		params = append(params, "build_setting_default", &r.actual)
 	case "test_suite":
 		params = append(params, "tests?", &r.tests)
+	case "java_binary":
+		params = append(params, "main_class?", &r.main)
 	case "sh_library", "sh_binary", "sh_test", "py_library", "py_binary", "py_test":
 		params = append(params, "deps?", &r.runtimeDeps)
 		if r.kind == "py_binary" || r.kind == "py_test" {
@@ -353,7 +362,7 @@ func (p *loader) declare(_ *starlark.Thread, fn *starlark.Builtin, args starlark
 		var env *starlark.Dict
 		params = append(params, "size?", &size, "timeout?", &timeout, "flaky?", &flaky, "shard_count?", &shards, "env?", &env)
 	}
-	if r.kind == "sh_binary" || r.kind == "py_binary" || r.kind == "cc_binary" || strings.HasSuffix(r.kind, "_test") {
+	if r.kind == "sh_binary" || r.kind == "py_binary" || r.kind == "cc_binary" || r.kind == "java_binary" || strings.HasSuffix(r.kind, "_test") {
 		params = append(params, "args?", &r.args)
 	}
 	params = append(params, "visibility??", &r.visibility, "tags?", &r.tags, "data?", &r.data, "testonly?", &testonly, "features?", &features)

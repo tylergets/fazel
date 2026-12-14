@@ -38,7 +38,16 @@
       moduleArchive = module:
         let source = builtins.fromJSON (builtins.readFile "${registry}/modules/${module}/source.json");
         in download source.url source.integrity;
+      # rules_java 7.11.1's remote_java_tools extension, shared with Bazel.
+      javaArchive = download "https://mirror.bazel.build/bazel_java_tools/releases/java/v13.8/java_tools-v13.8.zip"
+        "sha256-IkKH7ytYF5U5LL2LG59DBtEau5W7pB6nKBDMnHhypfg=";
+      javaTools = pkgs.runCommand "fazel-java-tools-13.8" {} ''
+        mkdir "$out"
+        ${pkgs.unzip}/bin/unzip -j ${javaArchive.path} java_tools/JavaBuilder_deploy.jar \
+          java_tools/turbine_direct_binary_deploy.jar -d "$out"
+      '';
       distdir = pkgs.linkFarm "bazel-7-distdir" ([
+        javaArchive
         (archive "bazel-skylib" "1.6.1" "sha256-nziIakBUjG6WwQa3UvJCEw7hGqoGila6flb0UR8z5PI=")
         (archive "rules_cc" "0.0.9" "sha256-IDeHW5pEVtzkp50RKorohbvEqtlo5lh9ym5k86CQDN8=")
         (archive "rules_python" "0.24.0" "sha256-CoADsEQpTXhArH2dc+7wXWzraC11FngaTsYu6zRwJXg=")
@@ -53,11 +62,16 @@
         "rules_foreign_cc/0.9.0" "google_benchmark/1.8.2"
         "bazel_skylib/1.7.1" "platforms/0.0.10" "glog/0.5.0" "gflags/2.2.2"
         "platforms/0.0.11" "sqlite3/3.49.1"
+        "rules_java/7.11.1" "rules_proto/5.3.0-21.7" "abseil-cpp/20230802.1"
       ]);
       bazelTools = pkgs.runCommand "fazel-bazel-tools" {} ''
         mkdir -p "$out/tools"
         cp ${bazelSrc}/src/MODULE.tools "$out/MODULE.bazel"
         cp -R ${bazelSrc}/tools/{sh,python,windows} "$out/tools/"
+        mkdir -p "$out/tools/jdk"
+        sed '1c#!${scriptBash}/bin/bash' \
+          ${bazelSrc}/src/main/java/com/google/devtools/build/lib/bazel/rules/java/java_stub_template.txt \
+          > "$out/tools/jdk/java_stub_template.txt"
         mkdir -p "$out/tools/cpp"
         cp ${bazelSrc}/tools/cpp/BUILD.tools "$out/tools/cpp/BUILD"
         cp ${bazelSrc}/tools/cpp/toolchain_utils.bzl "$out/tools/cpp/"
@@ -90,6 +104,8 @@
         BAZEL_REGISTRY = "${registry}";
         FAZEL_BAZEL_TOOLS = "${bazelTools}";
         FAZEL_PYTHON = "${pkgs.python3}/bin/python3";
+        FAZEL_JAVA_HOME = pkgs.jdk21_headless.home;
+        FAZEL_JAVA_TOOLS = "${javaTools}";
         MODULE_DATA_SRC = "${examples}/bzlmod/03-introduce_dependencies_with_module_extension";
         MODULE_SHELL_SRC = "${examples}/bzlmod/04-local_config_and_register_toolchains";
         FAZEL_TOOL_PATH = toolPath;
@@ -98,6 +114,7 @@
         MODULE_RE2_SRC = "${re2Modules}";
         MODULE_GENERATORS_SRC = "${generators}/rules";
         MODULE_TRANSITIONS_SRC = "${generators}/configurations";
+        MODULE_JAVA_SRC = "${generators}/java-tutorial";
         MODULE_LOGGING_SRC = "${generators}/bzlmod/01-depend_on_bazel_module";
         # Run the three targets in SQLite's upstream BCR presubmit as a consumer.
         MODULE_SQLITE_SRC = pkgs.writeTextDir "MODULE.bazel" ''
@@ -150,6 +167,8 @@
             --prefix PATH : "${pkgs.patch}/bin" \
             --set FAZEL_SCRIPT_SHELL "${env.FAZEL_SCRIPT_SHELL}" \
             --set FAZEL_PYTHON "${env.FAZEL_PYTHON}" \
+            --set FAZEL_JAVA_HOME "${env.FAZEL_JAVA_HOME}" \
+            --set FAZEL_JAVA_TOOLS "${javaTools}" \
             --set FAZEL_BAZEL_TOOLS "${bazelTools}"
         '';
         meta.mainProgram = "fazel";

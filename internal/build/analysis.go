@@ -167,6 +167,7 @@ type analyzer struct {
 	opts     Options
 	settings starlark.StringDict
 	vars     *starlark.Dict
+	java     *javaToolchain
 	prefix   string
 }
 
@@ -376,7 +377,7 @@ func analyze(targets []string, store cache.Store, stats *Stats, opts Options) (g
 	if err != nil {
 		return graph{}, err
 	}
-	keyParts := []string{"graph-v28", opts.Mode, opts.Command, os.Getenv("FAZEL_SCRIPT_SHELL"), ignoreDigest}
+	keyParts := []string{"graph-v29", opts.Mode, opts.Command, os.Getenv("FAZEL_SCRIPT_SHELL"), ignoreDigest}
 	if len(opts.Cxxopts) > 0 {
 		keyParts = append(keyParts, cache.Key("cxxopt", opts.Cxxopts))
 	}
@@ -667,6 +668,8 @@ func (a *analyzer) resolveRule(l label, r *rule) (target, error) {
 		return target{files: srcs, runfiles: runtimeFiles}, nil
 	case "py_binary", "py_test":
 		return a.python(l, r.main, srcs, runtimeFiles)
+	case "java_binary":
+		return a.compileJava(l, r, srcs, runtimeFiles)
 	case "sh_binary", "sh_test":
 		if len(srcs) != 1 {
 			return target{}, fmt.Errorf("expected one script")

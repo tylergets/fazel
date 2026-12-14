@@ -48,6 +48,8 @@ var loggingProject = project{"Bzlmod glog + gflags b3cd192", "MODULE_LOGGING_SRC
 var sqliteProject = project{"SQLite 3.49.1", "MODULE_SQLITE_SRC",
 	[]string{"@sqlite3//:sqlite3", "@sqlite3//:shell", "@sqlite3//:sqlite3ext"}, 5}
 
+var javaProject = project{"Bazel Java tutorial b3cd192", "MODULE_JAVA_SRC", []string{"//:all"}, 8}
+
 var extensionProjects = []project{
 	{"Bzlmod package manager b3cd192", "MODULE_BOOKS_SRC", []string{"//:all"}, 1},
 	{"Bzlmod development dependencies b3cd192", "MODULE_DEV_SRC", []string{"//:all"}, 1},
@@ -97,6 +99,9 @@ func (p project) compareExec() bool {
 }
 
 func (p project) actions() int {
+	if p.src == javaProject.src {
+		return 4 // compile and run DumpPlatformClassPath, JavaBuilder, launcher
+	}
 	if p.name == generatorProject.name || p.src == "BAZEL_SRC" || p.src == variablesProject.src {
 		return p.count - 1 // two generated sources share one action
 	}
@@ -126,6 +131,12 @@ func (p project) bazelTargets() []string {
 	}
 	if p.src == sqliteProject.src {
 		args = append(args, "--distdir="+filepath.Join(os.Getenv("BAZEL_REGISTRY"), "modules/sqlite3/3.49.1/overlay"))
+	}
+	if p.src == javaProject.src {
+		args = append(args, "--repo_env=JAVA_HOME="+os.Getenv("FAZEL_JAVA_HOME"),
+			"--java_runtime_version=local_jdk", "--tool_java_runtime_version=local_jdk",
+			"--java_language_version=17", "--tool_java_language_version=17",
+			"--distdir="+filepath.Join(os.Getenv("BAZEL_REGISTRY"), "modules/abseil-cpp/20230802.1/patches"))
 	}
 	return append(args, p.buildArgs()...)
 }
@@ -214,6 +225,19 @@ func (p project) scan(t testing.TB, root, workspace string) map[string]fingerpri
 			return err
 		}
 		if entry.IsDir() {
+			if p.src == javaProject.src && name == "external/rules_java~/toolchains/platformclasspath_classes" && filepath.Base(root) == "bazel-bin" {
+				// Bazel protects this tree artifact even from TempDir cleanup.
+				dir, err := filepath.EvalSymlinks(filepath.Join(root, name))
+				if err != nil {
+					return err
+				}
+				t.Cleanup(func() { os.Chmod(dir, 0755) })
+			}
+			if p.src == javaProject.src && entry.Name() == "_javac" {
+				// JavaBuilder's scratch directory is absent on Bazel disk hits.
+				// Compare the complete JAR containing those classes instead.
+				return fs.SkipDir
+			}
 			if entry.Name() == "_solib_k8" || entry.Name() == "_virtual_includes" {
 				return fs.SkipDir
 			}
@@ -316,7 +340,7 @@ func TestUpstream(t *testing.T) {
 	s := setup(t)
 	t.Setenv("USE_BAZEL_VERSION", "7.6.0")
 	t.Setenv("MY_SHELL_BIN_PATH", os.Getenv("BAZEL_SH"))
-	projects := append(slices.Clone(upstreamProjects), registryProject, generatorProject, providersProject, loggingProject, runtimeProject, variablesProject, filtersProject, wrappersProject, sqliteProject, transitionsProject)
+	projects := append(slices.Clone(upstreamProjects), registryProject, generatorProject, providersProject, loggingProject, runtimeProject, variablesProject, filtersProject, wrappersProject, sqliteProject, transitionsProject, javaProject)
 	for _, p := range append(projects, extensionProjects...) {
 		t.Run(p.name, func(t *testing.T) {
 			oracle := p.checkout(t)
@@ -335,6 +359,12 @@ func TestUpstream(t *testing.T) {
 					continue
 				}
 				switch p.src {
+				case "MODULE_JAVA_SRC":
+					want := run(t, oracle, filepath.Join(ref, "ProjectRunner"))
+					got := run(t, dir, s.binary, "run", "--cache-dir", cacheDir, "//:ProjectRunner")
+					if !bytes.Equal(want, got) || string(got) != "Hi!\n" {
+						t.Fatalf("ProjectRunner: Bazel %q, Fazel %q", want, got)
+					}
 				case "MODULE_TRANSITIONS_SRC":
 					for _, name := range []string{"app_with_feature1", "app_with_feature2"} {
 						want := run(t, oracle, filepath.Join(ref, "cc_binary_selectable_copts", name))
@@ -531,6 +561,19 @@ func BenchmarkRegistry(b *testing.B) {
 
 func BenchmarkLogging(b *testing.B) {
 	benchmarkProjects(b, []project{loggingProject}, loggingScope)
+}
+
+func BenchmarkJava(b *testing.B) {
+	benchmarkProjects(b, []project{javaProject}, `- Build the root package of bazelbuild/examples/java-tutorial at b3cd192.
+  Its original BUILD loads java_binary from rules_java 7.11.1. The separate
+  cmdline exercise references a greeter target absent from the upstream BUILD.
+- Both tools target Java 17 with the Nix OpenJDK 21 local runtime and
+  JavaBuilder 13.8. Both compile and run rules_java's DumpPlatformClassPath.
+- Compare the launcher, application JAR, native header JAR, dependency and
+  manifest protos, two toolchain classes and the 139,500,648-byte platform
+  JAR. Exclude JavaBuilder scratch directories, runfiles and parameter files.
+  Fazel runs four actions cold and must restore all four warm.
+`)
 }
 
 func BenchmarkTransitions(b *testing.B) {
