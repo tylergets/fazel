@@ -44,7 +44,7 @@ with ZipFile(jar, "w") as dst:
 `)
 }
 
-func editJavaProcessor(b *testing.B, dir string) {
+func editJavaProcessor(b testing.TB, dir string) {
 	file := filepath.Join(dir, "src/main/java/net/starlark/java/annot/processor/StarlarkMethodProcessor.java")
 	data, err := os.ReadFile(file)
 	if err != nil {

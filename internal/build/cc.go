@@ -154,10 +154,10 @@ func (c *ccInfo) linkOrder() []*ccInfo {
 	return order[1:]
 }
 
-func (a *analyzer) compile(l label, r *rule, srcs, hdrs, runtimeFiles []string) (target, error) {
+func (a *analyzer) compile(l label, r *rule, srcs, hdrs, runtimeFiles []string, deps []*ccInfo) (target, error) {
 	binPrefix := a.binPrefix()
 	opts := r.cc
-	info := &ccInfo{headers: hdrs, linkopts: opts.linkopts, noDefaultLibs: opts.noDefaultLibs}
+	info := &ccInfo{headers: hdrs, linkopts: opts.linkopts, noDefaultLibs: opts.noDefaultLibs, deps: deps}
 	info.alwayslink = opts.alwayslink != nil && bool(opts.alwayslink.Truth())
 	repo, _ := splitRepository(l.pkg)
 	if repo != "" {
@@ -260,10 +260,16 @@ func (a *analyzer) compile(l label, r *rule, srcs, hdrs, runtimeFiles []string) 
 	}
 	for i, src := range sources {
 		build := compileObject(i, src, a.opts.Mode != "opt")
-		a.graph.Actions = append(a.graph.Actions, build)
+		// A proto aspect needs generated dependency headers, but not the
+		// corresponding objects until they are archived or linked.
+		if r.kind == "cc_proto_library" {
+			a.producers[build.Outputs[0]] = &build
+		} else {
+			a.graph.Actions = append(a.graph.Actions, build)
+		}
 		info.objects = append(info.objects, build.Outputs[0])
 	}
-	if r.kind == "cc_library" {
+	if r.kind == "cc_library" || r.kind == "cc_proto_library" {
 		t := target{cc: info, runfiles: unique(runtimeFiles)}
 		if len(info.objects) > 0 {
 			base := binPrefix + path.Join(l.pkg, "lib"+l.name)
@@ -298,7 +304,11 @@ func (a *analyzer) compile(l label, r *rule, srcs, hdrs, runtimeFiles []string) 
 		return t, nil
 	}
 	bin := binPrefix + path.Join(l.pkg, l.name)
-	a.graph.Actions = append(a.graph.Actions, a.link(bin, info, false))
+	link := a.link(bin, info, false)
+	if len(a.producers) != 0 {
+		a.materializeFiles(link.Inputs)
+	}
+	a.graph.Actions = append(a.graph.Actions, link)
 	return target{files: []string{bin}, programs: []string{bin}, runfiles: unique(runtimeFiles)}, nil
 }
 

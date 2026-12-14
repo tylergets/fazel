@@ -27,7 +27,7 @@ type customRule struct {
 type inputAttr struct {
 	cfg      *transition
 	kind     string
-	labels   []label
+	labels   []starlark.Value
 	exec     bool
 	required []*provider
 }
@@ -304,7 +304,8 @@ func (p *loader) defineRule(thread *starlark.Thread, _ *starlark.Builtin, args s
 		for i, f := range fields {
 			name := f.name
 			if f.unsupported != "" {
-				return nil, fmt.Errorf("%s: unsupported %s", name, f.unsupported)
+				r.selectErr = fmt.Errorf("%s: unsupported %s", name, f.unsupported)
+				continue
 			}
 			val := values[i]
 			if fn := f.compute; fn != nil {
@@ -354,15 +355,11 @@ func (p *loader) defineRule(thread *starlark.Thread, _ *starlark.Builtin, args s
 					items = list
 				}
 				for item := range starlark.Elements(items) {
-					switch v := item.(type) {
-					case labelValue:
-						in.labels = append(in.labels, v.label)
-					case starlark.String:
-						dep, err := p.a.parseLabel(p.pkg, string(v))
-						if err != nil {
-							return nil, err
-						}
-						in.labels = append(in.labels, dep)
+					switch item.(type) {
+					case labelValue, starlark.String:
+						// A string may reference an optional external repository.
+						// Resolve it only if this target is actually requested.
+						in.labels = append(in.labels, item)
 					case starlark.NoneType:
 						if f.kind == "label_list" {
 							return nil, fmt.Errorf("%s requires labels", name)
@@ -456,6 +453,7 @@ func (a *analyzer) resolveCustom(l label, r *rule) (target, error) {
 	actions := ruleActions{analyzer: a, owner: l}
 	var t target
 	var split, raw starlark.StringDict
+	var dataLabels []label
 	c.values["name"] = starlark.String(l.name)
 	for _, in := range c.inputs {
 		if in.cfg != nil {
@@ -496,10 +494,23 @@ func (a *analyzer) resolveCustom(l label, r *rule) (target, error) {
 			for _, branch := range branches {
 				cfg := branch.cfg
 				start := len(deps)
-				for _, dep := range in.labels {
+				for _, item := range in.labels {
+					var dep label
+					if v, ok := item.(labelValue); ok {
+						dep = v.label
+					} else {
+						var err error
+						dep, err = a.parseLabel(l.pkg, string(item.(starlark.String)))
+						if err != nil {
+							return target{}, err
+						}
+					}
 					child, err := cfg.resolve(dep, l.pkg)
 					if err != nil {
 						return target{}, err
+					}
+					if key == "data" && len(r.args) > 0 {
+						dataLabels = append(dataLabels, dep)
 					}
 					for _, p := range in.required {
 						if child.providers[p.key] == nil {
@@ -651,7 +662,7 @@ func (a *analyzer) resolveCustom(l label, r *rule) (target, error) {
 	}
 	if len(r.args) > 0 {
 		locations := make(map[label][]string)
-		for i, dep := range c.inputs["data"].labels {
+		for i, dep := range dataLabels {
 			locations[dep] = filesByAttr["data"][i].appendNames(nil)
 		}
 		if err := a.programArgs(l.pkg, t.programs[0], r.args, locations); err != nil {

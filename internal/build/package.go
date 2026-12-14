@@ -50,6 +50,7 @@ type rule struct {
 	executable                                       bool
 	cc                                               *ccAttrs
 	java                                             *javaAttrs
+	proto                                            *protoAttrs
 	custom                                           *customRule
 	toolchainType                                    string
 	execConstraints, targetConstraints               stringList
@@ -165,25 +166,20 @@ func (a *analyzer) newLoader(pkg string) *loader {
 		env[name] = starlark.NewBuiltin(name, p.builtin)
 	}
 	env["label_flag"] = starlark.NewBuiltin("label_flag", p.declare)
-	env["proto_library"] = starlark.NewBuiltin("proto_library", p.declare)
-	env["cc_proto_library"] = starlark.NewBuiltin("cc_proto_library", p.declare)
+	for _, name := range []string{"proto_library", "cc_proto_library", "proto_lang_toolchain", "java_proto_library", "java_lite_proto_library"} {
+		env[name] = starlark.NewBuiltin(name, p.declare)
+	}
 	// rules_python re-exports the runtime rule and version aspect alongside
 	// py_binary. Loading their definitions does not select a Python runtime.
 	env["py_runtime"] = starlark.NewBuiltin("py_runtime", func(_ *starlark.Thread, _ *starlark.Builtin, _ starlark.Tuple, _ []starlark.Tuple) (starlark.Value, error) {
 		return nil, fmt.Errorf("custom py_runtime is unsupported")
 	})
-	// rules_java re-exports both proto rules from java:defs.bzl.
-	for _, name := range []string{"java_proto_library", "java_lite_proto_library"} {
-		env[name] = starlark.NewBuiltin(name, func(_ *starlark.Thread, fn *starlark.Builtin, _ starlark.Tuple, _ []starlark.Tuple) (starlark.Value, error) {
-			return nil, fmt.Errorf("%s is unsupported", fn.Name())
-		})
-	}
 	env["native"] = starlarkstruct.FromStringDict(starlark.String("native"), env)
 	env["aspect"] = starlark.NewBuiltin("aspect", defineAspect)
 	for _, name := range []string{"PyInfo", "PyRuntimeInfo", "JavaInfo", "JavaPluginInfo", "ProtoInfo", "OutputGroupInfo", "CcInfo", "CcToolchainConfigInfo", "DebugPackageInfo"} {
 		env[name] = &provider{key: name}
 	}
-	env["proto_common_do_not_use"] = record("proto_common", nil)
+	env["proto_common_do_not_use"] = record("proto_common", starlark.StringDict{"ProtoLangToolchainInfo": &provider{key: "ProtoLangToolchainInfo"}})
 	env["java_common"] = record("java_common", starlark.StringDict{"JavaRuntimeInfo": &provider{key: "JavaRuntimeInfo"}})
 	env["struct"] = starlark.NewBuiltin("struct", starlarkstruct.Make)
 	env["rule"] = starlark.NewBuiltin("rule", p.defineRule)
@@ -376,9 +372,19 @@ func (p *loader) declare(_ *starlark.Thread, fn *starlark.Builtin, args starlark
 		params = append(params, "tests?", &r.tests)
 	case "package_group":
 		params = append(params, "packages?", &r.packages)
-	case "proto_library", "cc_proto_library":
-		// Packages such as Java Tools declare unrelated protobuf targets.
-		// Reject them only when requested or reached as dependencies.
+	case "proto_library", "cc_proto_library", "proto_lang_toolchain":
+		r.proto = &protoAttrs{strip: "/"}
+		switch r.kind {
+		case "proto_library":
+			params = append(params, "deps?", &r.proto.deps, "exports?", &r.proto.exports,
+				"import_prefix?", &r.proto.prefix, "strip_import_prefix?", &r.proto.strip)
+		case "cc_proto_library":
+			params = append(params, "deps", &r.proto.deps)
+		case "proto_lang_toolchain":
+			params = append(params, "command_line", &r.cmd, "runtime?", &r.actual, "blacklisted_protos?", &r.proto.deps)
+			r.selectErr = fmt.Errorf("only the pinned C++ proto toolchain is supported")
+		}
+	case "java_proto_library", "java_lite_proto_library":
 		var deps stringList
 		params = append(params, "deps?", &deps)
 		r.selectErr = fmt.Errorf("%s is unsupported", r.kind)
@@ -409,6 +415,7 @@ func (p *loader) declare(_ *starlark.Thread, fn *starlark.Builtin, args starlark
 			params = append(params, "main?", &r.main)
 		}
 	case "cc_library", "cc_binary", "cc_test":
+		params = append(params, "target_compatible_with?", &r.targetConstraints)
 		if r.kind == "cc_binary" {
 			params = append(params, "linkshared?", &linkshared)
 		}
@@ -416,7 +423,7 @@ func (p *loader) declare(_ *starlark.Thread, fn *starlark.Builtin, args starlark
 		params = append(params, "toolchains?", &r.templateDeps)
 		params = append(params, r.cc.params()...)
 	}
-	if r.kind != "alias" && r.kind != "test_suite" && r.kind != "java_import" {
+	if r.kind != "alias" && r.kind != "test_suite" && r.kind != "java_import" && r.kind != "cc_proto_library" {
 		params = append(params, "srcs?", &r.srcs)
 	}
 	if r.isTest() {
@@ -436,6 +443,9 @@ func (p *loader) declare(_ *starlark.Thread, fn *starlark.Builtin, args starlark
 	}
 	if linkshared != nil && linkshared.Truth() {
 		r.selectErr = fmt.Errorf("linkshared is unsupported")
+	}
+	if r.cc != nil && !compatible(r.targetConstraints) {
+		r.selectErr = fmt.Errorf("incompatible target constraints %v", r.targetConstraints)
 	}
 	if neverlink != nil {
 		r.java.neverlink = bool(neverlink.Truth())

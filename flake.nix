@@ -5,6 +5,7 @@
   inputs.re2Modules = { url = "github:google/re2/2023-09-01"; flake = false; };
   inputs.brotli = { url = "github:google/brotli/v1.1.0"; flake = false; };
   inputs.flatbuffers = { url = "github:google/flatbuffers/v1.11.0"; flake = false; };
+  inputs.ortools = { url = "github:google/or-tools/v9.11"; flake = false; };
   inputs.skylib = { url = "github:bazelbuild/bazel-skylib/1.4.2"; flake = false; };
   inputs.bazelSrc = { url = "github:bazelbuild/bazel/7.6.0"; flake = false; };
   inputs.rulesNode = { url = "github:bazel-contrib/rules_nodejs/v6.3.3"; flake = false; };
@@ -12,7 +13,7 @@
   inputs.generators = { url = "github:bazelbuild/examples/b3cd1925b9623075a53a45cb82fc4df045d64275"; flake = false; };
   inputs.registry = { url = "github:bazelbuild/bazel-central-registry/66563c56467079a633e77cb46b17513dd9152f08"; flake = false; };
 
-  outputs = { nixpkgs, re2, re2Modules, brotli, flatbuffers, skylib, bazelSrc, rulesNode, examples, generators, registry, ... }:
+  outputs = { nixpkgs, re2, re2Modules, brotli, flatbuffers, ortools, skylib, bazelSrc, rulesNode, examples, generators, registry, ... }:
     let
       system = "x86_64-linux";
       pkgs = import nixpkgs { inherit system; };
@@ -96,6 +97,7 @@
         export PATH=${toolPath}
         exec ${pkgs.bash}/bin/bash "$@"
       '';
+      proto = import ./integration/proto.nix { inherit pkgs ortools; };
       env = {
         CGO_ENABLED = "0";
         BAZEL_SH = "${pkgs.bash}/bin/bash";
@@ -105,6 +107,8 @@
         FAZEL_PYTHON = "${pkgs.python3}/bin/python3";
         FAZEL_JAVA_HOME = pkgs.jdk21_headless.home;
         FAZEL_JAVA_TOOLS = "${javaTools}/java_tools";
+        FAZEL_PROTOBUF = proto.toolchain;
+        MODULE_ORTOOLS_SRC = proto.workspace;
         MODULE_DATA_SRC = "${examples}/bzlmod/03-introduce_dependencies_with_module_extension";
         MODULE_SHELL_SRC = "${examples}/bzlmod/04-local_config_and_register_toolchains";
         FAZEL_TOOL_PATH = toolPath;
@@ -169,6 +173,7 @@
             --set FAZEL_PYTHON "${env.FAZEL_PYTHON}" \
             --set FAZEL_JAVA_HOME "${env.FAZEL_JAVA_HOME}" \
             --set FAZEL_JAVA_TOOLS "${env.FAZEL_JAVA_TOOLS}" \
+            --set FAZEL_PROTOBUF "${env.FAZEL_PROTOBUF}" \
             --set FAZEL_BAZEL_TOOLS "${bazelTools}"
         '';
         meta.mainProgram = "fazel";

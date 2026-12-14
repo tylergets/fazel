@@ -109,6 +109,9 @@ func (p project) usesJava() bool {
 }
 
 func (p project) actions() int {
+	if p.name == protoProject.name {
+		return p.count - 48 // each protoc action produces a .pb.h and .pb.cc pair
+	}
 	if p.src == starlarkProject.src {
 		return 76 // 23 Java actions, 29 native objects, ijar and 23 interface JARs
 	}
@@ -353,7 +356,7 @@ func TestUpstream(t *testing.T) {
 	s := setup(t)
 	t.Setenv("USE_BAZEL_VERSION", "7.6.0")
 	t.Setenv("MY_SHELL_BIN_PATH", os.Getenv("BAZEL_SH"))
-	projects := append(slices.Clone(upstreamProjects), registryProject, generatorProject, providersProject, loggingProject, runtimeProject, variablesProject, filtersProject, wrappersProject, sqliteProject, transitionsProject, javaProject, starlarkProject)
+	projects := append(slices.Clone(upstreamProjects), registryProject, generatorProject, providersProject, loggingProject, runtimeProject, variablesProject, filtersProject, wrappersProject, sqliteProject, transitionsProject, javaProject, starlarkProject, protoProject)
 	for _, p := range append(projects, extensionProjects...) {
 		t.Run(p.name, func(t *testing.T) {
 			oracle := p.checkout(t)
@@ -372,6 +375,10 @@ func TestUpstream(t *testing.T) {
 					continue
 				}
 				switch p.src {
+				case "MODULE_ORTOOLS_SRC":
+					run(t, oracle, filepath.Join(ref, "roundtrip"))
+					run(t, dir, filepath.Join(dir, "fazel-bin/roundtrip"))
+					t.Log("MathOpt SolveRequest round trip passed")
 				case "MODULE_STARLARK_SRC":
 					got := run(t, dir, s.binary, append([]string{"test", "--cache-dir", cacheDir}, p.targets...)...)
 					for _, suite := range []string{"OK (4 tests)", "OK (232 tests)", "OK (372 tests)"} {
@@ -680,9 +687,20 @@ func benchmarkProjects(b *testing.B, projects []project, scope string) {
 	// Exclude one-time unpacking of Bazel itself from both cold and warm.
 	run(b, s.repo, "bazel", "--batch", "--nohome_rc", "--output_user_root="+install, "version")
 	type sample struct{ faz, baz, analysis, inputs, execution, init, build []time.Duration }
-	tiers := []string{"Cold", "Warm disk"}
-	if len(projects) == 1 && projects[0].src == starlarkProject.src {
-		tiers = append(tiers, "JUnit implementation edit", "Processor edit")
+	type buildTier struct {
+		name    string
+		edit    func(testing.TB, string)
+		rerun   int
+		changed bool
+	}
+	tiers := []buildTier{{name: "Cold"}, {name: "Warm disk"}}
+	if len(projects) == 1 {
+		switch projects[0].src {
+		case starlarkProject.src:
+			tiers = append(tiers, buildTier{"JUnit implementation edit", editJUnit, 1, false}, buildTier{"Processor edit", editJavaProcessor, 5, true})
+		case protoProject.src:
+			tiers = append(tiers, buildTier{"GLPK schema edit", editProto, 13, true})
+		}
 	}
 	results := make([][]sample, len(projects))
 	for i := range results {
@@ -692,13 +710,9 @@ func benchmarkProjects(b *testing.B, projects []project, scope string) {
 		for i, p := range projects {
 			bazelCache, fazelCache := b.TempDir(), b.TempDir()
 			var want map[string]fingerprint
-			for tier := range tiers {
-				hits := p.expectedHits(tier != 0)
-				switch tier {
-				case 2:
-					hits-- // Both tools must still match the original build.
-				case 3:
-					hits -= 5
+			for tier, state := range tiers {
+				hits := p.expectedHits(tier != 0) - state.rerun
+				if state.changed {
 					want = nil
 				}
 				row := &results[i][tier]
@@ -708,11 +722,8 @@ func benchmarkProjects(b *testing.B, projects []project, scope string) {
 				}
 				for _, tool := range tools {
 					dir := p.checkout(b)
-					switch tier {
-					case 2:
-						editJUnit(b, dir)
-					case 3:
-						editJavaProcessor(b, dir)
+					if state.edit != nil {
+						state.edit(b, dir)
 					}
 					program := s.binary
 					args := append([]string{"build", "--stats", "--cache-dir=" + fazelCache}, p.buildArgs()...)
@@ -795,7 +806,7 @@ executable bits and any symlink targets after every build.
 		for tier, cacheName := range tiers {
 			row := results[i][tier]
 			faz, baz := median(row.faz), median(row.baz)
-			fmt.Fprintf(&report, "| %s | %d | %s | %.3f | %.3f | %.2f× |\n", p.name, p.count, cacheName, faz, baz, baz/faz)
+			fmt.Fprintf(&report, "| %s | %d | %s | %.3f | %.3f | %.2f× |\n", p.name, p.count, cacheName.name, faz, baz, baz/faz)
 		}
 	}
 	report.WriteString(`
@@ -813,7 +824,7 @@ Separate medians exclude some process overhead and need not sum to wall time.
 	for i, p := range projects {
 		for tier, cacheName := range tiers {
 			row := results[i][tier]
-			fmt.Fprintf(&report, "| %s | %s | %.3f | %.3f | %.3f | %.3f | %.3f |\n", p.name, cacheName,
+			fmt.Fprintf(&report, "| %s | %s | %.3f | %.3f | %.3f | %.3f | %.3f |\n", p.name, cacheName.name,
 				1000*median(row.analysis), 1000*median(row.inputs), 1000*median(row.execution), 1000*median(row.init), 1000*median(row.build))
 		}
 	}

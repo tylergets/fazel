@@ -109,12 +109,16 @@ type target struct {
 	defaultSet, dataSet *fileSet
 	cc                  *ccInfo
 	java                *javaInfo
+	proto               *protoInfo
 }
 
 // Starlark rules can define separate actions for default and optional
 // outputs. Walk only the requested producers, once per action.
 func (a *analyzer) materialize(t target) []string {
 	if t.cc != nil {
+		if len(a.producers) != 0 {
+			a.materializeFiles(t.cc.objects)
+		}
 		a.graph.Actions = append(a.graph.Actions, t.cc.outputs...)
 		t.cc.outputs = nil
 	}
@@ -172,6 +176,7 @@ type analyzer struct {
 	vars     *starlark.Dict
 	java     *javaToolchain
 	runner   *javaInfo
+	protobuf *protoToolchain
 	prefix   string
 }
 
@@ -381,7 +386,7 @@ func analyze(targets []string, store cache.Store, stats *Stats, opts Options) (g
 	if err != nil {
 		return graph{}, err
 	}
-	keyParts := []string{"graph-v33", opts.Mode, opts.Command, os.Getenv("FAZEL_SCRIPT_SHELL"), ignoreDigest}
+	keyParts := []string{"graph-v34", opts.Mode, opts.Command, os.Getenv("FAZEL_SCRIPT_SHELL"), ignoreDigest}
 	if len(opts.Cxxopts) > 0 {
 		keyParts = append(keyParts, cache.Key("cxxopt", opts.Cxxopts))
 	}
@@ -668,6 +673,8 @@ func (a *analyzer) resolveRule(l label, r *rule) (target, error) {
 		}
 	}
 	switch r.kind {
+	case "proto_library", "cc_proto_library":
+		return a.resolveProto(l, r, srcs)
 	case "filegroup", "sh_library", "py_library", "package_group":
 		return target{files: srcs, runfiles: runtimeFiles}, nil
 	case "py_binary", "py_test":
@@ -701,7 +708,7 @@ func (a *analyzer) resolveRule(l label, r *rule) (target, error) {
 		if err != nil {
 			return target{}, err
 		}
-		return a.compile(l, r, srcs, hdrs, runtimeFiles)
+		return a.compile(l, r, srcs, hdrs, runtimeFiles, nil)
 	}
 	var tools []string
 	var run *runAction

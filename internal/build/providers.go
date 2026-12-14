@@ -8,12 +8,15 @@ import (
 )
 
 // Aspect definitions can be loaded; applying one to a label is rejected
-// when the containing rule is instantiated.
+// when the containing target is requested.
 func defineAspect(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 	var impl starlark.Callable
 	var attrs stringList
+	var fields *starlark.Dict
+	var required, provides *starlark.List
 	var doc string
-	if err := starlark.UnpackArgs("aspect", args, kwargs, "implementation", &impl, "attr_aspects?", &attrs, "doc?", &doc); err != nil {
+	if err := starlark.UnpackArgs("aspect", args, kwargs, "implementation", &impl, "attr_aspects?", &attrs, "doc?", &doc,
+		"attrs?", &fields, "required_providers?", &required, "provides?", &provides); err != nil {
 		return nil, err
 	}
 	return starlarkstruct.FromKeywords(starlark.String("aspect"), kwargs), nil
