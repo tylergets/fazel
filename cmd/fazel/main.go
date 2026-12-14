@@ -14,6 +14,10 @@ import (
 	"fazel/internal/cache"
 )
 
+type options struct {
+	quiet, verbose, noProgress, showProgress, stats bool
+}
+
 func main() {
 	if err := run(os.Args[1:]); err != nil {
 		fmt.Fprintln(os.Stderr, "fazel:", err)
@@ -30,16 +34,24 @@ func run(args []string) error {
 		return err
 	}
 	var store cache.Store
+	var cli options
 	flags := flag.NewFlagSet(args[0], flag.ExitOnError)
 	flags.StringVar(&store.Dir, "cache-dir", filepath.Join(dir, "fazel"), "cache directory")
+	cli.progressFlags(flags)
+	flags.Var(flags.Lookup("quiet").Value, "q", "hide progress and summaries")
+	flags.Var(flags.Lookup("verbose").Value, "v", "log actions and timings")
 	if args[0] == "gc" {
 		age := flags.Duration("older-than", 0, "minimum age of unused execution trees")
 		flags.Parse(args[1:])
 		if *age < 0 || flags.NArg() != 0 {
 			return fmt.Errorf("usage: fazel gc [--older-than=24h]")
 		}
+		p := cli.progress("Removing unused execution trees")
 		n, err := store.Collect(time.Now().Add(-*age))
-		fmt.Printf("Removed %d execution trees\n", n)
+		p.stop()
+		if err == nil && !cli.quiet {
+			fmt.Printf("Removed %d execution %s\n", n, plural(n, "tree"))
+		}
 		return err
 	}
 	if args[0] == "serve" {
@@ -50,7 +62,7 @@ func run(args []string) error {
 	}
 	flags.StringVar(&store.Remote, "remote-cache", "", "trusted Fazel cache URL")
 	flags.BoolVar(&store.Upload, "remote-upload", false, "publish new cache entries")
-	stats := flags.Bool("stats", false, "print JSON build statistics")
+	flags.BoolVar(&cli.stats, "stats", false, "print JSON build statistics")
 	opts := build.Options{Command: args[0]}
 	switch opts.Command {
 	case "build", "run", "test":
@@ -80,11 +92,19 @@ func run(args []string) error {
 		}
 		targets = targets[:1]
 	}
+	p := cli.progress("Resolving targets")
+	if p != nil {
+		opts.Progress = p
+	}
 	result, err := build.Run(targets, store, opts)
+	p.stop()
 	if err != nil {
 		return err
 	}
-	if *stats {
+	if p != nil {
+		p.summary(opts.Command, result)
+	}
+	if cli.stats {
 		return json.NewEncoder(os.Stdout).Encode(result)
 	}
 	return nil

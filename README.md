@@ -43,6 +43,23 @@ In your own workspace, run `fazel build //package:target` from the workspace
 root. Outputs go under `fazel-bin/`. By default, all your worktrees share
 `$XDG_CACHE_HOME/fazel` (normally `~/.cache/fazel`).
 
+## Build progress
+
+In a terminal, Fazel shows the active download and byte count, repository
+extraction, input and action counts, and running tests on stderr. Downloads
+show the total size when the server provides it. For plain-text updates in
+CI or a redirected log, use `--progress`:
+
+```sh
+fazel run --progress //:format
+fazel test --progress --jobs=8 //... 2>progress.log
+fazel build --progress --stats //app:cli >stats.json
+```
+
+Use `-v` for individual actions, cache hits and timings, `--no-progress`
+to hide live updates, or `-q` to hide the summary too. `--stats` alone
+writes JSON to stdout with progress disabled.
+
 ## Compile an upstream project
 
 The Nix shell provides pinned source trees. Fazel reads the projects’ original

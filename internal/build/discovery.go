@@ -47,6 +47,9 @@ func (a *analyzer) ignoredPackage(pkg string) bool {
 // tree. Use the listing to skip both failed BUILD opens in non-packages.
 // Sort only the package names; file order does not affect the target set.
 func (a *analyzer) discover(base string) ([]string, error) {
+	if a.progress != nil {
+		defer a.progress.Activity("Finding packages in " + base)()
+	}
 	if a.ignoredPackage(base) || workspaceOutput(path.Base(base)) {
 		return nil, nil
 	}

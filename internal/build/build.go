@@ -20,6 +20,19 @@ type Options struct {
 	DisableDownloads                 bool
 	Jobs                             int
 	Args                             []string
+	Progress                         Progress
+}
+
+// Progress is request-local. Parallel workers can report overlapping activities.
+type Progress interface {
+	Phase(name string, total int)
+	Activity(label string) func()
+	Download(name string, transfer *Transfer) func(error)
+	Advance()
+	Started(output string)
+	Completed(output, status string)
+	Running(program string)
+	Flush()
 }
 
 type Stats struct {
@@ -86,6 +99,9 @@ func Run(targets []string, store cache.Store, opts Options) (Stats, error) {
 		return stats, err
 	}
 	stats.AnalysisUS = time.Since(start).Microseconds()
+	if opts.Progress != nil {
+		opts.Progress.Phase("Reading inputs", len(g.Sources))
+	}
 	start = time.Now()
 	e := executor{store: store, local: opts.Strategy == "local", binPrefix: opts.binPrefix(), files: make(map[string]*artifact, len(g.Sources)+len(g.Actions))}
 	e.prepareExecution()
@@ -105,12 +121,15 @@ func Run(targets []string, store cache.Store, opts Options) (Stats, error) {
 			lease.Close()
 		}
 	}()
-	if err := e.readSources(g.Sources, opts.Jobs); err != nil {
+	if err := e.readSources(g.Sources, opts.Jobs, opts.Progress); err != nil {
 		return stats, err
 	}
 	stats.InputsUS = time.Since(start).Microseconds()
+	if opts.Progress != nil {
+		opts.Progress.Phase("Building", len(g.Actions))
+	}
 	start = time.Now()
-	if err := e.schedule(g.Actions, opts.Jobs, &stats); err != nil {
+	if err := e.schedule(g.Actions, opts.Jobs, &stats, opts.Progress); err != nil {
 		return stats, err
 	}
 	for dest, src := range g.Mirrors {
@@ -144,7 +163,7 @@ func outputPath(name string) string {
 
 // Build edges in topological order. Only runnable actions occupy worker
 // slots, so a six-figure graph doesn't require six figures of goroutines.
-func (e *executor) schedule(actions []action, jobs int, stats *Stats) error {
+func (e *executor) schedule(actions []action, jobs int, stats *Stats, progress Progress) error {
 	if len(actions) == 0 {
 		return nil
 	}
@@ -266,12 +285,24 @@ func (e *executor) schedule(actions []action, jobs int, stats *Stats) error {
 				if len(t.a.Inputs) >= 128 && remaining.Load() == 1 {
 					slots = min(8, jobs)
 				}
+				var output string
+				if progress != nil {
+					output = outputPath(t.a.Outputs[0])
+					progress.Started(output)
+				}
 				hit, err := e.execute(ctx, t.a, slots)
 				if err != nil {
 					cancel(fmt.Errorf("%s: %w", t.a.Outputs[0], err))
 					return
 				}
 				t.hit = hit
+				if progress != nil {
+					status := "Built"
+					if hit {
+						status = "Cached"
+					}
+					progress.Completed(output, status)
+				}
 				if remaining.Add(-1) == 0 {
 					close(ready)
 					return

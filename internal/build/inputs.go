@@ -19,14 +19,18 @@ import (
 // retained bytes independently of the number of files and requested jobs.
 const sourceBudget = 32 << 20
 
-func (e *executor) readSources(names []string, jobs int) error {
+func (e *executor) readSources(names []string, jobs int, progress Progress) error {
 	if len(names) == 0 {
 		return nil
 	}
 	sources := make([]artifact, len(names))
 	var retained atomic.Int64
 	err := parallelInputs(len(names), min(jobs, 8), func(i int) error {
-		return e.readSource(&sources[i], names[i], &retained)
+		err := e.readSource(&sources[i], names[i], &retained)
+		if err == nil && progress != nil {
+			progress.Advance()
+		}
+		return err
 	})
 	if err != nil {
 		return err

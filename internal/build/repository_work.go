@@ -29,6 +29,7 @@ type repoWork struct {
 	sources       map[string]repoSource
 	inputs        repoInputs
 	dynamicInputs bool
+	endStatus     func()
 }
 
 func (w *repoWork) open() error {
@@ -57,6 +58,9 @@ func (w *repoWork) open() error {
 }
 
 func (w *repoWork) close() {
+	if w.endStatus != nil {
+		w.endStatus()
+	}
 	if w.root != nil {
 		dir := w.root.Name()
 		w.root.Close()
@@ -87,7 +91,17 @@ func (w *repoWork) context(kind string, fields starlark.StringDict) starlark.Val
 	fields["watch"] = starlark.NewBuiltin("watch", w.watch)
 	fields["report_progress"] = starlark.NewBuiltin("report_progress", func(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 		var status string
-		return starlark.None, starlark.UnpackArgs(fn.Name(), args, kwargs, "status?", &status)
+		if err := starlark.UnpackArgs(fn.Name(), args, kwargs, "status?", &status); err != nil {
+			return nil, err
+		}
+		if w.endStatus != nil {
+			w.endStatus()
+			w.endStatus = nil
+		}
+		if status != "" && w.a.progress != nil {
+			w.endStatus = w.a.progress.Activity(status)
+		}
+		return starlark.None, nil
 	})
 	return record(kind, fields)
 }
@@ -511,6 +525,9 @@ func (w *repoWork) execute(_ *starlark.Thread, _ *starlark.Builtin, args starlar
 	}
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	if w.a.progress != nil {
+		defer w.a.progress.Activity("Running repository tool " + filepath.Base(tool))()
+	}
 	if err := cmd.Run(); err != nil && (cmd.ProcessState == nil || !cmd.ProcessState.Exited()) {
 		return nil, err
 	}

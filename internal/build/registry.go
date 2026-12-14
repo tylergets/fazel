@@ -62,6 +62,9 @@ func (r *resolver) metadata(filename string) ([]byte, error) {
 // Discover all requested versions, including dependencies of versions that
 // may lose selection. Only a label lookup materializes a selected archive.
 func (r *resolver) discover(root *module) error {
+	if r.a.progress != nil {
+		defer r.a.progress.Activity("Resolving module versions")()
+	}
 	var queue []moduleID
 	seen := map[moduleID]*module{}
 	winners := map[string]*module{}

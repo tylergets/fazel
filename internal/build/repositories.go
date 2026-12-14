@@ -132,6 +132,9 @@ func (repos repositories) restore(c repositoryCache) error {
 	if len(pending) == 0 {
 		return nil
 	}
+	if c.progress != nil {
+		defer c.progress.Activity(fmt.Sprintf("Restoring %d repositories", len(pending)))()
+	}
 	slices.SortFunc(pending, func(x, y extraction) int { return cmp.Compare(y.size, x.size) })
 	workers := max(1, min(c.jobs/2, 4, len(pending)))
 	c.jobs /= workers
@@ -645,6 +648,9 @@ func (r *resolver) resolveName(from, alias string, lazy bool) (string, error) {
 func (r *resolver) materialize(name, alias string) (string, error) {
 	repos := r.a.graph.Repositories
 	if generate := r.pending[name]; generate != nil {
+		if r.a.progress != nil {
+			defer r.a.progress.Activity("Preparing @" + alias)()
+		}
 		delete(r.pending, name)
 		if err := generate(); err != nil {
 			return "", fmt.Errorf("@%s: %w", alias, err)
@@ -727,6 +733,9 @@ func (r *resolver) extend(from string, imp repoImport, lazy bool) (string, error
 		key = name
 	}
 	if !r.extensions[key] {
+		if r.a.progress != nil {
+			defer r.a.progress.Activity("Loading " + ext.file + "%" + ext.symbol)()
+		}
 		r.extensions[key] = true
 		p := r.a.newLoader(parent)
 		p.env["tag_class"] = starlark.NewBuiltin("tag_class", tagClass)

@@ -454,7 +454,7 @@ func analyze(targets []string, store cache.Store, stats *Stats, opts Options) (g
 	}
 	a := newAnalyzer(&analysisState{
 		bazelVersion:    version,
-		repositoryCache: repositoryCache{cacheDir: store.Dir, jobs: opts.Jobs, offline: opts.DisableDownloads},
+		repositoryCache: repositoryCache{cacheDir: store.Dir, jobs: opts.Jobs, offline: opts.DisableDownloads, progress: opts.Progress},
 		graph:           graph{Packages: make(map[string]string), Modules: make(map[string]string)},
 	}, opts)
 	ignoreDigest, err := a.readIgnore()
@@ -488,6 +488,9 @@ func analyze(targets []string, store cache.Store, stats *Stats, opts Options) (g
 	if hit, ok := a.cachedGraph(store, key); ok {
 		stats.AnalysisHit = true
 		return hit, nil
+	}
+	if opts.Progress != nil {
+		opts.Progress.Phase("Analyzing targets", len(roots))
 	}
 	var requested []string
 	for _, root := range roots {
@@ -524,6 +527,9 @@ func analyze(targets []string, store cache.Store, stats *Stats, opts Options) (g
 			}
 			a.graph.Programs = append(a.graph.Programs, t.programs...)
 		}
+		if opts.Progress != nil {
+			opts.Progress.Advance()
+		}
 	}
 	a.graph.Programs = unique(a.graph.Programs)
 	if opts.Command == "run" && len(a.graph.Programs) != 1 {
@@ -537,6 +543,9 @@ func analyze(targets []string, store cache.Store, stats *Stats, opts Options) (g
 		return graph{}, err
 	}
 	stats.BuildEvaluations = a.evaluations
+	if opts.Progress != nil {
+		opts.Progress.Phase("Saving analysis", 0)
+	}
 	data, err := encodeGraph(a.graph)
 	if err != nil {
 		return graph{}, err
@@ -612,6 +621,9 @@ func (a *analyzer) load(pkg string) (*packageFile, error) {
 		}
 		f.loading = true
 		a.evaluations++
+		if a.progress != nil {
+			defer a.progress.Activity("Loading " + f.name)()
+		}
 		f.rules, f.conditions, err = a.evaluate(pkg, f.name, f.data)
 		f.loading = false
 		if err != nil {

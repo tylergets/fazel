@@ -355,6 +355,9 @@ func (src *archiveSource) unpack(dest string, c repositoryCache) error {
 	if err != nil {
 		return err
 	}
+	if c.progress != nil {
+		defer c.progress.Activity("Extracting " + src.File)()
+	}
 	f, err := os.Open(file)
 	if err != nil {
 		return err

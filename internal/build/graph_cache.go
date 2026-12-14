@@ -31,6 +31,9 @@ func (a *analyzer) saveGraph(store cache.Store, key string, data []byte) {
 }
 
 func (a *analyzer) cachedGraph(store cache.Store, key string) (graph, bool) {
+	if a.progress != nil {
+		defer a.progress.Activity("Checking analysis cache")()
+	}
 	data, ok := store.Get(key)
 	if !ok || len(data) == 0 {
 		return graph{}, false

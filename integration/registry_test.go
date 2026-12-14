@@ -680,7 +680,23 @@ bazel_dep(name="bridge", version="1")`,
 	if log, err := offline.CombinedOutput(); err == nil || !bytes.Contains(log, []byte("repository downloads disabled")) {
 		t.Fatalf("expected missing offline input: %v %s", err, log)
 	}
-	build(worker, true, text)
+	fetch := exec.CommandContext(t.Context(), s.binary, "build", "--progress", "--stats", "--cache-dir="+worker, "--remote-cache="+remote.URL, "//:copy")
+	fetch.Dir = checkout()
+	var progress bytes.Buffer
+	fetch.Stderr = &progress
+	out, err := fetch.Output()
+	var st stats
+	if err != nil || json.Unmarshal(out, &st) != nil || !st.Hit || st.Executed != 0 {
+		t.Fatalf("remote restore with progress: %v %s %s", err, out, &progress)
+	}
+	if !bytes.Contains(progress.Bytes(), []byte("Fetching registry common-1.10.tar")) ||
+		!bytes.Contains(progress.Bytes(), fmt.Appendf(nil, "Fetched registry common-1.10.tar (%.1f KiB)", float64(len(archive))/1024)) ||
+		bytes.ContainsAny(progress.Bytes(), "\r\x1b") {
+		t.Fatalf("expected plain download progress on stderr: %q", &progress)
+	}
+	if got, err := os.ReadFile(filepath.Join(fetch.Dir, "fazel-bin/out")); err != nil || string(got) != text {
+		t.Fatalf("restored overlay: %q %v", got, err)
+	}
 	origin.Close()
 	if err := os.RemoveAll(filepath.Join(worker, "repositories")); err != nil {
 		t.Fatal(err)

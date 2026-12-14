@@ -14,6 +14,7 @@ import (
 	"path"
 	"regexp"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"fazel/internal/cache"
@@ -58,6 +59,18 @@ type repositoryCache struct {
 	cacheDir string
 	jobs     int
 	offline  bool
+	progress Progress
+}
+
+// Workers only count bytes. The UI samples at its own refresh rate, even
+// when a server omits Content-Length or is still sending response headers.
+type Transfer struct {
+	Received, Total atomic.Int64
+}
+
+func (t *Transfer) Write(p []byte) (int, error) {
+	t.Received.Add(int64(len(p)))
+	return len(p), nil
 }
 
 func (c repositoryCache) archivePath(src *archiveSource) (string, error) {
@@ -129,7 +142,7 @@ func (c repositoryCache) pinnedPath(file, raw, digest, integrity string) (string
 	return c.fetch(&npmClient, "npm", key, file, raw, algorithm, want)
 }
 
-func (c repositoryCache) fetch(client *http.Client, namespace, key, file, raw string, algorithm crypto.Hash, want []byte) (string, error) {
+func (c repositoryCache) fetch(client *http.Client, namespace, key, file, raw string, algorithm crypto.Hash, want []byte) (_ string, err error) {
 	dir := path.Join(c.cacheDir, namespace)
 	dest := path.Join(dir, key)
 	if _, err := os.Stat(dest); !os.IsNotExist(err) {
@@ -140,6 +153,17 @@ func (c repositoryCache) fetch(client *http.Client, namespace, key, file, raw st
 	}
 	if err := os.MkdirAll(dir, 0755); err != nil {
 		return "", err
+	}
+	var transfer *Transfer
+	if c.progress != nil {
+		name := file
+		if namespace == "npm" {
+			pkg, _, _ := strings.Cut(strings.TrimPrefix(raw, "https://registry.npmjs.org/"), "/-/")
+			name = path.Join(path.Dir(pkg), file)
+		}
+		transfer = new(Transfer)
+		finish := c.progress.Download(namespace+" "+name, transfer)
+		defer func() { finish(err) }()
 	}
 	resp, err := client.Get(raw)
 	if err != nil {
@@ -155,7 +179,12 @@ func (c repositoryCache) fetch(client *http.Client, namespace, key, file, raw st
 	}
 	defer os.Remove(tmp.Name())
 	sum := algorithm.New()
-	_, err = io.Copy(io.MultiWriter(tmp, sum), resp.Body)
+	writers := []io.Writer{tmp, sum}
+	if transfer != nil {
+		transfer.Total.Store(resp.ContentLength)
+		writers = append(writers, transfer)
+	}
+	_, err = io.Copy(io.MultiWriter(writers...), resp.Body)
 	closeErr := tmp.Close()
 	if err != nil {
 		return "", err

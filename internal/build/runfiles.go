@@ -95,12 +95,18 @@ func (g *graph) runPrograms(e *executor, opts Options) error {
 		return nil
 	}
 	if len(g.Programs) == 1 {
+		if opts.Progress != nil {
+			opts.Progress.Running(outputPath(g.Programs[0]))
+		}
 		return run(g.Programs[0], os.Stdout, os.Stderr)
 	}
 
 	// Run independent tests up to the build's job limit. Spool logs to
 	// disk so slow tests cannot block workers or retain a suite's output
 	// in memory. Replay both streams in target order even on failure.
+	if opts.Progress != nil {
+		opts.Progress.Phase("Testing", len(g.Programs))
+	}
 	logs, err := os.MkdirTemp("", "fazel-test-logs-*")
 	if err != nil {
 		return err
@@ -121,11 +127,24 @@ func (g *graph) runPrograms(e *executor, opts Options) error {
 			return err
 		}
 		defer stderr.Close()
+		if opts.Progress != nil {
+			opts.Progress.Started(outputPath(g.Programs[i]))
+		}
 		results[i] = run(g.Programs[i], stdout, stderr)
+		if opts.Progress != nil {
+			status := "Passed"
+			if results[i] != nil {
+				status = "Failed"
+			}
+			opts.Progress.Completed(outputPath(g.Programs[i]), status)
+		}
 		return nil
 	})
 	if err != nil {
 		return err
+	}
+	if opts.Progress != nil {
+		opts.Progress.Flush()
 	}
 	for i := range results {
 		for _, log := range []struct {
