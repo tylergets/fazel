@@ -74,10 +74,14 @@ def _manifest(ctx):
     out = ctx.actions.declare_file("manifest.txt")
     unused = ctx.actions.declare_file("unused")
     entries = [dep.label.name + "=" + alias for dep, alias in ctx.attr.deps.items()]
-    ctx.actions.write(out, ctx.attr.exec_properties["Pool"] + ":" + ctx.toolchains["//:type"].mode + ":" + ",".join(entries))
+    direct = ctx.attr.tool[platform_common.ToolchainInfo]
+    ctx.actions.write(out, ctx.attr.exec_properties["Pool"] + ":" + direct.mode + ":" + ctx.toolchains["//:type"].mode + ":" + ",".join(entries))
     ctx.actions.write(unused, "not requested")
     return [DefaultInfo(files = depset([unused])), OutputGroupInfo(index = depset([out]))]
-manifest = rule(implementation = _manifest, attrs = {"deps": attr.label_keyed_string_dict()}, toolchains = [config_common.toolchain_type("//:compat", mandatory = False)])
+manifest = rule(implementation = _manifest, attrs = {
+    "deps": attr.label_keyed_string_dict(),
+    "tool": attr.label(default = ":fast", providers = [platform_common.ToolchainInfo]),
+}, toolchains = [config_common.toolchain_type("//:compat", mandatory = False)])
 
 def export_index():
     native.filegroup(name = "index", srcs = [Label("//:manifest")], output_group = "index")`,

@@ -673,6 +673,8 @@ func TestPatchedVite(t *testing.T) {
 	// rules_ts extension watches the version file and templates a BUILD
 	// over the SHA-512-pinned TypeScript archive and its native packages.
 	const ts = `
+bazel_dep(name = "rules_venv", version = "0.40.0")
+register_toolchains("//tools/python:pytest_toolchain")
 bazel_dep(name = "aspect_rules_ts", version = "3.9.2", dev_dependency = True)
 bazel_dep(name = "aspect_tools_telemetry", version = "0.5.2")
 ts = use_extension("@aspect_rules_ts//ts:extensions.bzl", "ext", dev_dependency = True)
@@ -701,6 +703,13 @@ use_repo(ts, "npm_typescript")
 			return string(data)
 		}
 		writeWorkspace(t, dir, map[string]string{
+			// Registration loads rules_venv and the rules_python extension
+			// even though the JavaScript targets never select this runner.
+			"tools/python/BUILD.bazel": `load("@rules_venv//python:defs.bzl", "py_binary")
+toolchain_type(name = "pytest_type")
+toolchain(name = "pytest_toolchain", toolchain_type = ":pytest_type", toolchain = ":runner")
+py_binary(name = "runner", srcs = ["runner.py"])`,
+			"tools/python/runner.py":   `print("unused")`,
 			"3rdparty/vite/BUILD":      `exports_files(["vite.patch"])`,
 			"3rdparty/vite/vite.patch": patch,
 			"tools/test/defs.bzl":      strings.Replace(read("tools/test/defs.bzl"), "js_test(", `js_test(exec_properties = {"Pool": "linux", "cpu": "2"},`, 1),

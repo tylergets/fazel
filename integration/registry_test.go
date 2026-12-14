@@ -161,27 +161,29 @@ windows(name="wrong_os", exec_compatible_with=["@platforms//cpu:x86_64"])`,
 	}
 }
 
-// Exercise the official Buildifier binary, its generated http_file
-// repositories and the rule's host execution constraints in both modes.
+// Keep Buildifier after Protobuf and rules_python in registration order.
+// Loading their toolchains must not build unrelated tool implementations.
 func TestBuildifier(t *testing.T) {
 	s := setup(t)
-	module, err := os.ReadFile(filepath.Join(os.Getenv(vitestSDKProject.src), "MODULE.base"))
+	module, err := os.ReadFile(filepath.Join(os.Getenv(vitestSDKProject.src), "MODULE.bazel"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	checkout := func() string {
 		dir := vitestSDKProject.checkout(t)
 		writeWorkspace(t, dir, map[string]string{
-			"MODULE.bazel": string(bytes.Replace(module, []byte(`module(name = "demo")`), []byte(`module(name = "demo")
+			"MODULE.bazel": string(module) + `
 bazel_dep(name = "buildifier_prebuilt", version = "10.3.0.1")
-single_version_override(module_name = "buildifier_prebuilt", patches = ["//:runner.patch"], patch_strip = 1)`), 1)),
+single_version_override(module_name = "buildifier_prebuilt", patches = ["//:runner.patch"], patch_strip = 1)`,
 			"runner.patch": `--- a/runner.bash.template
 +++ b/runner.bash.template
 @@ -1 +1 @@
 -#!/usr/bin/env bash
 +#!` + os.Getenv("BAZEL_SH") + "\n",
 			"BUILD": `load("@buildifier_prebuilt//:rules.bzl", "buildifier")
-exports_files(["bash.patch", "runner.patch"])
+load("@npm//:defs.bzl", "npm_link_all_packages")
+exports_files(["bash.patch", "runner.patch", "pnpm-lock.yaml", "pnpm-workspace.yaml", "package.json"])
+npm_link_all_packages()
 buildifier(name = "format", exclude_patterns = ["./BUILD", "./MODULE.bazel", "./tools/*"])`,
 			"fix.bzl": "X=[1,2,3]\n",
 		})
@@ -200,7 +202,7 @@ buildifier(name = "format", exclude_patterns = ["./BUILD", "./MODULE.bazel", "./
 		t.Setenv("USE_BAZEL_VERSION", version)
 		for _, warm := range []bool{false, true} {
 			dir := checkout()
-			log := run(t, dir, s.binary, "run", "--stats", "--cache-dir="+local, "//:format")
+			log := run(t, dir, s.binary, "run", "--repository_disable_download", "--stats", "--cache-dir="+local, "//:format")
 			var st stats
 			if err := json.Unmarshal(log, &st); err != nil || st.Hit != warm || st.Restored != p.expectedHits(warm) {
 				t.Fatalf("warm=%v: %s: %v", warm, log, err)

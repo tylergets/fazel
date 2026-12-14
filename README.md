@@ -113,7 +113,9 @@ still respect package boundaries. `rules_js` copies the package with `bazel_lib`
 `copy_directory` toolchain. The test compares 3,539 products across the
 target and execution configurations with Bazel 9 and on a fresh HTTP worker.
 Editing the patch reruns one of 198 actions. Editing the TypeScript source
-reruns the source copy and compiler.
+reruns the source copy and compiler. The workspace also registers a Python
+test toolchain using `rules_venv` 0.40.0. Loading its definitions resolves
+`rules_python`'s own extension labels without building the Python runner.
 
 The [npm benchmark](benchmarks/NPM_BENCHMARKS.md) uses upstream `npm_import`
 extension tags for all 51 distinct Linux x86-64 glibc packages in the npm
@@ -144,7 +146,8 @@ Together with the Bazel 7 suite, that covers **33 workloads and 3,589
 products per cache state**.
 
 `TestBuildifier` runs `//:format` with upstream `buildifier_prebuilt`
-10.3.0.1 and Buildifier 10.3.0. It checks the formatted bytes against
+10.3.0.1 and Buildifier 10.3.0, registered after Protobuf and `rules_python`
+in a pnpm workspace. It checks the formatted bytes against
 Bazel 9.3.3 in both loader modes, including a fresh checkout with a warm
 cache. In Bazel 9 mode it also compares the generated launcher.
 `TestMultitool` runs the same binary via `rules_multitool` 1.11.1's
@@ -695,7 +698,7 @@ With this file in `docs/BUILD`, `fazel build //docs:manual` writes
 | Supported | Outside the current subset |
 | --- | --- |
 | `build`, `run`, `test`, `//:all`, `//...`, `--jobs` | Query commands, test sharding and runfiles manifests |
-| `.bzl` macros, `native`, `glob`, `package`, `exports_files`, `alias`, `local_repository`, WORKSPACE `http_archive` | General WORKSPACE macros and arbitrary network fetches |
+| `.bzl` macros, `native`, `glob`, `subpackages`, `package`, `exports_files`, `alias`, `local_repository`, WORKSPACE `http_archive` | General WORKSPACE macros and arbitrary network fetches |
 | Symbolic `macro()` with typed attributes, `configurable`, label defaults, visibility forwarding and selected `inherit_attrs` sources | Finalizers, full macro visibility and naming enforcement, and arbitrary native attribute inheritance |
 | `bazel_dep`, local registry selection with `max_compatibility_level`, `local_path_override`, `single_version_override`, `use_extension`, `use_repo`, `override_repo`, `use_repo_rule`, offline `http_file` and `http_archive` | Simultaneous versions of a module, root archive and Git overrides, network registries |
 | `tag_class`, label and label-list tags, `module_ctx.modules`, dev dependencies, `repository_rule` attributes, `path`, `workspace_root`, `which`, `execute`, `read`, `delete` and generated files | Arbitrary absolute host commands and generated symlinks |

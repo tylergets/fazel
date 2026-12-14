@@ -127,6 +127,7 @@ func (r *resolver) discover(root *module) error {
 				if err := r.declarations(tools, "bazel_tools", builtin, src); err != nil {
 					return err
 				}
+				r.imports["bazel_tools"] = tools.imports
 				enqueue(tools)
 			}
 			filename = path.Join(id.name, id.version, "MODULE.bazel")

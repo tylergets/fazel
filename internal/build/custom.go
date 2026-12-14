@@ -122,7 +122,7 @@ func (p *loader) labelValue(thread *starlark.Thread, _ *starlark.Builtin, args s
 			pkg = from
 		}
 	}
-	l, err := p.a.parseLabel(pkg, text)
+	l, err := p.a.parseLabelMode(pkg, text, true)
 	if err == nil {
 		p.trackLabel(thread, pkg, text, l)
 	}
@@ -329,7 +329,7 @@ func (p *loader) defineRule(thread *starlark.Thread, _ *starlark.Builtin, args s
 	// Language rule sets export toolchain helpers alongside rules with
 	// initializers, implicit outputs and extra execution groups.
 	if initializer != nil || groups != nil || outputs != nil || subrules != nil {
-		return starlark.NewBuiltin(impl.Name(), unsupportedBuiltin), nil
+		return starlark.NewBuiltin(impl.Name(), p.unsupportedRule), nil
 	}
 	if attrs == nil {
 		attrs = starlark.NewDict(0)
@@ -447,7 +447,8 @@ func (p *loader) defineRule(thread *starlark.Thread, _ *starlark.Builtin, args s
 			"target_compatible_with?", (*labelList)(&r.targetConstraints), "features?", &features, "exec_properties?", &properties)
 		scope := "universal"
 		if setting != nil {
-			params = append(params, "build_setting_default", &c.setting, "scope?", &scope)
+			var help string
+			params = append(params, "build_setting_default", &c.setting, "scope?", &scope, "help?", &help)
 		}
 		if r.executable {
 			params = append(params, "args?", &r.args)
@@ -952,9 +953,8 @@ func (a *analyzer) resolveCustom(l label, r *rule) (target, error) {
 		}
 	}
 	if c.provides != nil {
-		toolchainInfo, _ := platformCommon.Attr("ToolchainInfo")
 		for item := range c.provides.Elements() {
-			if item == defaultInfoBuiltin || item == toolchainInfo && t.toolchain != nil {
+			if item == defaultInfoBuiltin {
 				continue
 			}
 			p, ok := item.(*provider)

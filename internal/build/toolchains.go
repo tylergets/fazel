@@ -12,6 +12,7 @@ import (
 
 var templateVariableInfo = &provider{key: "TemplateVariableInfo"}
 var constraintValueInfo = &provider{key: "ConstraintValueInfo"}
+var toolchainInfo = &provider{key: "ToolchainInfo"}
 
 // rules_cc constructs an empty compilation context at module load, even
 // when the consumer only imports a non-C++ toolchain.
@@ -43,12 +44,7 @@ func constantBuiltin(name string, value starlark.Value) *starlark.Builtin {
 var platformCommon = record("platform_common", starlark.StringDict{
 	"ConstraintValueInfo":  constraintValueInfo,
 	"TemplateVariableInfo": templateVariableInfo,
-	"ToolchainInfo": starlark.NewBuiltin("ToolchainInfo", func(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
-		if len(args) != 0 {
-			return nil, fmt.Errorf("ToolchainInfo requires named fields")
-		}
-		return starlarkstruct.FromKeywords(starlark.String("ToolchainInfo"), kwargs), nil
-	}),
+	"ToolchainInfo":        toolchainInfo,
 })
 
 // The toolchains attribute names provider targets in the current configuration,
@@ -83,6 +79,7 @@ func (a *analyzer) templateVariables(pkg string, deps stringList) (map[string]st
 }
 
 var configCommon = record("config_common", starlark.StringDict{
+	"FeatureFlagInfo": &provider{key: "FeatureFlagInfo", fields: map[string]bool{"value": true}},
 	"toolchain_type": starlark.NewBuiltin("toolchain_type", func(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 		var name starlark.Value
 		mandatory := true
@@ -283,12 +280,12 @@ func (a *analyzer) findToolchain(r *resolver, want label) (starlark.Value, error
 		// The Nix shell stands in for Bazel's built-in local_config_sh.
 		// An explicit workspace registration takes precedence.
 		if i == 0 && want == (label{"external/bazel_tools/tools/sh", "toolchain_type"}) {
-			return record("ToolchainInfo", starlark.StringDict{"path": starlark.String(os.Getenv("FAZEL_SCRIPT_SHELL"))}), nil
+			return starlarkstruct.FromStringDict(toolchainInfo, starlark.StringDict{"path": starlark.String(os.Getenv("FAZEL_SCRIPT_SHELL"))}), nil
 		}
 		// Bazel 9's built-in test toolchain constrains execution to the
 		// target platform and supplies an empty ToolchainInfo.
 		if i == 0 && r.separator == "+" && want == (label{"external/bazel_tools/tools/test", "default_test_toolchain_type"}) {
-			return record("ToolchainInfo", nil), nil
+			return starlarkstruct.FromStringDict(toolchainInfo, nil), nil
 		}
 	}
 	return nil, nil
@@ -354,10 +351,11 @@ candidate:
 		if err != nil {
 			return nil, err
 		}
-		if t.toolchain == nil {
+		info := t.providers[toolchainInfo.key]
+		if info == nil {
 			return nil, fmt.Errorf("%s does not provide ToolchainInfo", text)
 		}
-		return t.toolchain, nil
+		return info, nil
 	}
 	return nil, nil
 }

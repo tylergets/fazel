@@ -200,6 +200,9 @@ var errNoMatch = errors.New("no matching select condition")
 // A BUILD file may declare config_setting or an alias after its consumers.
 // Retain only the declarations that still need a local condition.
 func (p *loader) deferRule(fn *starlark.Builtin, kwargs []starlark.Tuple, err error) (starlark.Value, error) {
+	if errors.Is(err, errFeatureFlag) {
+		return p.failedRule(&rule{kind: fn.Name(), selectErr: err}, kwargs)
+	}
 	if !errors.Is(err, errForwardCondition) {
 		return nil, err
 	}
@@ -217,7 +220,7 @@ func (a *analyzer) newLoader(pkg string) *loader {
 	for _, kind := range []string{"filegroup", "genrule", "alias", "sh_binary", "sh_test", "sh_library", "py_binary", "py_library", "py_test", "test_suite", "cc_library", "cc_binary", "cc_test", "java_binary", "java_library", "java_import", "java_plugin", "java_test", "package_group", "toolchain"} {
 		env[kind] = starlark.NewBuiltin(kind, p.declare)
 	}
-	for _, name := range []string{"package", "licenses", "exports_files", "config_setting", "select", "glob", "package_name", "repository_name"} {
+	for _, name := range []string{"package", "licenses", "exports_files", "config_setting", "select", "glob", "subpackages", "package_name", "repository_name"} {
 		env[name] = starlark.NewBuiltin(name, p.builtin)
 	}
 	env["label_flag"] = starlark.NewBuiltin("label_flag", p.declare)
@@ -231,7 +234,10 @@ func (a *analyzer) newLoader(pkg string) *loader {
 	}
 	// rules_python and rules_cc compatibility modules re-export the full
 	// native rule family even for consumers loading only a provider.
-	for _, name := range []string{"py_runtime", "cc_import", "cc_shared_library", "objc_import", "objc_library", "fdo_prefetch_hints", "fdo_profile", "memprof_profile", "propeller_optimize", "cc_toolchain", "cc_toolchain_alias"} {
+	for _, name := range []string{"cc_toolchain", "cc_toolchain_alias", "cc_libc_top_alias"} {
+		env[name] = starlark.NewBuiltin(name, p.unsupportedRule)
+	}
+	for _, name := range []string{"py_runtime", "cc_import", "cc_shared_library", "objc_import", "objc_library", "fdo_prefetch_hints", "fdo_profile", "memprof_profile", "propeller_optimize"} {
 		env[name] = starlark.NewBuiltin(name, unsupportedBuiltin)
 	}
 	env["bazel_version"] = starlark.String(a.bazelVersion)
@@ -547,6 +553,32 @@ func (p *loader) load(parent, text string) (starlark.StringDict, error) {
 	return globals, p.checkLoad(name, parent)
 }
 
+// Toolchain registration packages often contain the implementations for
+// every platform. Only the selected implementation needs to be analyzed.
+func (p *loader) unsupportedRule(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+	if len(args) != 0 {
+		return nil, fmt.Errorf("%s requires named arguments", fn.Name())
+	}
+	return p.failedRule(&rule{kind: fn.Name(), selectErr: fmt.Errorf("%s is unsupported", fn.Name())}, kwargs)
+}
+
+func (p *loader) failedRule(r *rule, kwargs []starlark.Tuple) (starlark.Value, error) {
+	for _, pair := range kwargs {
+		switch pair[0] {
+		case starlark.String("name"):
+			r.name, _ = starlark.AsString(pair[1])
+		case starlark.String("visibility"):
+			r.visibility.Unpack(pair[1])
+		case starlark.String("tags"):
+			r.tags.Unpack(pair[1])
+		}
+	}
+	if r.visibility == nil {
+		r.visibility = p.visibility
+	}
+	return starlark.None, p.add(r.name, r)
+}
+
 func (p *loader) declare(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 	if len(args) != 0 {
 		return nil, fmt.Errorf("%s requires named arguments", fn.Name())
@@ -568,20 +600,7 @@ func (p *loader) declare(_ *starlark.Thread, fn *starlark.Builtin, args starlark
 		}
 	}
 	if r.selectErr != nil {
-		for _, pair := range kwargs {
-			switch pair[0] {
-			case starlark.String("name"):
-				r.name, _ = starlark.AsString(pair[1])
-			case starlark.String("visibility"):
-				r.visibility.Unpack(pair[1])
-			case starlark.String("tags"):
-				r.tags.Unpack(pair[1])
-			}
-		}
-		if r.visibility == nil {
-			r.visibility = p.visibility
-		}
-		return starlark.None, p.add(r.name, r)
+		return p.failedRule(r, kwargs)
 	}
 	var bash, bat, size, timeout, message string
 	var testonly, bindir, linkshared, neverlink, properties starlark.Value
@@ -603,7 +622,7 @@ func (p *loader) declare(_ *starlark.Thread, fn *starlark.Builtin, args starlark
 	case "toolchain":
 		params = append(params, "toolchain", (*labelText)(&r.actual), "toolchain_type", (*labelText)(&r.toolchainType),
 			"target_settings?", (*labelList)(&r.targetSettings),
-			"exec_compatible_with?", &r.execConstraints, "target_compatible_with?", &r.targetConstraints)
+			"exec_compatible_with?", (*labelList)(&r.execConstraints), "target_compatible_with?", (*labelList)(&r.targetConstraints))
 	case "genrule":
 		params = append(params, "toolchains?", &r.templateDeps)
 		params = append(params, "outs", &r.outs, "cmd?", &r.cmd, "cmd_bash?", &bash, "cmd_bat?", &bat, "tools?", (*labelList)(&r.tools), "executable?", &r.executable, "message?", &message, "output_to_bindir?", &bindir)
@@ -931,7 +950,14 @@ func (p *loader) builtin(thread *starlark.Thread, fn *starlark.Builtin, args sta
 				continue
 			}
 			for _, item := range dict.Items() {
-				key, _ := starlark.AsString(item[0])
+				key, ok := starlark.AsString(item[0])
+				if !ok && dict == flags {
+					l, valid := item[0].(labelValue)
+					if !valid {
+						return nil, fmt.Errorf("%s: invalid flag label %s", name, item[0])
+					}
+					key = l.String()
+				}
 				value, _ := starlark.AsString(item[1])
 				switch key {
 				case "cpu":
@@ -950,7 +976,8 @@ func (p *loader) builtin(thread *starlark.Thread, fn *starlark.Builtin, args sta
 					match = false // no --define values in the default configuration
 				default:
 					if dict != flags {
-						return nil, fmt.Errorf("unsupported configuration %q", key)
+						p.conditions[name] = configCondition{err: fmt.Errorf("%w: unsupported configuration %q", errFeatureFlag, key)}
+						return starlark.None, nil
 					}
 					v, err := p.flagValue(key)
 					if errors.Is(err, errFeatureFlag) {
@@ -983,11 +1010,18 @@ func (p *loader) builtin(thread *starlark.Thread, fn *starlark.Builtin, args sta
 		// Keep selects symbolic until declaration, even for earlier conditions:
 		// incoming transitions may not read configurable attributes.
 		return &selectExpr{Struct: record("select", nil), choices: choices, message: msg}, nil
-	case "glob":
-		g := globRecord{Pkg: p.pkg}
+	case "glob", "subpackages":
+		g := globRecord{Pkg: p.pkg, Subpackages: fn.Name() == "subpackages"}
+		if g.Subpackages && len(args) != 0 {
+			return nil, fmt.Errorf("subpackages requires named arguments")
+		}
 		allowEmpty := true
 		excludeDirs := 1
-		if err := unpack("include", &g.Include, "exclude?", &g.Exclude, "exclude_directories?", &excludeDirs, "allow_empty?", &allowEmpty); err != nil {
+		params := []any{"include", &g.Include, "exclude?", &g.Exclude}
+		if !g.Subpackages {
+			params = append(params, "exclude_directories?", &excludeDirs)
+		}
+		if err := unpack(append(params, "allow_empty?", &allowEmpty)...); err != nil {
 			return nil, err
 		}
 		if excludeDirs != 1 && excludeDirs != 0 {
@@ -999,7 +1033,7 @@ func (p *loader) builtin(thread *starlark.Thread, fn *starlark.Builtin, args sta
 			return nil, err
 		}
 		if len(files) == 0 && !allowEmpty {
-			return nil, fmt.Errorf("empty glob %v", g.Include)
+			return nil, fmt.Errorf("empty %s %v", fn.Name(), g.Include)
 		}
 		g.Digest = cache.Key("glob", files)
 		p.a.graph.Globs = append(p.a.graph.Globs, g)

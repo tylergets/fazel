@@ -58,6 +58,7 @@
         "tar.bzl/0.10.4" "hermetic_launcher/0.0.17" "bazel_skylib/1.9.2"
         "protobuf/36.2" "bazel_features/1.55.0" "rules_cc/0.2.18" "platforms/1.1.0"
         "rules_shell/0.6.1" "rules_python/2.5.2" "rules_java/9.3.0"
+        "rules_venv/0.40.0" "rules_shell/0.10.0" "rules_batch/0.1.1"
         "apple_support/2.5.2" "rules_license/1.0.0" "aspect_bazel_lib/2.22.5"
         "jq.bzl/0.4.0" "yq.bzl/0.3.4" "rules_kotlin/2.3.20" "rules_rust/0.69.0"
         "rules_go/0.59.0" "rules_android/0.7.1" "toml.bzl/0.4.1" "package_metadata/0.0.7"
@@ -115,6 +116,7 @@
         cp ${bazelSrc}/src/MODULE.tools "$out/MODULE.bazel"
         cp -R ${bazelSrc}/tools/{sh,python,windows} "$out/tools/"
         mkdir -p "$out/tools/build_defs/repo"
+        cp -R ${bazelSrc}/tools/build_defs/cc "$out/tools/build_defs/"
         cp ${bazelSrc}/tools/build_defs/repo/{BUILD,utils.bzl,git_worker.bzl} "$out/tools/build_defs/repo/"
         mkdir -p "$out/tools/jdk"
         sed '1c#!${scriptBash}/bin/bash' \
@@ -122,7 +124,7 @@
           > "$out/tools/jdk/java_stub_template.txt"
         mkdir -p "$out/tools/cpp"
         cp ${bazelSrc}/tools/cpp/BUILD.tools "$out/tools/cpp/BUILD"
-        cp ${bazelSrc}/tools/cpp/toolchain_utils.bzl "$out/tools/cpp/"
+        cp ${bazelSrc}/tools/cpp/{toolchain_utils.bzl,cc_toolchain_config_lib.bzl} "$out/tools/cpp/"
         # Match //tools/cpp/runfiles:srcs_for_embedded_tools in Bazel 7.
         mkdir -p "$out/tools/cpp/runfiles"
         cp ${bazelSrc}/tools/cpp/runfiles/BUILD.tools "$out/tools/cpp/runfiles/BUILD"

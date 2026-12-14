@@ -14,6 +14,7 @@ type globRecord struct {
 	Include, Exclude stringList
 	Digest           string
 	Directories      bool `json:",omitempty"`
+	Subpackages      bool `json:",omitempty"`
 }
 
 // A recursive SDK glob can visit thousands of non-packages. Read their
@@ -158,7 +159,7 @@ func (a *analyzer) glob(g globRecord) ([]string, error) {
 			}
 			if directory {
 				descend := slices.ContainsFunc(g.Include, func(p string) bool { return canDescend(p, name) })
-				if workspaceOutput(entry.Name()) || (!descend && (!g.Directories || !slices.ContainsFunc(g.Include, matches))) {
+				if workspaceOutput(entry.Name()) || (!descend && (!(g.Directories || g.Subpackages) || !slices.ContainsFunc(g.Include, matches))) {
 					continue
 				}
 				// Use the same package boundary check as label resolution.
@@ -171,6 +172,11 @@ func (a *analyzer) glob(g globRecord) ([]string, error) {
 					return err
 				}
 				if f.name != "" {
+					// subpackages returns only the nearest package on each
+					// branch, even when the include pattern is recursive.
+					if g.Subpackages && slices.ContainsFunc(g.Include, matches) && !slices.ContainsFunc(g.Exclude, matches) {
+						found = append(found, name)
+					}
 					continue
 				}
 				if descend {
@@ -182,7 +188,7 @@ func (a *analyzer) glob(g globRecord) ([]string, error) {
 					continue
 				}
 			}
-			if slices.ContainsFunc(g.Include, matches) && !slices.ContainsFunc(g.Exclude, matches) {
+			if !g.Subpackages && slices.ContainsFunc(g.Include, matches) && !slices.ContainsFunc(g.Exclude, matches) {
 				found = append(found, name)
 			}
 		}

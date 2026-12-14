@@ -296,6 +296,7 @@ type extension struct {
 	*starlarkstruct.Struct
 	from, file, symbol string
 	resolving          bool
+	loading            *label
 	dev                bool
 	ignored            bool
 	tags               []extensionTag
@@ -630,7 +631,7 @@ func (r *resolver) resolveName(from, alias string, lazy bool) (string, error) {
 	}
 	if imp.ext != nil {
 		name, err := r.extend(imp.ext.from, imp, lazy)
-		if err == nil {
+		if err == nil && !imp.ext.resolving {
 			r.imports[from][alias] = repoImport{name: name}
 		}
 		return name, err
@@ -683,15 +684,34 @@ func (r *resolver) extend(from string, imp repoImport, lazy bool) (string, error
 		parent = "external/" + from
 	}
 	ext := imp.ext
+	if from != "" && strings.HasPrefix(ext.file, "//") {
+		if _, err := r.materialize(from, from); err != nil {
+			return "", err
+		}
+	}
 	if ext.resolving {
-		return "", fmt.Errorf("repository cycle loading %s", ext.file)
+		if !lazy || ext.loading == nil || ext.direct != nil {
+			return "", fmt.Errorf("repository cycle loading %s", ext.file)
+		}
+		// rules_python names its own generated repositories while loading
+		// config.bzl. Label construction only needs the canonical mapping.
+		l := *ext.loading
+		root := r.modules[0]
+		for _, use := range root.uses {
+			if alias := use.overrides[imp.name]; alias != "" && use.symbol == ext.symbol && root.usesFile("", use.file, l) {
+				return r.resolveName("", alias, true)
+			}
+		}
+		owner, _ := splitRepository(l.pkg)
+		return r.extensionPrefix(owner, ext.symbol) + imp.name, nil
 	}
 	ext.resolving = true
-	defer func() { ext.resolving = false }()
+	defer func() { ext.resolving, ext.loading = false, nil }()
 	l, err := r.a.parseLabel(parent, ext.file)
 	if err != nil {
 		return "", err
 	}
+	ext.loading = &l
 	owner, _ := splitRepository(l.pkg)
 	symbol := ext.symbol
 	if ext.direct != nil {
@@ -700,10 +720,7 @@ func (r *resolver) extend(from string, imp repoImport, lazy bool) (string, error
 		owner, symbol = from, "_repo_rules"
 	}
 	ownerImports := r.imports[owner]
-	if owner == "" {
-		owner = "_main"
-	}
-	prefix := owner + r.separator + symbol + r.separator
+	prefix := r.extensionPrefix(owner, symbol)
 	name := prefix + imp.name
 	key := prefix
 	if ext.direct != nil {
@@ -761,6 +778,13 @@ func (r *resolver) extend(from string, imp repoImport, lazy bool) (string, error
 	return r.resolveName(name, imp.name, lazy)
 }
 
+func (r *resolver) extensionPrefix(owner, symbol string) string {
+	if owner == "" {
+		owner = "_main"
+	}
+	return owner + r.separator + symbol + r.separator
+}
+
 // A generated BUILD can refer to sibling repositories even if the caller
 // didn't import them. Map the names without running the repository rules.
 func (r *resolver) mapExtensionRepos(file label, prefix, symbol string, owner map[string]repoImport) error {
@@ -816,6 +840,11 @@ func (r *resolver) invokeExtension(p *loader, l label, ext *extension, mod starl
 		return err
 	}
 	work := repoWork{resolver: r}
+	if env, _ := def.Attr("environ"); env != nil {
+		if err := work.environ.Unpack(env); err != nil {
+			return err
+		}
+	}
 	defer work.close()
 	fields["extension_metadata"] = starlark.NewBuiltin("extension_metadata", func(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 		// Metadata guides Bazel's lockfile writer. Fazel tracks extension
@@ -836,8 +865,12 @@ func moduleExtension(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tupl
 	var impl starlark.Callable
 	classes := starlark.NewDict(0)
 	var doc string
-	if err := starlark.UnpackArgs("module_extension", args, kwargs, "implementation", &impl, "tag_classes?", &classes, "doc?", &doc); err != nil {
+	// Both host axes already participate in the analysis cache key.
+	var osDependent, archDependent bool
+	env := starlark.NewList(nil)
+	if err := starlark.UnpackArgs("module_extension", args, kwargs, "implementation", &impl, "tag_classes?", &classes, "doc?", &doc,
+		"environ?", &env, "os_dependent?", &osDependent, "arch_dependent?", &archDependent); err != nil {
 		return nil, err
 	}
-	return record("module_extension", starlark.StringDict{"implementation": impl, "tag_classes": classes}), nil
+	return record("module_extension", starlark.StringDict{"implementation": impl, "tag_classes": classes, "environ": env}), nil
 }

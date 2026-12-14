@@ -14,19 +14,21 @@ func TestRecursiveDiscovery(t *testing.T) {
 	files := map[string]string{
 		"WORKSPACE": "",
 		"BUILD.bazel": `genrule(name="list", srcs=glob(["docs/**/*.txt"]),
-    outs=["files"], cmd="echo $(SRCS) > $@")`,
+    outs=["files"], cmd="echo $(SRCS) > $@")
+genrule(name="packages", outs=["children"], cmd="echo %s > $@" % ",".join(subpackages(include=["**"], exclude=["pkg"], allow_empty=True)))`,
 		"BUILD":                    `fail("BUILD.bazel takes precedence")`,
 		"docs/included.txt":        "first",
 		"docs/local/second.txt":    "second",
 		"docs/localized/third.txt": "third",
 		"vendor/nested/BUILD":      `genrule(name="lib", outs=["result"], cmd="echo lib > $@")`,
 		"pkg/BUILD":                `genrule(name="root", outs=["other"], cmd="echo other > $@")`,
+		"pkg/child/BUILD":          `exports_files([])`,
 	}
 	for i, ignore := range []string{"# local files\nvendor\ndocs/local\n", "vendor\n", ""} {
 		files[".bazelignore"] = ignore
 		ref := t.TempDir()
 		writeWorkspace(t, ref, files)
-		p := project{name: "recursive", count: 2}
+		p := project{name: "recursive", count: 3}
 		if i == 2 {
 			p.count++
 		}

@@ -256,11 +256,6 @@ func (t *target) acceptProviders(result starlark.Value) error {
 		}
 		info.Freeze()
 		switch ctor := info.Constructor(); ctor {
-		case starlark.String("ToolchainInfo"):
-			if t.toolchain != nil {
-				return fmt.Errorf("duplicate ToolchainInfo")
-			}
-			t.toolchain = info
 		case starlark.String("DefaultInfo"):
 			if hasDefault {
 				return fmt.Errorf("duplicate DefaultInfo")
