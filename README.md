@@ -68,7 +68,7 @@ head "$demo/flatbuffers/fazel-bin/monster_test_generated.h"
 The [upstream tests](integration/upstream_test.go) check paths, file types,
 SHA-256, executable bits and symlink destinations against Bazel 7.6.0 with
 `--dynamic_mode=off`, both cold and after restoring from a shared disk cache.
-The 25 workloads cover 1,168 products per cache state, including compiler objects.
+The 26 workloads cover 1,501 products per cache state, including compiler objects.
 They compare all 29 root products and 53 objects of
 RE2 2022-06-01, plus seven products and 32 objects of Brotli 1.1.0.
 Brotli's unrelated `dictionary`
@@ -148,6 +148,18 @@ cp -R "$MODULE_GLOP_SRC" "$demo/glop"
 chmod u+w "$demo/glop"
 (cd "$demo/glop" && "$fazel" run --cxxopt=-std=c++17 --cxxopt=-Wno-sign-compare \
   //ortools/glop/samples:simple_glop_program_cc)
+```
+
+The [CP-SAT runner](integration/cpsat_test.go) builds the integer solver with
+the same toolchain. The tests check that it finds the minimum of `3x + 2y`
+at `(2, 1)` for `2x + y >= 5` with both integers in `[0, 4]`. They also
+check that the solver reports infeasibility when the bound rises to 13.
+
+```sh
+cp -R "$MODULE_CPSAT_SRC" "$demo/cpsat"
+chmod u+w "$demo/cpsat"
+(cd "$demo/cpsat" && "$fazel" build --stats --cxxopt=-std=c++17 \
+  --cxxopt=-Wno-sign-compare //ortools/sat:sat_runner)
 ```
 
 For SQLite 3.49.1, a one-line consumer `MODULE.bazel` pulls in the official
@@ -377,6 +389,22 @@ compiles and stores header path digests in the analysis cache. Against
 `ded4333`, median warm analysis fell from 24.33 to 19.35 ms over 15
 alternating pairs. Cold wall time varied more: the median fell from
 22.29 to 21.75 s, with two of three pairs faster.
+
+The [CP-SAT benchmark](benchmarks/CPSAT_BENCHMARKS.md) compares 307 objects,
+seven generated C++ pairs, 11 copied headers and `sat_runner`. Enabling
+tightened variable domains in the solver response recompiles the runner
+and relinks it. Three-run medians at `52e4999`:
+
+| CP-SAT build | Fazel | Batch Bazel 7.6.0 | Fazel actions restored |
+| --- | ---: | ---: | ---: |
+| Cold | 84.677 s | 95.549 s | 0 of 316 |
+| Warm disk | 112 ms | 4.853 s | 316 of 316 |
+| Runner edit | 5.331 s | 9.902 s | 314 of 316 |
+
+Reusing buffers for medium cache hits and staging link inputs in parallel
+reduced median warm wall time from 122.4 to 113.5 ms over 11 alternating
+pairs against `832ae2e`. The runner edit took 5.054 s versus 5.201 s over
+three pairs.
 
 The [configuration benchmark](benchmarks/TRANSITIONS_BENCHMARKS.md) builds ten targets
 from six packages. All 11 products matched across four output trees, including
@@ -665,8 +693,9 @@ Up to eight workers hash sources, respecting `--jobs`. Fazel retains up to
 32 MiB of small source files for staging. Larger files are streamed and
 checked again when an action needs a staged copy.
 
-With local execution, single-output actions stream files of 1 MiB or more
-between the execution tree, cache and checkout. An existing file can stay
+Single-output actions stream local cache hits of 64 KiB or more through
+reusable buffers. Cache writes and HTTP transfers use a 1 MiB streaming
+threshold. An existing file can stay
 in place if its mode, size and checksum match. The HTTP server accepts
 records up to 4 GiB including the checksum, verifies uploads as they arrive
 and publishes them atomically. Cache format `v3` hashes the payload first
@@ -728,6 +757,7 @@ nix develop -c go test -count=1 -v ./...          # Run tests with verbose outpu
 ./scripts/benchmark.sh --starlark 3               # Bazel interpreter, JUnit and processor edits
 ./scripts/benchmark.sh --proto 3                  # OR-Tools descriptors, C++ and GLPK schema edit
 ./scripts/benchmark.sh --glop 3                   # OR-Tools GLOP solver and objective edit
+./scripts/benchmark.sh --cpsat 3                  # OR-Tools CP-SAT solver and runner edit
 ./scripts/benchmark.sh --transitions 3            # C++ variants, wrapped test and split transitions
 ./scripts/benchmark.sh --exec 3                   # Target and exec generators
 ./scripts/benchmark.sh --providers 3              # Provider examples and 2,048 libraries
