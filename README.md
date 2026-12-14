@@ -68,6 +68,7 @@ head "$demo/flatbuffers/fazel-bin/monster_test_generated.h"
 The [upstream tests](integration/upstream_test.go) check paths, file types,
 SHA-256, executable bits and symlink destinations against Bazel 7.6.0 with
 `--dynamic_mode=off`, both cold and after restoring from a shared disk cache.
+The 20 workloads cover 506 products per cache state, including compiler objects.
 They compare all 29 root products and 53 objects of
 RE2 2022-06-01, plus seven products and 32 objects of Brotli 1.1.0.
 Brotli's unrelated `dictionary`
@@ -91,6 +92,18 @@ chmod u+w "$demo/re2-modules"
 Both tools use `-include cstdint` because this Abseil release uses `uintptr_t`
 without including its header under GCC 16. The comparison covers 195 object
 files, four libraries, 20 test binaries and `regexp_benchmark`.
+
+For SQLite 3.49.1, a one-line consumer `MODULE.bazel` pulls in the official
+amalgamation ZIP. Both tools use the Bazel Central Registry’s `BUILD.bazel`
+and `MODULE.bazel` overlays. To build all three registry presubmit targets
+and run a query:
+
+```sh
+cp -R "$MODULE_SQLITE_SRC" "$demo/sqlite"
+chmod u+w "$demo/sqlite"
+(cd "$demo/sqlite" && "$fazel" build --stats @sqlite3//:sqlite3 @sqlite3//:shell @sqlite3//:sqlite3ext)
+(cd "$demo/sqlite" && "$fazel" run @sqlite3//:shell -- :memory: 'SELECT sqlite_version();')
+```
 
 The [Bzlmod logging example](https://github.com/bazelbuild/examples/tree/b3cd1925b9623075a53a45cb82fc4df045d64275/bzlmod/01-depend_on_bazel_module)
 imports glog 0.5.0 through a repository alias. Its Starlark rule expands five
@@ -276,6 +289,12 @@ graph from 966,798 to 206,906 bytes. Median warm analysis fell from
 9.75 to 7.01 ms. Each invocation restored all 220 actions in a fresh
 workspace from the same local action cache.
 
+The [SQLite benchmark](SQLITE_BENCHMARKS.md) took **3.967 s cold and 17 ms
+warm** with Fazel versus **7.194 s and 3.343 s** with Bazel in batch mode.
+Both objects, the static and shared libraries and the shell matched in all
+three rounds at `09da178`. Cold analysis, including ZIP extraction and
+registry overlays, took 49 ms.
+
 The [glog and gflags benchmark](LOGGING_BENCHMARKS.md) took **1.110 s cold
 and 8 ms warm** with Fazel, versus **4.363 s and 3.278 s** with Bazel in
 batch mode. All nine generated headers, eleven objects and the executable
@@ -425,8 +444,9 @@ sets both. Fazel reads transitive module metadata, selects the highest requested
 version within a single compatibility level and fetches sources from disk only
 when a label needs them.
 
-Archives support `.tar`, `.tar.gz` and `.tgz` with regular files and directories,
-`strip_prefix`, SHA-256 and ordered checksummed registry patches. Fazel publishes
+Archives support `.tar`, `.tar.gz`, `.tgz` and `.zip` with regular files and
+directories, `strip_prefix` and SHA-256. Fazel verifies registry overlays
+and applies them before the ordered, checksummed patches. It publishes
 verified trees under the local cache’s `repositories/` directory. A fresh cache
 needs the archives even when restoring analysis over HTTP. For `http_file`,
 Fazel checks the SHA-256 of the file in `BAZEL_DISTDIR` on every build.
@@ -512,6 +532,7 @@ nix develop -c go test -count=1 -v ./...          # Run tests with verbose outpu
 ./scripts/benchmark.sh --upstream 3               # Upstream projects and generators
 ./scripts/benchmark.sh --registry 3               # RE2 and glog with transitive dependencies
 ./scripts/benchmark.sh --logging 3                # glog and gflags only
+./scripts/benchmark.sh --sqlite 3                 # SQLite shell and libraries from the registry
 ./scripts/benchmark.sh --exec 3                   # Target and exec generators
 ./scripts/benchmark.sh --providers 3              # Provider examples and 2,048 libraries
 ./scripts/benchmark.sh --runtime 3                # Executables, tests, generators and Skylib wrappers
