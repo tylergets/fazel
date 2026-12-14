@@ -160,6 +160,7 @@ type analysisState struct {
 	listings          map[string][]fs.DirEntry
 	ignored           map[string]bool
 	modules           map[string]*starlark.Program
+	watched           map[string]string  // root extension inputs, including absent files
 	producers         map[string]*action // deferred outputs, including files passed through providers
 	graph             graph
 	base              *analyzer
@@ -293,7 +294,7 @@ func (a *analyzer) matchDigests(files map[string]string, read func(string) ([]by
 	}) == nil
 }
 
-func (a *analyzer) matches(g graph) bool {
+func (a *analyzer) matches(g graph, observed map[string]string) bool {
 	if g.ExecPrefix != "" {
 		if prefix, err := execPrefix(); err != nil || prefix != g.ExecPrefix {
 			return false
@@ -309,6 +310,12 @@ func (a *analyzer) matches(g graph) bool {
 		// archived repository that may run the root's patch commands.
 		for name, digest := range g.Modules {
 			if !strings.HasPrefix(name, "external/") {
+				if got, ok := observed[name]; ok {
+					if got != digest {
+						return false
+					}
+					continue
+				}
 				if src, err := os.ReadFile(name); err != nil || cache.Digest(src) != digest {
 					return false
 				}
@@ -438,7 +445,7 @@ func analyze(targets []string, store cache.Store, stats *Stats, opts Options) (g
 	if err != nil {
 		return graph{}, err
 	}
-	keyParts := []string{"graph-v47", runtime.GOOS, runtime.GOARCH, version, opts.Mode, opts.Command, os.Getenv("FAZEL_SCRIPT_SHELL"), ignoreDigest}
+	keyParts := []string{"graph-v48", runtime.GOOS, runtime.GOARCH, version, opts.Mode, opts.Command, os.Getenv("FAZEL_SCRIPT_SHELL"), ignoreDigest}
 	// Worktrees often build identical labels with different SDK versions.
 	// Keep their analysis records side by side rather than overwriting the
 	// last graph whenever a checkout changes the root module.
@@ -458,11 +465,9 @@ func analyze(targets []string, store cache.Store, stats *Stats, opts Options) (g
 		keyParts = append(keyParts, l.String(), f.digest)
 	}
 	key := cache.Key("analysis", keyParts)
-	if data, ok := store.Get(key); ok {
-		if hit, ok := decodeGraph(data); ok && a.matches(hit) {
-			stats.AnalysisHit = true
-			return hit, nil
-		}
+	if hit, ok := a.cachedGraph(store, key); ok {
+		stats.AnalysisHit = true
+		return hit, nil
 	}
 	var requested []string
 	for _, root := range roots {
@@ -513,7 +518,7 @@ func analyze(targets []string, store cache.Store, stats *Stats, opts Options) (g
 	if err != nil {
 		return graph{}, err
 	}
-	store.Put(key, data)
+	a.saveGraph(store, key, data)
 	return a.graph, nil
 }
 

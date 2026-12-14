@@ -679,6 +679,12 @@ func checkRulesJS(t *testing.T, p project, command string) {
 			t.Fatalf("changed TypeScript resolution: %+v", st)
 		}
 		compareProducts(t, p.products(t, filepath.Join(dir, "bazel-bin")), p.products(t, filepath.Join(dir, "fazel-bin")))
+		// The edited workspace must not evict the graph restored over HTTP.
+		back := p.checkout(t)
+		if st := s.build(t, back, local, p.targets...); !st.Hit || st.Evaluations != 0 || st.Restored != p.actions() {
+			t.Fatalf("original pnpm lockfile in a fresh workspace: %+v", st)
+		}
+		compareProducts(t, want, p.products(t, filepath.Join(back, "fazel-bin")))
 		// An absent sibling .npmrc is also an input to the extension.
 		writeWorkspace(t, dir, map[string]string{".npmrc": "ignore-scripts=true\n"})
 		cmd := exec.CommandContext(t.Context(), s.binary, "build", "--cache-dir="+local, "//:all")
@@ -892,6 +898,8 @@ func BenchmarkNpm(b *testing.B) {
   lockfile with npm_translate_lock and upstream yq 4.45.2. It builds the
   generated defs.bzl and seven root resolved.json files. Changing the root
   TypeScript resolution from 5.8.2 to 5.6.3 reruns two copies.
+- Returning to the original dependency versions in a fresh workspace
+  must restore both the original analysis graph and all its actions.
 - Bazel 9.3.3 runs in batch mode with local execution and a fresh output base.
   Each round starts with empty repository and action caches. Tool order
   alternates. Timings exclude workspace setup and artifact comparison.
@@ -1044,7 +1052,8 @@ func benchmarkProjects(b *testing.B, projects []project, scope string) {
 	if len(projects) == 1 || modern {
 		switch projects[0].src {
 		case npmProject.src:
-			tiers = append(tiers, buildTier{name: "Package version edit", edit: editNpm, rerun: 2, changed: true, reanalyze: true})
+			tiers = append(tiers, buildTier{name: "Package version edit", edit: editNpm, rerun: 2, changed: true, reanalyze: true},
+				buildTier{name: "Original versions", changed: true})
 		case vitestProject.src:
 			tiers = append(tiers, buildTier{name: "Test source edit", edit: editVitest, rerun: 1, changed: true},
 				buildTier{name: "Coreutils version edit", edit: editCoreutils, rerun: 10, changed: true, reanalyze: true},

@@ -193,7 +193,7 @@ func (w *repoWork) read(_ *starlark.Thread, _ *starlark.Builtin, args starlark.T
 		if err != nil {
 			return nil, err
 		}
-		w.a.graph.Modules[name] = cache.Digest(data)
+		w.trackSource(name, cache.Digest(data))
 		return starlark.String(data), nil
 	}
 	name, err := w.relativePath(value)

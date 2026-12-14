@@ -5,6 +5,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"strings"
 
 	"fazel/internal/cache"
 	"go.starlark.net/starlark"
@@ -48,6 +49,23 @@ func (w *repoWork) source(l labelValue) (repoSource, error) {
 	return repoSource{w, l, filename}, err
 }
 
+func (w *repoWork) trackSource(name, digest string) {
+	if !strings.HasPrefix(name, "external/") {
+		if w.a.watched == nil {
+			w.a.watched = make(map[string]string)
+		}
+		w.a.watched[name] = digest
+	}
+	if digest == "" {
+		if w.a.graph.MissingFiles == nil {
+			w.a.graph.MissingFiles = make(map[string]bool)
+		}
+		w.a.graph.MissingFiles[name] = true
+	} else {
+		w.a.graph.Modules[name] = digest
+	}
+}
+
 func (s repoSource) observe() (starlark.Bool, error) {
 	w := s.work
 	w.dynamicInputs = true
@@ -58,16 +76,13 @@ func (s repoSource) observe() (starlark.Bool, error) {
 	}
 	data, err := os.ReadFile(s.filename)
 	if os.IsNotExist(err) {
-		if g.MissingFiles == nil {
-			g.MissingFiles = make(map[string]bool)
-		}
-		g.MissingFiles[name] = true
+		w.trackSource(name, "")
 		return false, nil
 	}
 	if err != nil {
 		return false, err
 	}
-	g.Modules[name] = cache.Digest(data)
+	w.trackSource(name, cache.Digest(data))
 	return true, nil
 }
 

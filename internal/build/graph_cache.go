@@ -4,9 +4,68 @@ import (
 	"bytes"
 	"encoding/binary"
 	"encoding/json"
+	"os"
 	"slices"
 	"strings"
+
+	"fazel/internal/cache"
 )
+
+// When an extension reads a lockfile, two worktrees can have identical
+// MODULE and BUILD files but need different graphs. Publish the observed
+// paths as a small JSON array at the normal lookup key. Graphs without
+// such inputs remain a single cache hit (a JSON object).
+func (a *analyzer) saveGraph(store cache.Store, key string, data []byte) {
+	if len(a.watched) == 0 {
+		store.Put(key, data)
+		return
+	}
+	paths := make([]string, 0, len(a.watched))
+	for name := range a.watched {
+		paths = append(paths, name)
+	}
+	slices.Sort(paths)
+	index, _ := json.Marshal(paths)
+	store.Put(cache.Key("watched-graph", []any{key, a.watched}), data)
+	store.Put(key, index)
+}
+
+func (a *analyzer) cachedGraph(store cache.Store, key string) (graph, bool) {
+	data, ok := store.Get(key)
+	if !ok || len(data) == 0 {
+		return graph{}, false
+	}
+	var observed map[string]string
+	if data[0] == '[' {
+		var paths []string
+		if json.Unmarshal(data, &paths) != nil {
+			return graph{}, false
+		}
+		observed = make(map[string]string, len(paths))
+		for _, name := range paths {
+			if !validPath(name) || strings.HasPrefix(name, "external/") {
+				return graph{}, false
+			}
+			src, err := os.ReadFile(name)
+			switch {
+			case err == nil:
+				observed[name] = cache.Digest(src)
+			case os.IsNotExist(err):
+				observed[name] = ""
+			default:
+				return graph{}, false
+			}
+		}
+		data, ok = store.Get(cache.Key("watched-graph", []any{key, observed}))
+		if !ok {
+			return graph{}, false
+		}
+	}
+	// A previous graph may have watched different paths. The index is
+	// only a lookup hint; validate every dependency of the selected graph.
+	g, ok := decodeGraph(data)
+	return g, ok && a.matches(g, observed)
+}
 
 // Store each shared header set once. Compiler and linker command lines
 // reference the same flags and object paths across many binaries. Encode
