@@ -9,8 +9,8 @@ It shares analysis and action results across checkouts through local and remote
 caches, without requiring a build daemon.
 
 Today, Fazel implements a [subset of Bazel](#bazel-compatibility) on x86-64
-Linux. The current benchmarks cover C, C++ and shell actions, including
-unmodified RE2 and Brotli builds and a 100,001-target catalog.
+Linux. The benchmarks cover C and C++ compilation, code generation with
+upstream Starlark rules, and a 100,001-target catalog.
 
 ## Try it
 
@@ -45,9 +45,10 @@ root. Outputs go under `fazel-bin/`. By default, all your worktrees share
 
 ## Compile an upstream project
 
-The Nix shell provides pinned source trees for RE2 and Brotli. Fazel reads their
-original BUILD files and invokes GCC, the archiver and linker directly. Bazel
-is used as the reference in tests.
+The Nix shell provides pinned source trees. Fazel reads the projects’ original
+BUILD files and invokes GCC, the archiver and linker directly. The FlatBuffers
+example builds `flatc` and runs it through the upstream `flatbuffer_cc_library`
+macro to generate C++ from a schema.
 
 ```sh
 nix develop
@@ -56,9 +57,12 @@ fazel="$PWD/fazel"
 demo=$(mktemp -d)
 cp -R "$RE2_SRC" "$demo/re2"
 cp -R "$BROTLI_SRC" "$demo/brotli"
-chmod u+w "$demo/re2" "$demo/brotli"
+cp -R "$FLATBUFFERS_SRC" "$demo/flatbuffers"
+chmod u+w "$demo/re2" "$demo/brotli" "$demo/flatbuffers"
 (cd "$demo/re2" && "$fazel" build --stats //:all && "$fazel" test //:re2_test)
 (cd "$demo/brotli" && "$fazel" run //:brotli -- --version)
+(cd "$demo/flatbuffers" && "$fazel" build --stats //:monster_test_cc_fbs_srcs)
+head "$demo/flatbuffers/fazel-bin/monster_test_generated.h"
 ```
 
 The [upstream tests](integration/upstream_test.go) check SHA-256 and executable
@@ -67,6 +71,13 @@ from a shared disk cache. They compare all 29 root products of RE2 2022-06-01
 and all seven compiled products of Brotli 1.1.0. Brotli's unrelated `dictionary`
 filegroup references an absent file, so both tools build the five C targets
 explicitly. The tests run RE2's `re2_test` and compare Brotli compression output.
+
+Five more workloads use [isolated upstream packages](flake.nix). Nix copies
+the BUILD files, `.bzl` files and sources unchanged, omitting unrelated
+workspace setup. The tests compare the FlatBuffers compiler and two headers,
+Bazel’s runfiles sources and libraries, Skylib’s template outputs and C++ test,
+four packages of Bazel rule examples, and a small `rules_nodejs` fixture
+genrule. The fixture measures startup and caching, not a Node.js build.
 
 ## Performance
 
@@ -82,7 +93,7 @@ include startup, analysis and restoring the requested outputs.
 | Brotli | Warm disk | 0.049 s | 2.994 s |
 
 Run `./scripts/benchmark.sh --upstream 3` to regenerate the
-[compiled package report](UPSTREAM_BENCHMARKS.md). [BENCHMARKS.md](BENCHMARKS.md)
+[upstream target report](UPSTREAM_BENCHMARKS.md). [BENCHMARKS.md](BENCHMARKS.md)
 records the genrule suite and 100,001-target catalog.
 
 On that catalog, a single fresh-worktree run at `8783cee` took **26.143 s**
@@ -124,7 +135,9 @@ With this file in `docs/BUILD`, `fazel build //docs:manual` writes
 | Supported | Outside the current subset |
 | --- | --- |
 | `build`, `run`, `test`, `//:all`, `//...`, `--jobs` | Query commands, test sharding and external runfiles |
-| Main-repository `.bzl` macros, `native`, `glob`, `package`, `exports_files`, `alias` | External repositories, Bzlmod, user-defined rules and providers |
+| Main-repository `.bzl` macros, `native`, `glob`, `package`, `exports_files`, `alias` | External repositories and Bzlmod |
+| Custom `rule` implementations with single-file inputs, `attr.output`, `attr.output_list`, `DefaultInfo(files=…)` and direct file depsets | Custom providers, aspects and transitive depsets |
+| `ctx.actions.write`, `expand_template`, `declare_file`, `run_shell`, `args().add` | `ctx.actions.run` and full action APIs |
 | `cc_library`, `cc_binary`, `cc_test` with Nix GCC; `-c fastbuild`, `-c opt`, `-c dbg` | Toolchain resolution, cross-compilation and full C++ rule attributes |
 | `filegroup`, multi-output `genrule`, `tools`, `cmd_bash`, `$(location)`, `$(execpath)`, `$(rootpath)` | Complete Make variable expansion |
 | Shell rules, explicit `test_suite`, basic `config_setting` and `select` | Transitions, package groups and other language rulesets |
@@ -196,7 +209,7 @@ should be deterministic and use only declared inputs and pinned tools.
 nix flake check                                  # Build and run compatibility checks
 nix develop -c go test -count=1 -v ./...          # Run tests with verbose output
 ./scripts/benchmark.sh 20                         # Regenerate BENCHMARKS.md
-./scripts/benchmark.sh --upstream 3               # Compiled C/C++ packages only
+./scripts/benchmark.sh --upstream 3               # Upstream projects and generators
 nix develop -c go test -run '^$' -bench '^BenchmarkMemory$' -benchtime=3x ./integration
 ```
 

@@ -198,7 +198,7 @@ func writeReport(b *testing.B, cases []*scenario, actions int) {
 	var report strings.Builder
 	fmt.Fprintf(&report, `# Fazel vs. Bazel
 
-See [compiled package results](UPSTREAM_BENCHMARKS.md) for full RE2 and Brotli builds.
+See [upstream results](UPSTREAM_BENCHMARKS.md) for C, C++ and Starlark generators.
 
 ## Compatibility suite
 

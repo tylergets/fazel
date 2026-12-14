@@ -8,10 +8,10 @@ if [[ ${1:-} == --upstream ]]; then
     shift
 fi
 samples=${1:-20}
-compiled=${2:-3}
-if [[ $mode == upstream ]]; then compiled=${1:-3}; fi
-if [[ ! $samples =~ ^[1-9][0-9]*$ || ! $compiled =~ ^[1-9][0-9]*$ ]]; then
-    echo "usage: $0 [fixture runs] [compiled runs] | --upstream [compiled runs]" >&2
+upstream=${2:-3}
+if [[ $mode == upstream ]]; then upstream=${1:-3}; fi
+if [[ ! $samples =~ ^[1-9][0-9]*$ || ! $upstream =~ ^[1-9][0-9]*$ ]]; then
+    echo "usage: $0 [fixture runs] [upstream runs] | --upstream [upstream runs]" >&2
     exit 2
 fi
 
@@ -24,7 +24,7 @@ run() {
         -benchtime="${2}x" ./integration
 }
 
-run Upstream "$compiled"
+run Upstream "$upstream"
 cp "$tmp/Upstream.md" UPSTREAM_BENCHMARKS.md
 cat UPSTREAM_BENCHMARKS.md
 if [[ $mode == upstream ]]; then exit 0; fi

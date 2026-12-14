@@ -51,7 +51,7 @@ func (p project) checkout(t testing.TB) string {
 }
 
 // Compare products throughout the package tree, excluding intermediate
-// objects, Bazel's link parameter files and workspace-specific runfiles.
+// objects, virtual include trees, link parameters and workspace-specific runfiles.
 type fingerprint struct {
 	hash [32]byte
 	exec os.FileMode
@@ -65,7 +65,11 @@ func (p project) products(t testing.TB, root string) map[string]fingerprint {
 			return err
 		}
 		if entry.IsDir() {
-			if entry.Name() == "_objs" || entry.Name() == "_solib_k8" || strings.HasSuffix(name, ".runfiles") {
+			switch entry.Name() {
+			case "_objs", "_solib_k8", "_virtual_includes":
+				return fs.SkipDir
+			}
+			if strings.HasSuffix(name, ".runfiles") {
 				return fs.SkipDir
 			}
 			return nil
