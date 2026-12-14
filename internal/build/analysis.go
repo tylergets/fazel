@@ -366,6 +366,9 @@ func (a *analyzer) matches(g graph, observed map[string]string) bool {
 		}
 		for raw, digest := range g.Metadata {
 			data, err := a.localMetadata(raw)
+			if digest == "" && a.offline && os.IsNotExist(err) {
+				continue
+			}
 			if err != nil || cache.Digest(data) != digest {
 				return false
 			}

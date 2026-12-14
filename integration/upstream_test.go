@@ -661,15 +661,16 @@ func TestVitest(t *testing.T) {
 	checkRulesJS(t, vitestProject, "test")
 }
 
-// Registration order matters: Gazelle's recursive Rust toolchain pattern
-// must be visited before the Node and copy_directory toolchains match.
-func registerGazelle(t *testing.T, dir string, locked bool) {
+// Registration order matters: visit both Gazelle's recursive Rust pattern
+// and rules_go before the Node and copy_directory toolchains match.
+func registerGazelle(t testing.TB, dir string, locked bool) {
 	t.Helper()
 	module, err := os.ReadFile(filepath.Join(dir, "MODULE.bazel"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	deps := `bazel_dep(name = "aspect_gazelle_js", version = "2.0.0")
+bazel_dep(name = "rules_go", version = "0.65.0", repo_name = "io_bazel_rules_go")
 bazel_dep(name = "llvm", version = "0.8.27")
 bazel_dep(name = "rules_cc", version = "0.2.30")
 bazel_dep(name = "rules_shell", version = "0.10.0")
@@ -865,11 +866,14 @@ ts_project(name = "compile", srcs = ["src/add.ts"], tsconfig = "tsconfig.json", 
 		return main
 	}
 	want := products(oracle, "bazel")
+	// Exercise rules_go's offline fallback for unselected SDKs on every
+	// worker, matching the oracle's --repository_disable_download.
+	targets := append([]string{"--repository_disable_download"}, p.targets...)
 	local := t.TempDir()
 	for _, version := range []string{"", "9.3.3"} {
 		t.Setenv("USE_BAZEL_VERSION", version)
 		dir := checkout()
-		log := run(t, dir, s.binary, append([]string{"test", "--cache-dir=" + local, "--jobs=8"}, p.targets...)...)
+		log := run(t, dir, s.binary, append([]string{"test", "--cache-dir=" + local, "--jobs=8"}, targets...)...)
 		for i := range p.targets {
 			if !bytes.Contains(log, fmt.Appendf(nil, "case%d.test.js", i)) {
 				t.Fatalf("missing Vitest case %d", i)
@@ -882,25 +886,25 @@ ts_project(name = "compile", srcs = ["src/add.ts"], tsconfig = "tsconfig.json", 
 		}
 	}
 	dir := checkout()
-	if st := s.build(t, dir, local, p.targets...); st.Executed != 0 {
+	if st := s.build(t, dir, local, targets...); st.Executed != 0 {
 		t.Fatalf("build after test: %+v", st)
 	}
 	remote := httptest.NewServer(cache.Store{Dir: local}.Handler())
 	defer remote.Close()
 	dir, local = checkout(), t.TempDir()
-	if st := s.build(t, dir, local, append([]string{"--remote-cache=" + remote.URL}, p.targets...)...); !st.Hit || st.Executed != 0 {
+	if st := s.build(t, dir, local, append([]string{"--remote-cache=" + remote.URL}, targets...)...); !st.Hit || st.Executed != 0 {
 		t.Fatalf("fresh worker: %+v", st)
 	}
 	compareProducts(t, want, products(dir, "fazel"))
 	writeWorkspace(t, dir, map[string]string{"3rdparty/vite/vite.patch": strings.Replace(patch, "Patched Vite", "Edited Vite", 1)})
-	st := s.build(t, dir, local, p.targets...)
+	st := s.build(t, dir, local, targets...)
 	got, err := os.ReadFile(filepath.Join(dir, "fazel-bin/node_modules/.aspect_rules_js/vite@7.3.8/node_modules/vite/package.json"))
 	if err != nil || !bytes.Contains(got, []byte("Edited Vite")) || st.Hit || st.Executed != 1 {
 		t.Fatalf("edited Vite patch: %+v: %v", st, err)
 	}
 	t.Logf("8 tests passed in both loader modes; %d Bazel products matched; patch edit: %+v", len(want), st)
 	writeWorkspace(t, dir, map[string]string{"src/add.ts": "export const add = (a: number, b: number): number => a - b;\n"})
-	st = s.build(t, dir, local, p.targets...)
+	st = s.build(t, dir, local, targets...)
 	got, err = os.ReadFile(filepath.Join(dir, "fazel-bin/src/add.js"))
 	if err != nil || !bytes.Contains(got, []byte("a - b")) || !st.Hit || st.Executed != 2 {
 		t.Fatalf("TypeScript edit: %+v %s: %v", st, got, err)

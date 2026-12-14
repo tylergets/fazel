@@ -3,6 +3,7 @@ package build
 import (
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -21,6 +22,10 @@ import (
 // filename such as manifest.json. Never send it to the remote action cache.
 var rustChecksum = regexp.MustCompile(`^https://static\.rust-lang\.org/dist/([0-9]{4}-[0-9]{2}-[0-9]{2}/)?[a-zA-Z0-9_.+-]+\.tar\.xz\.sha256$`)
 
+const goReleaseIndex = "https://go.dev/dl/?mode=json&include=all"
+
+var errOfflineMetadata = errors.New("repository downloads disabled")
+
 func (c repositoryCache) localMetadata(raw string) ([]byte, error) {
 	if local, err := distPath("metadata-" + cache.Digest([]byte(raw))); err == nil {
 		if data, err := os.ReadFile(local); !os.IsNotExist(err) {
@@ -35,18 +40,22 @@ func (c repositoryCache) localMetadata(raw string) ([]byte, error) {
 
 func (c repositoryCache) moduleMetadata(raw string) (_ []byte, err error) {
 	checksum := rustChecksum.MatchString(raw)
-	if !checksum && (releaseURL(raw) == "" || !strings.HasSuffix(raw, ".json")) {
+	if !checksum && raw != goReleaseIndex && (releaseURL(raw) == "" || !strings.HasSuffix(raw, ".json")) {
 		return nil, fmt.Errorf("module download requires sha256 or integrity")
 	}
 	if data, err := c.localMetadata(raw); !os.IsNotExist(err) {
 		return data, err
 	}
 	if c.offline {
-		return nil, fmt.Errorf("missing %s; repository downloads disabled", raw)
+		return nil, fmt.Errorf("missing %s; %w", raw, errOfflineMetadata)
 	}
 	var transfer Transfer
 	if c.progress != nil {
-		finish := c.progress.Download("metadata "+path.Base(raw), &transfer)
+		name := path.Base(raw)
+		if raw == goReleaseIndex {
+			name = "Go SDK versions"
+		}
+		finish := c.progress.Download("metadata "+name, &transfer)
 		defer func() { finish(err) }()
 	}
 	resp, err := registryClient.Get(raw)
@@ -138,11 +147,17 @@ func (w *repoWork) download(_ *starlark.Thread, fn *starlark.Builtin, args starl
 		fetch := startDownload(w, block, func() ([]byte, error) { return w.a.moduleMetadata(raw) })
 		complete = func() (starlark.Value, error) {
 			data, err := fetch()
-			if err != nil {
-				return nil, err
-			}
 			if w.a.graph.Metadata == nil {
 				w.a.graph.Metadata = make(map[string]string)
+			}
+			if allowFail && errors.Is(err, errOfflineMetadata) {
+				// rules_go tolerates an absent index offline. Cache that choice
+				// only while downloads stay disabled and the index stays absent.
+				w.a.graph.Metadata[raw] = ""
+				return record("download_result", starlark.StringDict{"success": starlark.False}), nil
+			}
+			if err != nil {
+				return nil, err
 			}
 			sum := cache.Digest(data)
 			w.a.graph.Metadata[raw] = sum

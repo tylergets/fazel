@@ -319,12 +319,10 @@ func (a *analyzer) newLoader(pkg string) *loader {
 	env["DefaultInfo"] = defaultInfoBuiltin
 	env["Label"] = starlark.NewBuiltin("Label", p.labelValue)
 	env["cc_common"] = ccCommon
-	env["apple_common"] = record("apple_common", starlark.StringDict{
-		"Objc":               &provider{key: "Objc"},
-		"XcodeVersionConfig": &provider{key: "XcodeVersionConfig"},
-		"new_objc_provider":  starlark.NewBuiltin("new_objc_provider", unsupportedBuiltin),
-		"apple_toolchain":    constantBuiltin("apple_toolchain", record("apple_toolchain", nil)),
-	})
+	env["apple_common"] = appleCommon7
+	if strings.HasPrefix(a.bazelVersion, "9.") {
+		env["apple_common"] = appleCommon9
+	}
 	env["platform_common"] = platformCommon
 	env["config_common"] = configCommon
 	p.env = env
