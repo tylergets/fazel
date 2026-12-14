@@ -31,6 +31,35 @@ fell from 77 to 44 MiB. These are single-run samples, not peak RSS.
 [`0e32415`](https://github.com/tylergets/fazel/commit/0e32415) also
 streams writes of newly compiled bytecode to the local cache.
 
+## Local bytecode reuse
+
+Three full rounds with `0e32415`, its parent `6565287` and Bazel 9.3.3.
+The compiler-change analysis median fell **9.8%**, from 1,425 to 1,286 ms.
+The build as a whole took longer: execution rose from 1,989 to 2,719 ms.
+Other builds ran concurrently, and baseline wall times for that change
+ranged from 1.869 to 3.582 seconds. The cache only helps on reanalysis.
+Cold builds populate it, and graph hits skip Starlark compilation entirely.
+
+Medians on a Ryzen 9 7940HS with eight jobs. Stage times are milliseconds.
+
+| State | Tool | Wall (s) | RSS (MiB) | Analysis | Inputs | Execution | Bazel init + patterns | Bazel load + build |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Cold | Bazel | 20.104 | 945.598 | — | — | — | 4213.061 | 12231.686 |
+| Cold | Fazel | 8.609 | 119.984 | 5331.328 | 105.390 | 3168.987 | — | — |
+| Cold | Baseline | 10.846 | 118.539 | 7594.634 | 107.169 | 3376.335 | — | — |
+| Same workspace | Bazel | 6.077 | 778.031 | — | — | — | 1920.080 | 2922.156 |
+| Same workspace | Fazel | 0.172 | 35.246 | 58.096 | 21.272 | 88.201 | — | — |
+| Same workspace | Baseline | 0.171 | 33.309 | 50.529 | 22.383 | 84.359 | — | — |
+| Fresh workspace | Bazel | 10.153 | 1093.141 | — | — | — | 3259.003 | 4883.181 |
+| Fresh workspace | Fazel | 0.346 | 33.953 | 52.463 | 22.434 | 258.355 | — | — |
+| Fresh workspace | Baseline | 0.339 | 34.934 | 50.919 | 27.582 | 237.225 | — | — |
+| Source edit | Bazel | 7.853 | 873.547 | — | — | — | 2489.560 | 3843.288 |
+| Source edit | Fazel | 1.625 | 90.289 | 53.644 | 23.767 | 1546.518 | — | — |
+| Source edit | Baseline | 1.623 | 91.039 | 50.693 | 22.766 | 1541.597 | — | — |
+| Compiler change | Bazel | 10.740 | 918.398 | — | — | — | 3003.761 | 5945.917 |
+| Compiler change | Fazel | 3.969 | 257.660 | 1286.264 | 28.534 | 2719.476 | — | — |
+| Compiler change | Baseline | 3.558 | 256.262 | 1425.449 | 24.681 | 1989.440 | — | — |
+
 ## Streaming tree capture
 
 [`ba1939f`](https://github.com/tylergets/fazel/commit/ba1939f) streams
