@@ -84,10 +84,6 @@
         "rules_proto/6.0.0-rc1" "apple_support/1.15.1"
         "aspect_rules_js/2.2.0" "aspect_bazel_lib/2.8.1" "rules_nodejs/6.3.0"
       ]);
-      bazel9Module = pkgs.fetchurl {
-        url = "https://raw.githubusercontent.com/bazelbuild/bazel/${pkgs.bazel_9.version}/src/MODULE.tools";
-        hash = "sha256-oPq316kxTPum1z8zxQZDuibayb4ocA/zXogwbb1p/s0=";
-      };
       bazelTools = pkgs.runCommand "fazel-bazel-tools" {} ''
         mkdir -p "$out/tools"
         cp ${bazelSrc}/src/MODULE.tools "$out/MODULE.bazel"
@@ -110,11 +106,18 @@
         mkdir -p "$out/src/conditions"
         cp ${bazelSrc}/src/conditions/BUILD.tools "$out/src/conditions/BUILD"
       '';
-      bazel9Tools = pkgs.linkFarm "fazel-bazel9-tools" [
-        { name = "MODULE.bazel"; path = bazel9Module; }
-        { name = "tools"; path = "${bazelTools}/tools"; }
-        { name = "src"; path = "${bazelTools}/src"; }
-      ];
+      # Use the same embedded repository on both sides. Bazel's test
+      # runner and XML generator need a Bash shebang in the Nix sandbox.
+      bazel9Tools = pkgs.runCommand "fazel-bazel9-tools" {} ''
+        export HOME="$TMPDIR"
+        mkdir workspace
+        cd workspace
+        touch MODULE.bazel
+        install=$(${pkgs.bazel_9}/bin/bazel --batch --nohome_rc \
+          --output_user_root="$TMPDIR/root" info install_base)
+        cp -R "$install/embedded_tools" "$out"
+        sed -i '1c#!${pkgs.bash}/bin/bash' "$out"/tools/test/{test-setup,generate-xml}.sh
+      '';
       # Isolate packages whose parent workspaces register unrelated SDKs.
       # Copy the upstream BUILD files, macros and sources without edits.
       packageTree = name: src: paths: pkgs.runCommand name {} ''

@@ -608,6 +608,7 @@ var vitestProject = func() project {
 // rules_python's flag_alias and Protobuf 36.2 require a newer oracle.
 func bazel9Args(root, command string, flags ...string) []string {
 	args := append(bazelStartup(root), "--batch", command, "--spawn_strategy=local",
+		"--override_repository=bazel_tools="+os.Getenv("FAZEL_BAZEL_TOOLS_9"),
 		"--registry=file://"+os.Getenv("BAZEL_REGISTRY"), "--distdir="+os.Getenv("BAZEL_DISTDIR"),
 		"--repository_disable_download", "--action_env=PATH="+os.Getenv("FAZEL_TOOL_PATH"))
 	for _, patches := range filepath.SplitList(os.Getenv("BAZEL_9_PATCHES")) {
