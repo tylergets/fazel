@@ -270,7 +270,9 @@
             chmod -R u+w "$LIBRARIAN_SRC"
             patchShebangs "$LIBRARIAN_SRC/librarian.py"
           fi
-          go test -timeout=25m -count=1 -v ./...
+          # This deadline covers every upstream Bazel and Fazel invocation
+          # in the integration package, including both OR-Tools solvers.
+          go test -timeout=45m -count=1 -v ./...
           runHook postCheck
         '';
         postInstall = ''
