@@ -12,6 +12,54 @@ The `-ms` metrics are medians. CPU includes child processes; parallel work
 can use more CPU time than the elapsed wall time. Only the Fazel commands
 are timed.
 
+## Compiler execution under lower load
+
+The 730 ms execution gap in the three-round bytecode comparison below
+fell to **13 ms** after the concurrent Nix checks finished. Bytecode reuse
+reduced analysis and wall time in all ten pairs. The median within-pair
+changes were −79 ms in analysis, +17 ms in execution and −55 ms overall.
+
+| Revision | Wall (ms) | Analysis | Inputs | Execution | Fazel CPU¹ | Child CPU¹ | Allocated¹ (MiB) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `6565287` | 1708.351 | 733.986 | 17.883 | 936.496 | 184.389 | 1874.152 | 7.68 |
+| `0e32415` | 1634.644 | 653.401 | 17.678 | 949.666 | 184.618 | 1889.869 | 7.71 |
+
+¹ Execution only. These are medians of each metric, so their differences
+can differ from the median paired changes. We sampled `getrusage` for the
+process and its children and Go memory counters around the scheduler.
+Median execution GC counts were 0 and 0.5. The `src/add.js` compiler
+command accounted for 821 vs 835 ms. Validation ran concurrently for
+216 vs 214 ms. Staging, unpacking and publishing TypeScript took about
+37, 23 and 52 ms respectively on both versions.
+
+The profiler alternated order, pinned both processes and their children
+to CPUs 0, 2, …, 14 on a Ryzen 9 7940HS and used eight jobs. Median Linux
+CPU pressure (`some`) was 1.15% vs 1.20%, compared with 32% vs 36% in two
+pairs during the Nix checks. All 20 measured trials matched the same 957
+products, evaluated 145 BUILD files, staged 13 inputs, ran five actions and
+restored 153. The remaining timing difference tracks the compiler process;
+the measurements show similar CPU and allocation costs in Fazel itself.
+
+## Reusing the patched Vite import
+
+With `3bb015e`, switching compilers also reran `tar`, `coreutils` and
+`bash` to recreate the unchanged Vite 7.3.8 package. `aa96cd8` rechecks
+the patch and tools, then restores the generated files locally. Only two
+`yq` calls remained in the repository-command trace. With downloads disabled
+and `vite-7.3.8.tgz` removed, the switch succeeded. Editing the patch
+required the tarball again and reran just one action once it was available.
+
+| Revision | Wall (ms) | Analysis | Inputs | Execution | Compiler command |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `3bb015e` | 1639.117 | 655.618 | 17.750 | 944.102 | 830.498 |
+| `aa96cd8` | 1639.732 | 638.096 | 17.709 | 964.158 | 852.989 |
+
+Eight alternating pairs used the same CPU affinity, with separate primed
+caches because the repository record format changed. All 16 trials matched
+957 products and reused 153 actions. Analysis improved in seven pairs
+(median paired change −17 ms), but median wall time was effectively flat.
+The compiler command alone varied by more than the analysis saving.
+
 ## Warm graph reads for patched Vite
 
 Ten generated files accounted for 2,177,690 bytes before JSON encoding.
