@@ -24,6 +24,7 @@ type module struct {
 	nodeps        []moduleID
 	imports       map[string]repoImport
 	uses          []*extension
+	toolchains    []string
 }
 
 func registryFile(name string) ([]byte, error) {
@@ -194,8 +195,8 @@ func (r *resolver) discover(root *module) error {
 			}
 		}
 	}
-	// Extension tags follow breadth-first module order, excluding versions
-	// and entire subtrees that disappeared during version selection.
+	// Extension tags and toolchain registrations follow breadth-first order,
+	// excluding subtrees that disappeared during version selection.
 	r.modules = []*module{root}
 	visited := map[string]bool{root.name: true}
 	for i := 0; i < len(r.modules); i++ {

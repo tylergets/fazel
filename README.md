@@ -82,6 +82,9 @@ The check compares seven outputs and runs both launchers with distinct arguments
 A separate run exercises eight Vitest 3.2.6 targets with `aspect_rules_js`
 3.6.1, `rules_nodejs` 6.7.7, Protobuf 36.2 and `rules_python` 2.5.2. Nix
 installs Vitest from the [npm lockfile](integration/vitest/package-lock.json).
+The `rules_nodejs` and `bazel_lib` extensions generate the toolchain
+registrations. The root uses `override_repo` to supply the Linux x86-64
+Node.js and coreutils executables from Nix.
 This graph needs `flag_alias`, so the test uses Bazel 9.3.3. It runs all
 eight targets with both tools and compares 18 outputs cold and after a
 fresh-workspace restore. That brings the two suites to **28 workloads and
@@ -628,9 +631,9 @@ With this file in `docs/BUILD`, `fazel build //docs:manual` writes
 | --- | --- |
 | `build`, `run`, `test`, `//:all`, `//...`, `--jobs` | Query commands, test sharding and runfiles manifests |
 | `.bzl` macros, `native`, `glob`, `package`, `exports_files`, `alias`, `local_repository`, offline WORKSPACE `http_archive` | General WORKSPACE macros and network fetches |
-| `bazel_dep`, local registry selection with `max_compatibility_level`, `local_path_override`, `single_version_override`, `use_extension`, `use_repo`, `use_repo_rule`, offline `http_file` and `http_archive` | Simultaneous versions of a module, root archive and Git overrides, network registries |
+| `bazel_dep`, local registry selection with `max_compatibility_level`, `local_path_override`, `single_version_override`, `use_extension`, `use_repo`, `override_repo`, `use_repo_rule`, offline `http_file` and `http_archive` | Simultaneous versions of a module, root archive and Git overrides, network registries |
 | `tag_class`, `module_ctx.modules`, dev dependencies, `repository_rule` attributes, `path(Label(...))`, `execute`, `read` and generated files | Label-valued tags, arbitrary host commands and generated symlinks |
-| Explicit `register_toolchains` labels, Linux x86-64 constraints, `ToolchainInfo` and `ctx.toolchains` | Toolchain patterns and cross-compilation |
+| Root and dependency `register_toolchains` labels and `:all` patterns, Linux x86-64 constraints, `ToolchainInfo` and `ctx.toolchains` | Recursive toolchain patterns and cross-compilation |
 | `toolchains` with `TemplateVariableInfo` in genrules and C++ `copts`, `ctx.var` for `COMPILATION_MODE`, `TARGET_CPU`, `BINDIR` and `GENDIR` | Full Make variable expansion |
 | Computed private label and label-list defaults, `values` constraints for strings and integers, forward references in `select` | Configurable attributes as inputs to rule transitions |
 | Starlark rule and attribute transitions, named splits, `ctx.split_attr`, `ctx.build_setting_value`, `flag_values`, native `cpu` and `test_arg` | Arbitrary native flags, command-line overrides for Starlark settings and transitions inside exec configurations |

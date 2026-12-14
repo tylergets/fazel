@@ -2,6 +2,7 @@ package build
 
 import (
 	"fmt"
+	"maps"
 	"os"
 	"path"
 	"strings"
@@ -162,11 +163,12 @@ func (a *analyzer) parseLabel(pkg, text string) (label, error) {
 // use_extension and use_repo may precede bazel_dep and local_path_override.
 type extension struct {
 	*starlarkstruct.Struct
-	file, symbol string
-	resolving    bool
-	ignored      bool
-	tags         []extensionTag
-	direct       []starlark.Tuple // use_repo_rule invocation, evaluated on first reference
+	from, file, symbol string
+	resolving          bool
+	ignored            bool
+	tags               []extensionTag
+	overrides          map[string]string
+	direct             []starlark.Tuple // use_repo_rule invocation, evaluated on first reference
 }
 
 type extensionTag struct {
@@ -187,8 +189,9 @@ func (e *extension) Attr(name string) (starlark.Value, error) {
 }
 
 type repoImport struct {
-	name string
-	ext  *extension
+	name      string
+	ext       *extension
+	rootAlias string // override_repo resolves through the root's mapping
 }
 
 type resolver struct {
@@ -199,7 +202,6 @@ type resolver struct {
 	overrides  map[string]string
 	single     map[string]versionOverride
 	extensions map[string]bool
-	toolchains []string
 	versions   map[string]string
 	archives   map[string]*archiveSource
 	separator  string
@@ -344,7 +346,7 @@ func (r *resolver) declarations(m *module, repo, filename string, data []byte) e
 				if len(args) != 0 {
 					return nil, fmt.Errorf("%s requires named arguments", symbol)
 				}
-				ext := &extension{file: file, symbol: symbol}
+				ext := &extension{from: repo, file: file, symbol: symbol}
 				var name string
 				for _, pair := range kwargs {
 					switch pair[0] {
@@ -358,10 +360,10 @@ func (r *resolver) declarations(m *module, repo, filename string, data []byte) e
 					}
 					ext.direct = append(ext.direct, pair)
 				}
-				return starlark.None, add(name, repoImport{name, ext})
+				return starlark.None, add(name, repoImport{name: name, ext: ext})
 			}), nil
 		case "use_extension":
-			ext := &extension{Struct: record("extension_proxy", nil)}
+			ext := &extension{Struct: record("extension_proxy", nil), from: repo}
 			if err := unpack("extension_bzl_file", &ext.file, "extension_name", &ext.symbol, "dev_dependency?", &dev); err != nil {
 				return nil, err
 			}
@@ -370,27 +372,44 @@ func (r *resolver) declarations(m *module, repo, filename string, data []byte) e
 				m.uses = append(m.uses, ext)
 			}
 			return ext, nil
-		case "use_repo":
+		case "use_repo", "override_repo":
 			var ext *extension
 			if len(args) != 0 {
 				ext, _ = args[0].(*extension)
 			}
 			if ext == nil {
-				return nil, fmt.Errorf("use_repo requires an extension proxy")
+				return nil, fmt.Errorf("%s requires an extension proxy", fn.Name())
 			}
 			if ext.ignored {
 				return starlark.None, nil
 			}
+			if fn.Name() == "override_repo" {
+				if ext.overrides == nil {
+					ext.overrides = map[string]string{}
+				}
+				for _, v := range args[1:] {
+					kwargs = append(kwargs, starlark.Tuple{v, v})
+				}
+				for _, pair := range kwargs {
+					name, _ := starlark.AsString(pair[0])
+					alias, _ := starlark.AsString(pair[1])
+					if !validRepo(name) || !validRepo(alias) || ext.overrides[name] != "" {
+						return nil, fmt.Errorf("invalid or duplicate override_repo for %q", name)
+					}
+					ext.overrides[name] = alias
+				}
+				return starlark.None, nil
+			}
 			for _, arg := range args[1:] {
 				name, _ := starlark.AsString(arg)
-				if err := add(name, repoImport{name, ext}); err != nil {
+				if err := add(name, repoImport{name: name, ext: ext}); err != nil {
 					return nil, err
 				}
 			}
 			for _, pair := range kwargs {
 				alias, _ := starlark.AsString(pair[0])
 				name, _ := starlark.AsString(pair[1])
-				if err := add(alias, repoImport{name, ext}); err != nil {
+				if err := add(alias, repoImport{name: name, ext: ext}); err != nil {
 					return nil, err
 				}
 			}
@@ -405,18 +424,18 @@ func (r *resolver) declarations(m *module, repo, filename string, data []byte) e
 				return nil, fmt.Errorf("flag_alias requires a name and a Starlark flag label")
 			}
 		case "register_toolchains":
-			if repo != "" {
-				return starlark.None, nil
+			if err := starlark.UnpackArgs(fn.Name(), nil, kwargs, "dev_dependency?", &dev); err != nil {
+				return nil, err
 			}
-			if len(kwargs) != 0 {
-				return nil, fmt.Errorf("expected root toolchain labels")
+			if dev && repo != "" {
+				return starlark.None, nil
 			}
 			for _, v := range args {
 				text, ok := starlark.AsString(v)
 				if !ok {
 					return nil, fmt.Errorf("expected toolchain label")
 				}
-				r.toolchains = append(r.toolchains, text)
+				m.toolchains = append(m.toolchains, text)
 			}
 		case "single_version_override":
 			return starlark.None, r.singleVersionOverride(args, kwargs)
@@ -470,14 +489,27 @@ func (r *resolver) resolve(from, alias string) (string, error) {
 	if !ok {
 		return "", fmt.Errorf("unknown repository @%s", alias)
 	}
+	if imp.rootAlias != "" {
+		return r.resolve("", imp.rootAlias)
+	}
 	if imp.ext != nil {
-		name, err := r.extend(from, imp)
+		name, err := r.extend(imp.ext.from, imp)
 		if err == nil {
 			r.imports[from][alias] = repoImport{name: name}
 		}
 		return name, err
 	}
-	name := imp.name
+	return r.materialize(imp.name, alias)
+}
+
+func (r *resolver) materialize(name, alias string) (string, error) {
+	repos := r.a.graph.Repositories
+	if generate := r.pending[name]; generate != nil {
+		delete(r.pending, name)
+		if err := generate(); err != nil {
+			return "", fmt.Errorf("@%s: %w", alias, err)
+		}
+	}
 	if name == "" || repos[name] != nil {
 		return name, nil
 	}
@@ -528,6 +560,7 @@ func (r *resolver) extend(from string, imp repoImport) (string, error) {
 		// when the rule is defined in a different repository.
 		owner, symbol = from, "_repo_rules"
 	}
+	ownerImports := r.imports[owner]
 	if owner == "" {
 		owner = "_main"
 	}
@@ -570,23 +603,54 @@ func (r *resolver) extend(from string, imp repoImport) (string, error) {
 		if err := r.invokeExtension(p, l, ext, mod); err != nil {
 			return "", err
 		}
-	}
-	if generate := r.pending[name]; generate != nil {
-		delete(r.pending, name)
-		if err := generate(); err != nil {
-			return "", fmt.Errorf("@%s: %w", imp.name, err)
+		if ext.direct != nil {
+			r.imports[name] = ownerImports
+		} else if err := r.mapExtensionRepos(l, prefix, symbol, ownerImports); err != nil {
+			return "", err
 		}
 	}
-	if r.a.graph.Repositories[name] == nil {
+	if ext.direct != nil {
+		return r.materialize(name, imp.name)
+	}
+	if r.imports[name] == nil {
 		return "", fmt.Errorf("%s did not generate @%s", ext.symbol, imp.name)
 	}
-	// Generated .bzl files can load dependencies visible to the module
-	// defining the extension, regardless of the importing module's aliases.
-	if owner == "_main" {
-		owner = ""
+	return r.resolve(name, imp.name)
+}
+
+// A generated BUILD can refer to sibling repositories even if the caller
+// didn't import them. Map the names without running the repository rules.
+func (r *resolver) mapExtensionRepos(file label, prefix, symbol string, owner map[string]repoImport) error {
+	imports := make(map[string]repoImport, len(owner))
+	maps.Copy(imports, owner)
+	add := func(full string) {
+		if short, ok := strings.CutPrefix(full, prefix); ok {
+			imports[short] = repoImport{name: full}
+			r.imports[full] = imports
+		}
 	}
-	r.imports[name] = r.imports[owner]
-	return name, nil
+	for full := range r.pending {
+		add(full)
+	}
+	for full := range r.a.graph.Repositories {
+		add(full)
+	}
+	root := r.modules[0]
+	for _, use := range root.uses {
+		if use.overrides == nil || use.symbol != symbol || !root.usesFile("", use.file, file) {
+			continue
+		}
+		for short, alias := range use.overrides {
+			if imports[short].name != prefix+short {
+				return fmt.Errorf("%s did not generate @%s for override_repo", symbol, short)
+			}
+			if _, ok := root.imports[alias]; !ok {
+				return fmt.Errorf("override_repo: unknown repository @%s", alias)
+			}
+			imports[short] = repoImport{rootAlias: alias}
+		}
+	}
+	return nil
 }
 
 func (r *resolver) invokeExtension(p *loader, l label, ext *extension, mod starlark.StringDict) error {
@@ -610,7 +674,19 @@ func (r *resolver) invokeExtension(p *loader, l label, ext *extension, mod starl
 	}
 	work := repoWork{resolver: r}
 	defer work.close()
-	ctx := work.context("module_ctx", starlark.StringDict{"modules": modules})
+	ctx := work.context("module_ctx", starlark.StringDict{
+		"modules": modules,
+		"extension_metadata": starlark.NewBuiltin("extension_metadata", func(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+			// Metadata guides Bazel's lockfile writer. Fazel tracks extension
+			// inputs and generated files directly in its analysis cache.
+			var reproducible bool
+			var deps, devDeps starlark.Value
+			if err := starlark.UnpackArgs(fn.Name(), args, kwargs, "reproducible?", &reproducible, "root_module_direct_deps?", &deps, "root_module_direct_dev_deps?", &devDeps); err != nil {
+				return nil, err
+			}
+			return record("extension_metadata", nil), nil
+		}),
+	})
 	_, err = starlark.Call(p.thread(ext.symbol, l.pkg), impl.(starlark.Callable), starlark.Tuple{ctx}, nil)
 	return err
 }

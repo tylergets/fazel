@@ -20,7 +20,7 @@ type ruleContext struct {
 	attr, file, executable *starlarkstruct.Struct
 	outputs                *ruleOutputs
 	files                  fileAttributes
-	toolchains             *starlark.Dict
+	toolchains             starlark.Value
 }
 
 func (*ruleContext) Type() string          { return "ctx" }

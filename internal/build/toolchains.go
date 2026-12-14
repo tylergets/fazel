@@ -3,6 +3,8 @@ package build
 import (
 	"fmt"
 	"os"
+	"slices"
+	"strings"
 
 	"go.starlark.net/starlark"
 	"go.starlark.net/starlarkstruct"
@@ -131,7 +133,34 @@ var noToolchains = func() *starlark.Dict {
 	return empty
 }()
 
-func (a *analyzer) resolveToolchains(pkg string, types toolchainRequirements) (*starlark.Dict, error) {
+// Optional requirements may describe a completely unused implementation
+// (for example, a native launcher when the rule selected a shell script).
+// Defer loading its toolchain repositories until the rule indexes the map.
+type toolchainContext struct {
+	a     *analyzer
+	types *starlark.Dict
+}
+
+func (*toolchainContext) String() string       { return "<toolchain_context>" }
+func (*toolchainContext) Type() string         { return "toolchain_context" }
+func (*toolchainContext) Freeze()              {}
+func (*toolchainContext) Truth() starlark.Bool { return true }
+func (*toolchainContext) Hash() (uint32, error) {
+	return 0, fmt.Errorf("unhashable: toolchain_context")
+}
+func (c *toolchainContext) Get(key starlark.Value) (starlark.Value, bool, error) {
+	v, ok, err := c.types.Get(key)
+	if !ok || err != nil {
+		return nil, ok, err
+	}
+	t, err := c.a.toolchain(c.a.repos, v.(labelValue).label)
+	if t == nil {
+		t = starlark.None
+	}
+	return t, true, err
+}
+
+func (a *analyzer) resolveToolchains(pkg string, types toolchainRequirements) (starlark.Value, error) {
 	if len(types) == 0 {
 		return noToolchains, nil
 	}
@@ -149,16 +178,16 @@ func (a *analyzer) resolveToolchains(pkg string, types toolchainRequirements) (*
 				return nil, err
 			}
 		}
-		value, err := a.toolchain(r, want)
-		if err != nil {
-			return nil, err
-		}
-		if value == nil {
-			if req.mandatory {
+		if req.mandatory {
+			value, err := a.toolchain(r, want)
+			if err != nil {
+				return nil, err
+			}
+			if value == nil {
 				return nil, fmt.Errorf("no compatible registered toolchain for %s", want)
 			}
-			value = starlark.None
 		}
+		value := labelValue{want}
 		if err := result.SetKey(req.name, value); err != nil {
 			return nil, err
 		}
@@ -167,7 +196,7 @@ func (a *analyzer) resolveToolchains(pkg string, types toolchainRequirements) (*
 		}
 	}
 	result.Freeze()
-	return result, nil
+	return &toolchainContext{a, result}, nil
 }
 
 // Registration order breaks ties among toolchains compatible with the
@@ -176,16 +205,67 @@ func (a *analyzer) toolchain(r *resolver, want label) (starlark.Value, error) {
 	if selected := a.selected[want]; selected != nil {
 		return selected, nil
 	}
-	for _, text := range r.toolchains {
-		l, err := a.parseLabel("", text)
-		if err != nil {
-			return nil, err
+	selected, err := a.findToolchain(r, want)
+	if err == nil && selected != nil {
+		if a.selected == nil {
+			a.selected = make(map[label]starlark.Value)
 		}
-		f, err := a.load(l.pkg)
-		if err != nil {
-			return nil, err
+		a.selected[want] = selected
+	}
+	return selected, err
+}
+
+func (a *analyzer) findToolchain(r *resolver, want label) (starlark.Value, error) {
+	for i, m := range r.modules {
+		parent := ""
+		if i != 0 && len(m.toolchains) != 0 {
+			parent = "external/" + r.moduleRepo(m.name)
 		}
-		rule := f.rules[l.name]
+		for _, text := range m.toolchains {
+			if parent != "" && !strings.HasPrefix(text, "@") {
+				if _, err := r.materialize(r.moduleRepo(m.name), m.name); err != nil {
+					return nil, err
+				}
+			}
+			selected, err := a.registeredToolchain(parent, text, want)
+			if err != nil {
+				return nil, fmt.Errorf("register_toolchains(%q) in %s: %w", text, m.name, err)
+			}
+			if selected != nil {
+				return selected, nil
+			}
+		}
+		// The Nix shell stands in for Bazel's built-in local_config_sh.
+		// An explicit workspace registration takes precedence.
+		if i == 0 && want == (label{"external/bazel_tools/tools/sh", "toolchain_type"}) {
+			return record("ToolchainInfo", starlark.StringDict{"path": starlark.String(os.Getenv("FAZEL_SCRIPT_SHELL"))}), nil
+		}
+	}
+	return nil, nil
+}
+
+func (a *analyzer) registeredToolchain(parent, text string, want label) (starlark.Value, error) {
+	l, err := a.parseLabel(parent, text)
+	if err != nil {
+		return nil, err
+	}
+	f, err := a.load(l.pkg)
+	if err != nil {
+		return nil, err
+	}
+	names := []string{l.name}
+	if l.name == "all" && f.rules[l.name] == nil {
+		names = nil
+		for name, rule := range f.rules {
+			if rule.kind == "toolchain" && name == rule.name {
+				names = append(names, name)
+			}
+		}
+		slices.Sort(names)
+	}
+	for _, name := range names {
+		l.name = name
+		rule := f.rules[name]
 		if rule == nil || rule.kind != "toolchain" {
 			return nil, fmt.Errorf("%s is not a registered toolchain target", text)
 		}
@@ -203,14 +283,7 @@ func (a *analyzer) toolchain(r *resolver, want label) (starlark.Value, error) {
 		if t.toolchain == nil {
 			return nil, fmt.Errorf("%s does not provide ToolchainInfo", text)
 		}
-		if a.selected == nil {
-			a.selected = make(map[label]starlark.Value)
-		}
-		a.selected[want] = t.toolchain
 		return t.toolchain, nil
-	}
-	if want == (label{"external/bazel_tools/tools/sh", "toolchain_type"}) {
-		return record("ToolchainInfo", starlark.StringDict{"path": starlark.String(os.Getenv("FAZEL_SCRIPT_SHELL"))}), nil
 	}
 	return nil, nil
 }

@@ -531,7 +531,8 @@ func (p *loader) declare(_ *starlark.Thread, fn *starlark.Builtin, args starlark
 		params = append(params, "toolchains?", &r.templateDeps)
 		params = append(params, "outs", &r.outs, "cmd?", &r.cmd, "cmd_bash?", &bash, "cmd_bat?", &bat, "tools?", &r.tools, "executable?", &r.executable, "message?", &message, "output_to_bindir?", &bindir)
 	case "alias":
-		params = append(params, "actual", &r.actual)
+		var deprecation string
+		params = append(params, "actual", &r.actual, "deprecation?", &deprecation)
 	case "label_flag":
 		// Without a command-line override, a label flag forwards the
 		// providers of its default target just like an alias.

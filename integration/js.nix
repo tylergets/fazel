@@ -6,7 +6,7 @@ let
     inherit (pkgs) nodejs;
   };
   wrapper = if vitest then "node_bin/node" else "node_wrapper.sh";
-  nodeType = if vitest then "runtime_toolchain_type" else "toolchain_type";
+  tools = if vitest then "nix_tools" else ".";
 in
 
 # Register Nix tools with the upstream rules rather than downloading a
@@ -16,16 +16,26 @@ pkgs.runCommand "fazel-rules-js" {} (''
   cd "$out"
   cat > MODULE.bazel <<'EOF'
   module(name = "demo")
-  bazel_dep(name = "aspect_rules_js", version = "${if vitest then "3.6.0" else "2.1.1"}")
   ${if vitest then ''
-  bazel_dep(name = "bazel_lib", version = "3.7.0", repo_name = "libtools")
-  bazel_dep(name = "aspect_bazel_lib", version = "2.22.5")
   bazel_dep(name = "rules_nodejs", version = "6.7.7")
+  bazel_dep(name = "bazel_lib", version = "3.7.0", repo_name = "libtools")
+  bazel_dep(name = "aspect_rules_js", version = "3.6.0")
+  bazel_dep(name = "aspect_bazel_lib", version = "2.22.5")
   bazel_dep(name = "protobuf", version = "36.2")
   bazel_dep(name = "rules_python", version = "2.5.2")
+  bazel_dep(name = "nix_tools")
+  local_path_override(module_name = "nix_tools", path = "nix_tools")
+  # Keep the upstream extensions and platform registrations; replace only
+  # the matching Linux SDK repositories with the offline Nix executables.
+  node = use_extension("@rules_nodejs//nodejs:extensions.bzl", "node")
+  override_repo(node, nodejs_linux_amd64 = "nix_tools")
+  tools = use_extension("@libtools//lib:extensions.bzl", "toolchains")
+  override_repo(tools, coreutils_linux_amd64 = "nix_tools")
   '' else ''
+  bazel_dep(name = "aspect_rules_js", version = "2.1.1")
   bazel_dep(name = "aspect_bazel_lib", version = "2.8.1", repo_name = "libtools")
   bazel_dep(name = "rules_nodejs", version = "6.3.0")
+  register_toolchains("//:copy_tool", "//:node_tool")
   ''}
   single_version_override(
       module_name = "aspect_rules_js",
@@ -33,7 +43,6 @@ pkgs.runCommand "fazel-rules-js" {} (''
       patches = ["//:bash.patch"],
       patch_strip = 1,
   )
-  register_toolchains("//:copy_tool", "//:node_tool")
   EOF
   cat > bash.patch <<'EOF'
   diff --git a/js/private/js_binary.sh.tpl b/js/private/js_binary.sh.tpl
@@ -51,26 +60,39 @@ pkgs.runCommand "fazel-rules-js" {} (''
   EOF
   cat > BUILD <<'EOF'
   load("@aspect_rules_js//js:defs.bzl", "js_library", "js_test")
+  EOF
+  ${pkgs.lib.optionalString vitest ''
+  mkdir nix_tools
+  cat > nix_tools/MODULE.bazel <<'EOF'
+  module(name = "nix_tools")
+  bazel_dep(name = "bazel_lib", version = "3.7.0", repo_name = "libtools")
+  bazel_dep(name = "rules_nodejs", version = "6.7.7")
+  EOF
+  ''}
+  cat >> ${tools}/BUILD <<'EOF'
   load("@rules_nodejs//nodejs:toolchain.bzl", "nodejs_toolchain")
   load("@libtools//lib/private:coreutils_toolchain.bzl", "coreutils_toolchain")
 
-  exports_files(["bash.patch"])
-  nodejs_toolchain(name = "node", node_path = "${pkgs.nodejs}/bin/node", npm = "npm")
-  toolchain(name = "node_tool", toolchain = ":node", toolchain_type = "@rules_nodejs//nodejs:${nodeType}")
-  coreutils_toolchain(name = "core", binary = "coreutils")
-  toolchain(name = "copy_tool", toolchain = ":core", toolchain_type = "@libtools//lib:coreutils_toolchain_type")
-
-  js_library(name = "lib", srcs = ["src/total.js"])
+  nodejs_toolchain(name = "toolchain", node_path = "${pkgs.nodejs}/bin/node", npm = "npm", visibility = ["//visibility:public"])
+  coreutils_toolchain(name = "coreutils_toolchain", binary = "coreutils", visibility = ["//visibility:public"])
+  ${pkgs.lib.optionalString (!vitest) ''
+  toolchain(name = "node_tool", toolchain = ":toolchain", toolchain_type = "@rules_nodejs//nodejs:toolchain_type")
+  toolchain(name = "copy_tool", toolchain = ":coreutils_toolchain", toolchain_type = "@libtools//lib:coreutils_toolchain_type")
+  ''}
   EOF
-  cat > coreutils <<'EOF'
+  cat > ${tools}/coreutils <<'EOF'
   #!${pkgs.bash}/bin/bash
   exec ${pkgs.coreutils}/bin/"$@"
   EOF
-  cat > npm <<'EOF'
+  cat > ${tools}/npm <<'EOF'
   #!${pkgs.bash}/bin/bash
   exec ${pkgs.nodejs}/bin/npm "$@"
   EOF
-  chmod +x coreutils npm
+  chmod +x ${tools}/{coreutils,npm}
+  cat >> BUILD <<'EOF'
+  exports_files(["bash.patch"])
+  js_library(name = "lib", srcs = ["src/total.js"])
+  EOF
   echo 'module.exports = (items) => items.reduce((sum, n) => sum + n, 0);' > src/total.js
 '' + (if vitest then ''
   echo 'import "file://${runner}/node_modules/vitest/dist/cli.js";' > run.mjs

@@ -696,7 +696,8 @@ func BenchmarkUpstream(b *testing.B) {
 
 func BenchmarkVitest(b *testing.B) {
 	benchmarkProjects(b, []project{vitestProject}, `- Both tools build eight js_test targets with the upstream rules_js 3.6.1
-  rules, Nix Node.js and coreutils toolchains and lockfile-pinned Vitest.
+  rules and lockfile-pinned Vitest. The rules_nodejs and bazel_lib extensions
+  register toolchains; override_repo supplies their Linux binaries from Nix.
   The fixture patches launcher shebangs for the Nix sandbox. Bazel 9.3.3
   runs in batch mode with local execution and a fresh output base. Bazel
   itself is pre-extracted. All dependencies are available offline.

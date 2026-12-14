@@ -121,6 +121,10 @@ func repoAttributes(fn string, schema *starlark.Dict, args starlark.Tuple, kwarg
 			}
 		}
 		switch kind {
+		case starlark.String("label"), starlark.String("files"):
+			if _, ok := values[k].(labelValue); !ok && values[k] != starlark.None {
+				return nil, fmt.Errorf("%s: expected a Label for %s", fn, k)
+			}
 		case starlark.String("string"), starlark.String("int"), starlark.String("bool"):
 			if values[k].Type() != string(kind.(starlark.String)) {
 				return nil, fmt.Errorf("%s: expected %s for %s", fn, kind, k)
