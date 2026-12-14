@@ -8,7 +8,9 @@ import (
 	"crypto/sha512"
 	"encoding/base64"
 	"encoding/json"
+	"encoding/pem"
 	"fmt"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
@@ -641,6 +643,23 @@ bazel_dep(name="bridge", version="1")`,
 	}
 	metadata["integrity"] = "sha512-" + base64.StdEncoding.EncodeToString(pin[:])
 	metadata["overlay"] = map[string]string{"text": "sha384-" + base64.StdEncoding.EncodeToString(digest[:])}
+	// A worker restoring the graph may not have the release in its distdir.
+	// Use a local TLS origin so the real download path runs in the Nix sandbox.
+	origin := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/common-1.10.tar":
+			http.Redirect(w, r, "/asset", http.StatusFound)
+		case "/asset":
+			w.Write(archive)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer origin.Close()
+	cert := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: origin.Certificate().Raw})
+	writeWorkspace(t, registry, map[string]string{"ca.pem": string(cert)})
+	t.Setenv("SSL_CERT_FILE", filepath.Join(registry, "ca.pem"))
+	metadata["url"] = origin.URL + "/common-1.10.tar"
 	src, err = json.Marshal(metadata)
 	if err != nil {
 		t.Fatal(err)
@@ -650,7 +669,23 @@ bazel_dep(name="bridge", version="1")`,
 		dir + "source.json":  string(src),
 	})
 	build(local, false, text)
-	build(t.TempDir(), true, text)
+	if err := os.Remove(filepath.Join(dist, "common-1.10.tar")); err != nil {
+		t.Fatal(err)
+	}
+	worker := t.TempDir()
+	offline := exec.CommandContext(t.Context(), s.binary, "build", "--repository_disable_download", "--cache-dir="+worker, "--remote-cache="+remote.URL, "//:copy")
+	offline.Dir = checkout()
+	if log, err := offline.CombinedOutput(); err == nil || !bytes.Contains(log, []byte("repository downloads disabled")) {
+		t.Fatalf("expected missing offline input: %v %s", err, log)
+	}
+	build(worker, true, text)
+	origin.Close()
+	if err := os.RemoveAll(filepath.Join(worker, "repositories")); err != nil {
+		t.Fatal(err)
+	}
+	if st := s.build(t, checkout(), worker, "--repository_disable_download", "//:copy"); !st.Hit || st.Executed != 0 {
+		t.Fatalf("offline restore from downloaded archive: %+v", st)
+	}
 	// A fresh worker must still verify the compressed bytes, even when the
 	// overlay masks the changed file and all actions are already cached.
 	writeArchive(t, dist, "common-1.10.tar", map[string]string{"text": "modified"})

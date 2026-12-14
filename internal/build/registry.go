@@ -38,11 +38,16 @@ func registryFile(name string) ([]byte, error) {
 	return os.ReadFile(path.Join(root, "modules", name))
 }
 
-func (r *resolver) metadata(filename string) ([]byte, error) {
+func (r *resolver) registryPath(filename string) string {
 	module, _, _ := strings.Cut(filename, "/")
 	if root := r.single[module].registry; root != "" {
-		filename = "file://" + path.Join(root, "modules", filename)
+		return "file://" + path.Join(root, "modules", filename)
 	}
+	return filename
+}
+
+func (r *resolver) metadata(filename string) ([]byte, error) {
+	filename = r.registryPath(filename)
 	data, err := registryFile(filename)
 	if err != nil {
 		return nil, err

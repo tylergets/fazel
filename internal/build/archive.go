@@ -27,6 +27,7 @@ type archiveSource struct {
 	File, SHA256, Prefix string
 	Integrity            string `json:",omitempty"`
 	NPM                  string `json:",omitempty"`
+	RegistrySource       string `json:",omitempty"`
 	CanonicalID          string `json:",omitempty"`
 	Format               string `json:",omitempty"`
 	PatchStrip           int
@@ -167,6 +168,9 @@ func (r *resolver) moduleSource(name, version string) (*archiveSource, error) {
 		return nil, err
 	}
 	source.Override = r.single[name].patches
+	// Keep the URL local to the registry, not in a shared graph. A fresh
+	// worker can recover it from the same validated source.json.
+	source.RegistrySource = r.registryPath(dir + "/source.json")
 	if len(src.Overlay) != 0 {
 		source.Overlay = make(map[string][]byte, len(src.Overlay))
 		for filename, integrity := range src.Overlay {
@@ -216,7 +220,9 @@ func (r *repository) materializeArchive(c repositoryCache) error {
 }
 
 func (r *repository) archiveReady(cacheDir string) bool {
-	r.localRoot = path.Join(cacheDir, "repositories", cache.Key("archive-v1", r.Archive))
+	recipe := *r.Archive
+	recipe.RegistrySource = "" // the pin, not its location, identifies the tree
+	r.localRoot = path.Join(cacheDir, "repositories", cache.Key("archive-v1", &recipe))
 	info, err := os.Stat(r.localRoot)
 	return err == nil && info.IsDir()
 }
@@ -345,7 +351,7 @@ func (src *archiveSource) unpackAdditional(dir string, c repositoryCache) error 
 }
 
 func (src *archiveSource) unpack(dest string, c repositoryCache) error {
-	file, err := c.pinnedPath(src.File, src.NPM, src.SHA256, src.Integrity)
+	file, err := c.archivePath(src)
 	if err != nil {
 		return err
 	}
