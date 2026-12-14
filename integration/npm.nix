@@ -1,4 +1,4 @@
-{ pkgs, download, vitestSDK }:
+{ pkgs, download, vitestSDK, rulesJS }:
 
 let
   inherit (pkgs) lib;
@@ -40,6 +40,31 @@ let
   '') imports;
 in {
   archives = map (p: download p.resolved p.integrity) packages;
+  # Translate the upstream monorepo's complete lockfile. Only request the
+  # hub's exported root files; linking packages is a separate build step.
+  pnpmSrc = pkgs.runCommand "fazel-rules-js-pnpm" {} ''
+    mkdir "$out"
+    cd "$out"
+    tar -xzf ${rulesJS} --strip-components=1 rules_js-3.6.1/{pnpm-lock.yaml,pnpm-workspace.yaml,package.json}
+    cp ${vitestSDK}/bash.patch .
+    cat ${vitestSDK}/MODULE.bazel - > MODULE.bazel <<'EOF'
+    npm = use_extension("@aspect_rules_js//npm:extensions.bzl", "npm")
+    npm.npm_translate_lock(name = "npm", pnpm_lock = "//:pnpm-lock.yaml")
+    use_repo(npm, "npm")
+    EOF
+    cat > BUILD <<'EOF'
+    exports_files(["bash.patch", "pnpm-lock.yaml", "package.json", "pnpm-workspace.yaml"])
+    genrule(name = "bindings", srcs = ["@npm//:defs.bzl"], outs = ["defs.bzl"], cmd = "cp $< $@")
+    ${lib.concatMapStrings (name: ''
+      genrule(
+          name = "copy_${name}",
+          srcs = ["@npm//:${name}/resolved.json"],
+          outs = ["deps/${name}/resolved.json"],
+          cmd = "cp $< $@",
+      )
+    '') [ "@bazel/runfiles" "@types/node" "chalk" "circles" "google-closure-compiler" "jsonpath-plus" "typescript" ]}
+    EOF
+  '';
   src = pkgs.runCommand "fazel-vitest-imports" {} ''
     mkdir "$out"
     cd "$out"

@@ -37,7 +37,7 @@ func (p *loader) repositoryKey(impl starlark.Callable, attrs starlark.StringDict
 		for name := range p.modules {
 			modules[name] = p.a.graph.Modules[name]
 		}
-		p.repoCode = cache.Key("repo-code-v2", []any{p.pkg, p.a.bazelVersion, runtime.GOOS, runtime.GOARCH, modules, p.repoLabels})
+		p.repoCode = cache.Key("repo-code-v3", []any{p.pkg, p.a.bazelVersion, runtime.GOOS, runtime.GOARCH, modules, p.repoLabels})
 	}
 	env := make(map[string]string, len(environ)+2)
 	for _, name := range environ {
@@ -77,10 +77,10 @@ type repoRecord struct {
 }
 
 // Only retain successful, explicitly reproducible imports with pinned
-// downloads. Source label reads depend on the caller's checkout; leave
-// these to the complete analysis graph's input validation.
+// downloads. Leave source reads, watches and dynamic environment lookups
+// to the complete analysis graph's input validation.
 func (w *repoWork) remember(key string, repo *repository) {
-	if key == "" || w.readLabel || len(w.downloads) == 0 || len(repo.Generated) == 0 {
+	if key == "" || w.dynamicInputs || len(w.downloads) == 0 || len(repo.Generated) == 0 {
 		return
 	}
 	data, err := json.Marshal(repoRecord{w.inputs, repo.Generated})

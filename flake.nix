@@ -59,9 +59,14 @@
       ];
       launcherRelease = "https://github.com/hermeticbuild/hermetic-launcher/releases/download/binaries-20261025";
       vitestSDK = import ./integration/js.nix { inherit pkgs; vitest = true; upstreamNode = true; };
-      npm = import ./integration/npm.nix { inherit pkgs download vitestSDK; };
+      npm = import ./integration/npm.nix {
+        inherit pkgs download vitestSDK;
+        rulesJS = (moduleArchive "aspect_rules_js/3.6.1").path;
+      };
       distdir = pkgs.linkFarm "bazel-distdir" ([
         javaArchive
+        (download "https://github.com/mikefarah/yq/releases/download/v4.45.2/yq_linux_amd64"
+          "sha256-FC9diPjpnIOjnMTChEF5TASwZn3U1Q5p//XjYwcA62k=")
         (download "https://github.com/hermeticbuild/bsdtar-prebuilt/releases/download/v3.8.1-3/tar_linux_amd64"
           "sha256-riTbw+z2rWKML90gWlI0f9REZYnnUEaXZmaeJcuA4is=")
         # Default Linux SDK selected by rules_nodejs 6.7.7.
@@ -166,6 +171,7 @@
         MODULE_VITEST_SRC = import ./integration/js.nix { inherit pkgs; vitest = true; };
         MODULE_VITEST_SDK_SRC = vitestSDK;
         MODULE_NPM_SRC = npm.src;
+        MODULE_PNPM_SRC = npm.pnpmSrc;
         MODULE_DATA_SRC = "${examples}/bzlmod/03-introduce_dependencies_with_module_extension";
         MODULE_SHELL_SRC = "${examples}/bzlmod/04-local_config_and_register_toolchains";
         FAZEL_TOOL_PATH = toolPath;

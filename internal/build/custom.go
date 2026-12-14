@@ -50,10 +50,21 @@ func (labelValue) Freeze()                 {}
 func (labelValue) Truth() starlark.Bool    { return true }
 func (v labelValue) Hash() (uint32, error) { return starlark.String(v.String()).Hash() }
 func (labelValue) AttrNames() []string {
-	return []string{"name", "package", "repo_name", "workspace_name", "workspace_root"}
+	return []string{"name", "package", "repo_name", "same_package_label", "workspace_name", "workspace_root"}
 }
 func (v labelValue) Attr(name string) (starlark.Value, error) {
 	switch name {
+	case "same_package_label":
+		return starlark.NewBuiltin(name, func(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+			var target string
+			if err := starlark.UnpackArgs(fn.Name(), args, kwargs, "target_name", &target); err != nil {
+				return nil, err
+			}
+			if !validPath(target) {
+				return nil, fmt.Errorf("invalid target name %q", target)
+			}
+			return labelValue{label{v.pkg, target}}, nil
+		}), nil
 	case "name":
 		return starlark.String(v.name), nil
 	case "package":
@@ -103,7 +114,7 @@ func record(kind string, fields starlark.StringDict) *starlarkstruct.Struct {
 var attributes = func() starlark.Value {
 	fields := starlark.StringDict{}
 	for _, kind := range []string{"label", "label_list", "label_keyed_string_dict", "string", "string_dict", "string_list_dict", "string_list", "int", "int_list", "bool", "output", "output_list"} {
-		fields[kind] = starlark.NewBuiltin(kind, func(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+		fields[kind] = starlark.NewBuiltin(kind, func(thread *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 			var doc string
 			var mandatory, executable bool
 			allowEmpty := true
@@ -170,6 +181,10 @@ var attributes = func() starlark.Value {
 				}
 			}
 			fields := starlark.StringDict{"kind": starlark.String(attrKind), "mandatory": starlark.Bool(mandatory), "default": def, "exec": starlark.Bool(mode == "exec")}
+			if kind == "label" || kind == "label_list" || kind == "label_keyed_string_dict" {
+				pkg, _ := thread.Local("package").(string)
+				fields["default_package"] = starlark.String(pkg)
+			}
 			if namedGroup {
 				fields["exec_group"] = group
 			}

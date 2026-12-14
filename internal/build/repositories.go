@@ -158,6 +158,12 @@ func (g *graph) workspace() (string, error) {
 }
 
 func (a *analyzer) parseLabel(pkg, text string) (label, error) {
+	return a.parseLabelMode(pkg, text, false)
+}
+
+// Repository attribute labels need canonical names, but unused default
+// tools (for example pnpm when lockfile updates are off) need no sources.
+func (a *analyzer) parseLabelMode(pkg, text string, lazy bool) (label, error) {
 	if strings.HasPrefix(text, "@@//") {
 		return parseLabel("", text[2:])
 	}
@@ -186,7 +192,7 @@ func (a *analyzer) parseLabel(pkg, text string) (label, error) {
 			if err != nil {
 				return label{}, err
 			}
-			repo, err = r.resolve(repo, name)
+			repo, err = r.resolveName(repo, name, lazy)
 			if err != nil {
 				return label{}, err
 			}
@@ -517,6 +523,10 @@ func (r *resolver) declarations(m *module, repo, filename string, data []byte) e
 }
 
 func (r *resolver) resolve(from, alias string) (string, error) {
+	return r.resolveName(from, alias, false)
+}
+
+func (r *resolver) resolveName(from, alias string, lazy bool) (string, error) {
 	repos := r.a.graph.Repositories
 	if alias == "bazel_tools" {
 		if bazelToolsRoot() == "" {
@@ -530,14 +540,17 @@ func (r *resolver) resolve(from, alias string) (string, error) {
 		return "", fmt.Errorf("unknown repository @%s", alias)
 	}
 	if imp.rootAlias != "" {
-		return r.resolve("", imp.rootAlias)
+		return r.resolveName("", imp.rootAlias, lazy)
 	}
 	if imp.ext != nil {
-		name, err := r.extend(imp.ext.from, imp)
+		name, err := r.extend(imp.ext.from, imp, lazy)
 		if err == nil {
 			r.imports[from][alias] = repoImport{name: name}
 		}
 		return name, err
+	}
+	if lazy {
+		return imp.name, nil
 	}
 	return r.materialize(imp.name, alias)
 }
@@ -578,7 +591,7 @@ func (r *resolver) materialize(name, alias string) (string, error) {
 	return name, nil
 }
 
-func (r *resolver) extend(from string, imp repoImport) (string, error) {
+func (r *resolver) extend(from string, imp repoImport, lazy bool) (string, error) {
 	parent := ""
 	if from != "" {
 		parent = "external/" + from
@@ -651,12 +664,15 @@ func (r *resolver) extend(from string, imp repoImport) (string, error) {
 		}
 	}
 	if ext.direct != nil {
+		if lazy {
+			return name, nil
+		}
 		return r.materialize(name, imp.name)
 	}
 	if r.imports[name] == nil {
 		return "", fmt.Errorf("%s did not generate @%s", ext.symbol, imp.name)
 	}
-	return r.resolve(name, imp.name)
+	return r.resolveName(name, imp.name, lazy)
 }
 
 // A generated BUILD can refer to sibling repositories even if the caller

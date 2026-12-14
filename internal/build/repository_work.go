@@ -23,13 +23,13 @@ import (
 // directory. Extensions that only declare repositories never need one.
 type repoWork struct {
 	*resolver
-	environ   stringList
-	root      *os.Root
-	build     map[string]string
-	archive   *archiveSource
-	downloads map[string]*downloadedFile
-	inputs    repoInputs
-	readLabel bool
+	environ       stringList
+	root          *os.Root
+	build         map[string]string
+	archive       *archiveSource
+	downloads     map[string]*downloadedFile
+	inputs        repoInputs
+	dynamicInputs bool
 }
 
 func (w *repoWork) open() error {
@@ -77,9 +77,15 @@ func (w *repoWork) context(kind string, fields starlark.StringDict) starlark.Val
 	fields["os"] = record("os", starlark.StringDict{
 		"name": starlark.String(runtime.GOOS), "arch": starlark.String(runtime.GOARCH), "environ": env,
 	})
-	fields["path"] = starlark.NewBuiltin("path", w.toolPath)
+	fields["path"] = starlark.NewBuiltin("path", w.repoPath)
 	fields["execute"] = starlark.NewBuiltin("execute", w.execute)
 	fields["read"] = starlark.NewBuiltin("read", w.read)
+	fields["getenv"] = starlark.NewBuiltin("getenv", w.getenv)
+	fields["watch"] = starlark.NewBuiltin("watch", w.watch)
+	fields["report_progress"] = starlark.NewBuiltin("report_progress", func(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+		var status string
+		return starlark.None, starlark.UnpackArgs(fn.Name(), args, kwargs, "status?", &status)
+	})
 	return record(kind, fields)
 }
 
@@ -167,8 +173,11 @@ func (w *repoWork) read(_ *starlark.Thread, _ *starlark.Builtin, args starlark.T
 	if err := starlark.UnpackArgs("read", args, kwargs, "path", &value); err != nil {
 		return nil, err
 	}
+	if src, ok := value.(repoSource); ok {
+		value = src.label
+	}
 	if l, ok := value.(labelValue); ok {
-		w.readLabel = true
+		w.dynamicInputs = true
 		// A module can supply a tag without any of its source files having
 		// been loaded yet. Materialize it only if the extension reads it.
 		if repo, _ := splitRepository(l.pkg); repo != "" {
@@ -224,7 +233,7 @@ func (p repoPath) Truth() starlark.Bool  { return true }
 func (p repoPath) Hash() (uint32, error) { return starlark.String(p.String()).Hash() }
 
 func (w *repoWork) relativePath(value starlark.Value) (string, error) {
-	if p, ok := value.(repoPath); ok && p.root == w.root {
+	if p, ok := value.(repoPath); ok && p.root == w.root && p.name != "" {
 		return p.name, nil
 	}
 	if name, ok := starlark.AsString(value); ok {
@@ -239,14 +248,6 @@ func (w *repoWork) relativePath(value starlark.Value) (string, error) {
 	}
 	return "", fmt.Errorf("invalid repository path %s", value)
 }
-
-type repoTool string
-
-func (t repoTool) Type() string          { return "path" }
-func (t repoTool) String() string        { return string(t) }
-func (t repoTool) Freeze()               {}
-func (t repoTool) Truth() starlark.Bool  { return true }
-func (t repoTool) Hash() (uint32, error) { return starlark.String(t).Hash() }
 
 func (repos repositories) toolDigest(name, cacheDir string) (string, error) {
 	filename := repos.sourcePath(name)
@@ -270,13 +271,19 @@ func (repos repositories) toolDigest(name, cacheDir string) (string, error) {
 	return digest, err
 }
 
-func (w *repoWork) toolPath(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+func (w *repoWork) repoPath(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 	var value starlark.Value
 	if err := starlark.UnpackArgs("path", args, kwargs, "path", &value); err != nil {
 		return nil, err
 	}
 	if l, ok := value.(labelValue); ok {
-		return w.resolveTool(l)
+		return w.source(l)
+	}
+	if value == starlark.String("") {
+		if err := w.open(); err != nil {
+			return nil, err
+		}
+		return repoPath{w.root, ""}, nil
 	}
 	name, err := w.relativePath(value)
 	if err != nil {
@@ -288,15 +295,12 @@ func (w *repoWork) toolPath(_ *starlark.Thread, _ *starlark.Builtin, args starla
 	return repoPath{w.root, name}, nil
 }
 
-func (w *repoWork) resolveTool(l labelValue) (repoTool, error) {
-	if err := w.a.checkBoundary(l.label); err != nil {
-		return "", err
-	}
-	name := path.Join(l.pkg, l.name)
-	filename, err := filepath.Abs(w.a.graph.Repositories.sourcePath(name))
+func (w *repoWork) resolveTool(l labelValue) (string, error) {
+	src, err := w.source(l)
 	if err != nil {
 		return "", err
 	}
+	name := path.Join(l.pkg, l.name)
 	if w.a.graph.RepoTools == nil {
 		w.a.graph.RepoTools = map[string]string{}
 	}
@@ -308,7 +312,7 @@ func (w *repoWork) resolveTool(l labelValue) (repoTool, error) {
 		w.a.graph.RepoTools[name] = digest
 	}
 	w.inputs.Tools = append(w.inputs.Tools, repoToolInput{l.pkg, l.name, w.a.graph.RepoTools[name]})
-	return repoTool(filename), nil
+	return src.filename, nil
 }
 
 func (w *repoWork) execute(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
@@ -320,21 +324,28 @@ func (w *repoWork) execute(_ *starlark.Thread, _ *starlark.Builtin, args starlar
 	if arguments.Len() == 0 || timeout <= 0 {
 		return nil, fmt.Errorf("execute requires a command and positive timeout")
 	}
-	var tool repoTool
+	var executable labelValue
 	switch v := arguments.Index(0).(type) {
-	case repoTool:
-		tool = v
+	case repoSource:
+		executable = v.label
 	case labelValue:
-		var err error
-		tool, err = w.resolveTool(v)
-		if err != nil {
-			return nil, err
-		}
+		executable = v
 	default:
 		return nil, fmt.Errorf("execute requires a tool resolved by path(Label(...))")
 	}
+	tool, err := w.resolveTool(executable)
+	if err != nil {
+		return nil, err
+	}
 	var argv []string
 	for i := 1; i < arguments.Len(); i++ {
+		if src, ok := arguments.Index(i).(repoSource); ok {
+			if _, err := src.observe(); err != nil {
+				return nil, err
+			}
+			argv = append(argv, src.filename)
+			continue
+		}
 		arg, ok := starlark.AsString(arguments.Index(i))
 		if !ok {
 			return nil, fmt.Errorf("execute argument %d must be a string", i)
@@ -346,7 +357,7 @@ func (w *repoWork) execute(_ *starlark.Thread, _ *starlark.Builtin, args starlar
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(timeout)*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, string(tool), argv...)
+	cmd := exec.CommandContext(ctx, tool, argv...)
 	cmd.Dir = w.root.Name()
 	cmd.Env = []string{"PATH=" + repositoryToolPath(w.a.graph.RepoEnv)}
 	w.inputs.Executed = true

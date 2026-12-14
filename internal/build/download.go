@@ -86,8 +86,13 @@ func (w *repoWork) download(_ *starlark.Thread, fn *starlark.Builtin, args starl
 	h := sha256.New()
 	sri, prefix := h, "sha256-"
 	writers := []io.Writer{dest, h}
-	if strings.HasPrefix(integrity, "sha512-") {
+	switch {
+	case strings.HasPrefix(integrity, "sha384-"):
+		sri, prefix = sha512.New384(), "sha384-"
+	case strings.HasPrefix(integrity, "sha512-"):
 		sri, prefix = sha512.New(), "sha512-"
+	}
+	if sri != h {
 		writers = append(writers, sri)
 	}
 	_, err = io.Copy(io.MultiWriter(writers...), src)

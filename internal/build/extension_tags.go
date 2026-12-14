@@ -111,12 +111,16 @@ func (r *resolver) repoAttributes(pkg, fn string, schema *starlark.Dict, args st
 		if !ok || !valid || attr.Constructor() != starlark.String("attribute") {
 			return nil, fmt.Errorf("%s: invalid attribute %s", fn, pair[0])
 		}
+		from := pkg
 		if values[k] == nil || values[k] == starlark.None {
 			required, _ := attr.Attr("mandatory")
 			if required.Truth() {
 				return nil, fmt.Errorf("%s: missing attribute %s", fn, k)
 			}
 			values[k], _ = attr.Attr("default")
+			if origin, _ := attr.Attr("default_package"); origin != nil {
+				from, _ = starlark.AsString(origin)
+			}
 		}
 		kind, _ := attr.Attr("kind")
 		if allowed, _ := attr.Attr("values"); allowed != nil {
@@ -128,7 +132,7 @@ func (r *resolver) repoAttributes(pkg, fn string, schema *starlark.Dict, args st
 		// containing the extension implementation.
 		asLabel := func(value starlark.Value) (starlark.Value, error) {
 			if text, ok := starlark.AsString(value); ok {
-				l, err := r.a.parseLabel(pkg, text)
+				l, err := r.a.parseLabelMode(from, text, true)
 				if err != nil {
 					return nil, fmt.Errorf("%s: %s: %w", fn, k, err)
 				}

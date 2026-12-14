@@ -83,6 +83,7 @@ type graph struct {
 	Repositories repositories      `json:",omitempty"`
 	RepoEnv      map[string]string `json:",omitempty"`
 	RepoTools    map[string]string `json:",omitempty"`
+	MissingFiles map[string]bool   `json:",omitempty"`
 	Registry     map[string]string `json:",omitempty"`
 	Packages     map[string]string // empty digest means a checked non-package directory
 	Modules      map[string]string
@@ -330,6 +331,11 @@ func (a *analyzer) matches(g graph) bool {
 		if err := g.Repositories.restore(a.cacheDir, a.opts.Jobs); err != nil {
 			return false
 		}
+		for name := range g.MissingFiles {
+			if _, err := os.Stat(g.Repositories.sourcePath(name)); !os.IsNotExist(err) {
+				return false
+			}
+		}
 		for name, digest := range g.RepoTools {
 			if got, err := g.Repositories.toolDigest(name, a.cacheDir); err != nil || got != digest {
 				return false
@@ -432,7 +438,7 @@ func analyze(targets []string, store cache.Store, stats *Stats, opts Options) (g
 	if err != nil {
 		return graph{}, err
 	}
-	keyParts := []string{"graph-v46", runtime.GOOS, runtime.GOARCH, version, opts.Mode, opts.Command, os.Getenv("FAZEL_SCRIPT_SHELL"), ignoreDigest}
+	keyParts := []string{"graph-v47", runtime.GOOS, runtime.GOARCH, version, opts.Mode, opts.Command, os.Getenv("FAZEL_SCRIPT_SHELL"), ignoreDigest}
 	// Worktrees often build identical labels with different SDK versions.
 	// Keep their analysis records side by side rather than overwriting the
 	// last graph whenever a checkout changes the root module.
