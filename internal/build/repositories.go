@@ -186,6 +186,7 @@ type resolver struct {
 	pending    map[string]func() error
 	imports    map[string]map[string]repoImport
 	overrides  map[string]string
+	single     map[string]versionOverride
 	extensions map[string]bool
 	toolchains []string
 	versions   map[string]string
@@ -293,6 +294,9 @@ func (r *resolver) declarations(m *module, repo, filename string, data []byte) e
 					return nil, err
 				}
 			} else {
+				if _, exists := r.single[name]; exists || r.overrides[name+"~"] != "" {
+					return nil, fmt.Errorf("multiple overrides for module %q", name)
+				}
 				name += "~"
 			}
 			r.overrides[name] = dir
@@ -371,7 +375,7 @@ func (r *resolver) declarations(m *module, repo, filename string, data []byte) e
 			}
 		case "single_version_override":
 			if repo == "" {
-				return nil, fmt.Errorf("single_version_override is not supported in the root module")
+				return starlark.None, r.singleVersionOverride(args, kwargs)
 			}
 		}
 		return starlark.None, nil

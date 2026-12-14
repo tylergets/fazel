@@ -267,6 +267,20 @@ func (a *analyzer) matches(g graph) bool {
 		}
 	}
 	if g.Repositories != nil {
+		// Check local declarations and patches before reconstructing any
+		// archived repository that may run the root's patch commands.
+		for name, digest := range g.Modules {
+			if !strings.HasPrefix(name, "external/") {
+				if src, err := os.ReadFile(name); err != nil || cache.Digest(src) != digest {
+					return false
+				}
+			}
+		}
+		for key, digest := range g.RepoEnv {
+			if environmentKey(key) != digest {
+				return false
+			}
+		}
 		if len(g.Registry) != 0 {
 			_, builtin := g.Modules["external/bazel_tools/MODULE.bazel"]
 			if builtin != (os.Getenv("FAZEL_BAZEL_TOOLS") != "") {
@@ -306,11 +320,6 @@ func (a *analyzer) matches(g graph) bool {
 			}
 		}
 		a = check
-		for key, digest := range g.RepoEnv {
-			if environmentKey(key) != digest {
-				return false
-			}
-		}
 	}
 	if g.Workspace != "" {
 		name, err := workspaceName()
@@ -325,6 +334,9 @@ func (a *analyzer) matches(g graph) bool {
 		}
 	}
 	for name, digest := range g.Modules {
+		if g.Repositories != nil && !strings.HasPrefix(name, "external/") {
+			continue
+		}
 		src, err := g.Repositories.readFile(name)
 		if err != nil || cache.Digest(src) != digest {
 			return false

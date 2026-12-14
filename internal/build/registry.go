@@ -22,6 +22,9 @@ type module struct {
 }
 
 func registryFile(name string) ([]byte, error) {
+	if filename, ok := strings.CutPrefix(name, "file://"); ok {
+		return os.ReadFile(filename)
+	}
 	root := strings.TrimPrefix(os.Getenv("BAZEL_REGISTRY"), "file://")
 	if root == "" {
 		return nil, fmt.Errorf("set BAZEL_REGISTRY to a local Bazel registry to load %s", name)
@@ -30,6 +33,10 @@ func registryFile(name string) ([]byte, error) {
 }
 
 func (r *resolver) metadata(filename string) ([]byte, error) {
+	module, _, _ := strings.Cut(filename, "/")
+	if root := r.single[module].registry; root != "" {
+		filename = "file://" + path.Join(root, "modules", filename)
+	}
 	data, err := registryFile(filename)
 	if err != nil {
 		return nil, err
@@ -57,6 +64,10 @@ func (r *resolver) discover(root *module) error {
 		dir := r.overrides[key]
 		if dir != "" {
 			id.version = ""
+		} else if pin := r.single[id.name].version; pin != "" {
+			// Rewrite every edge before looking up metadata. The requested
+			// version can be missing or have a different compatibility level.
+			id.version = pin
 		}
 		if seen[id] {
 			continue
@@ -92,6 +103,9 @@ func (r *resolver) discover(root *module) error {
 			}
 			filename = path.Join(id.name, id.version, "MODULE.bazel")
 			data, err = r.metadata(filename)
+			if patches := r.single[id.name].patches; err == nil && patches != nil {
+				data, err = patches.patchModule(data)
+			}
 		}
 		if err != nil {
 			return err
@@ -110,6 +124,11 @@ func (r *resolver) discover(root *module) error {
 		}
 		if prev == nil || compareVersion(m.version, prev.version) > 0 {
 			winners[key] = m
+		}
+	}
+	for name := range r.single {
+		if winners[name+"~"] == nil {
+			return fmt.Errorf("override for nonexistent module %q", name)
 		}
 	}
 	r.versions = make(map[string]string, len(winners))

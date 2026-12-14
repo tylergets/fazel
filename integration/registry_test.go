@@ -118,6 +118,89 @@ generate = repository_rule(implementation=_generate)`,
 	}
 }
 
+func registryWriter(t *testing.T, registry, dist string) func(string, string, string, map[string]string) {
+	return func(name, version, deps string, files map[string]string) {
+		t.Helper()
+		dir := "modules/" + name + "/" + version + "/"
+		mod := fmt.Sprintf("module(name=%q,version=%q)\n%s", name, version, deps)
+		writeWorkspace(t, registry, map[string]string{dir + "MODULE.bazel": mod})
+		if files == nil {
+			return
+		} // A losing version needs metadata only.
+		files["MODULE.bazel"] = mod
+		filename := name + "-" + version + ".tar"
+		sum := writeArchive(t, dist, filename, files)
+		src := fmt.Sprintf(`{"url":"https://example.invalid/%s","integrity":"sha256-%s"}`, filename, base64.StdEncoding.EncodeToString(sum[:]))
+		writeWorkspace(t, registry, map[string]string{dir + "source.json": src})
+	}
+}
+
+func TestSingleVersionOverride(t *testing.T) {
+	s := setup(t)
+	registry, dist := t.TempDir(), t.TempDir()
+	add := registryWriter(t, registry, dist)
+	add("shared", "1.0", "", map[string]string{
+		"BUILD": `exports_files(["value"])`, "value": "pinned\n",
+	})
+	// Neither requested version of shared exists. The root pin must take
+	// effect before reading metadata, even through an aliased transitive dep.
+	add("bridge", "1.0", "bazel_dep(name=\"shared\", version=\"3.0\")\n", map[string]string{
+		"BUILD":       `alias(name="via", actual="@renamed//:value", visibility=["//visibility:public"])`,
+		"js/BUILD":    "",
+		"js/defs.bzl": "MESSAGE = \"before\"\n",
+	})
+	checkout := func(message string) string {
+		dir := t.TempDir()
+		writeWorkspace(t, dir, map[string]string{
+			"MODULE.bazel": fmt.Sprintf(`module(name="demo")
+bazel_dep(name="shared", version="2.0")
+bazel_dep(name="bridge", version="1.0")
+single_version_override(module_name="shared", version="1.0", registry="file://%[1]s")
+single_version_override(module_name="bridge", registry="file://%[1]s",
+    patches=["//:fix.patch"], patch_strip=1, patch_cmds=["echo 'RESULT = MESSAGE + \"-ok\"' >> js/defs.bzl"])`, registry),
+			"BUILD": `load("@bridge//js:defs.bzl", "RESULT")
+exports_files(["fix.patch"])
+genrule(name="copy", srcs=["@shared//:value","@bridge//:via"], outs=["out"],
+    cmd="echo " + RESULT + " > $@; cat $(SRCS) >> $@")`,
+			"fix.patch": fmt.Sprintf(`diff --git a/MODULE.bazel b/MODULE.bazel
+--- a/MODULE.bazel
++++ b/MODULE.bazel
+@@ -1,2 +1,2 @@
+ module(name="bridge",version="1.0")
+-bazel_dep(name="shared", version="3.0")
++bazel_dep(name="shared", version="3.0", repo_name="renamed")
+diff --git a/js/defs.bzl b/js/defs.bzl
+--- a/js/defs.bzl
++++ b/js/defs.bzl
+@@ -1 +1 @@
+-MESSAGE = "before"
++MESSAGE = "%s"
+`, message),
+		})
+		return dir
+	}
+	p := project{"Version override", "MODULE_OVERRIDE", []string{"//:copy"}, 1}
+	ref := s.bazel(t, checkout("after"), append([]string{"--distdir=" + dist}, p.bazelTargets()...)...)
+	want := p.products(t, ref)
+	t.Setenv("BAZEL_DISTDIR", dist)
+	remote := httptest.NewServer(cache.Store{Dir: t.TempDir()}.Handler())
+	defer remote.Close()
+	for _, warm := range []bool{false, true} {
+		dir := checkout("after")
+		st := s.build(t, dir, t.TempDir(), "--remote-cache="+remote.URL, "--remote-upload", "//:copy")
+		if st.Hit != warm || st.Restored != p.expectedHits(warm) {
+			t.Fatalf("warm=%v: %+v", warm, st)
+		}
+		compareProducts(t, want, p.products(t, filepath.Join(dir, "fazel-bin")))
+	}
+	dir := checkout("edited")
+	st := s.build(t, dir, t.TempDir(), "--remote-cache="+remote.URL, "//:copy")
+	got, err := os.ReadFile(filepath.Join(dir, "fazel-bin/out"))
+	if err != nil || st.Hit || st.Executed != 1 || string(got) != "edited-ok\npinned\n" {
+		t.Fatalf("after patch edit: %q %+v: %v", got, st, err)
+	}
+}
+
 func TestRegistrySelection(t *testing.T) {
 	s := setup(t)
 	registry, dist := t.TempDir(), t.TempDir()
@@ -126,19 +209,7 @@ func TestRegistrySelection(t *testing.T) {
 	t.Setenv("FAZEL_BAZEL_TOOLS", "")
 	remote := httptest.NewServer(cache.Store{Dir: t.TempDir()}.Handler())
 	defer remote.Close()
-	addModule := func(name, version, deps string, files map[string]string) {
-		t.Helper()
-		dir := "modules/" + name + "/" + version + "/"
-		mod := fmt.Sprintf("module(name=%q,version=%q)\n%s", name, version, deps)
-		writeWorkspace(t, registry, map[string]string{dir + "MODULE.bazel": mod})
-		if files == nil {
-			return
-		} // A losing version needs metadata only.
-		filename := name + "-" + version + ".tar"
-		sum := writeArchive(t, dist, filename, files)
-		src := fmt.Sprintf(`{"url":"https://example.invalid/%s","integrity":"sha256-%s"}`, filename, base64.StdEncoding.EncodeToString(sum[:]))
-		writeWorkspace(t, registry, map[string]string{dir + "source.json": src})
-	}
+	addModule := registryWriter(t, registry, dist)
 	addModule("common", "1.2", "", nil)
 	const commonDeps = `bazel_dep(name="unused",version="1",dev_dependency=True)`
 	addModule("common", "1.10", commonDeps, map[string]string{

@@ -28,6 +28,7 @@ type archiveSource struct {
 	PatchStrip           int
 	Patches              [][]byte          `json:",omitempty"`
 	Overlay              map[string][]byte `json:",omitempty"`
+	Override             *overridePatches  `json:",omitempty"`
 }
 
 func integritySHA256(s string) (string, error) {
@@ -162,6 +163,7 @@ func (r *resolver) moduleSource(name, version string) (*archiveSource, error) {
 	if err != nil {
 		return nil, err
 	}
+	source.Override = r.single[name].patches
 	if len(src.Overlay) != 0 {
 		source.Overlay = make(map[string][]byte, len(src.Overlay))
 		for filename, integrity := range src.Overlay {
@@ -260,15 +262,35 @@ func (r *repository) materializeArchive(cacheDir string) error {
 			}
 		}
 	}
-	for _, patch := range src.Patches {
-		cmd := exec.Command("patch", "--batch", "--forward", "--fuzz=0", fmt.Sprintf("-p%d", src.PatchStrip))
-		cmd.Dir = temp
-		cmd.Stdin = bytes.NewReader(patch)
-		if log, err := cmd.CombinedOutput(); err != nil {
-			return fmt.Errorf("patch %s: %w: %s", src.File, err, log)
+	if err := applyPatches(temp, src.File, src.Patches, src.PatchStrip); err != nil {
+		return err
+	}
+	if override := src.Override; override != nil {
+		if err := applyPatches(temp, src.File, override.Files, override.Strip); err != nil {
+			return err
+		}
+		for _, script := range override.Commands {
+			cmd := exec.Command("bash", "-c", script)
+			cmd.Dir = temp
+			cmd.Env = []string{"PATH=" + override.Path}
+			if log, err := cmd.CombinedOutput(); err != nil {
+				return fmt.Errorf("patch_cmds %s: %w: %s", src.File, err, log)
+			}
 		}
 	}
 	return r.publish(temp)
+}
+
+func applyPatches(dir, file string, patches [][]byte, strip int) error {
+	for _, patch := range patches {
+		cmd := exec.Command("patch", "--batch", "--forward", "--fuzz=0", fmt.Sprintf("-p%d", strip))
+		cmd.Dir = dir
+		cmd.Stdin = bytes.NewReader(patch)
+		if log, err := cmd.CombinedOutput(); err != nil {
+			return fmt.Errorf("patch %s: %w: %s", file, err, log)
+		}
+	}
+	return nil
 }
 
 func (s *archiveSource) member(raw string) (string, error) {

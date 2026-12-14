@@ -175,7 +175,7 @@
         '';
         postInstall = ''
           wrapProgram "$out/bin/fazel" --set FAZEL_TOOL_PATH "${toolPath}" \
-            --prefix PATH : "${pkgs.patch}/bin" \
+            --prefix PATH : "${pkgs.lib.makeBinPath [ pkgs.patch pkgs.gitMinimal pkgs.bash ]}" \
             --set FAZEL_SCRIPT_SHELL "${env.FAZEL_SCRIPT_SHELL}" \
             --set FAZEL_PYTHON "${env.FAZEL_PYTHON}" \
             --set FAZEL_JAVA_HOME "${env.FAZEL_JAVA_HOME}" \

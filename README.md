@@ -569,7 +569,7 @@ With this file in `docs/BUILD`, `fazel build //docs:manual` writes
 | --- | --- |
 | `build`, `run`, `test`, `//:all`, `//...`, `--jobs` | Query commands, test sharding and runfiles manifests |
 | `.bzl` macros, `native`, `glob`, `package`, `exports_files`, `alias`, `local_repository`, offline WORKSPACE `http_archive` | General WORKSPACE macros and network fetches |
-| `bazel_dep`, local registry version selection, `local_path_override`, `use_extension`, `use_repo`, `use_repo_rule`, offline `http_file` and `http_archive` | Multiple compatibility levels and root version overrides |
+| `bazel_dep`, local registry version selection, `local_path_override`, `single_version_override`, `use_extension`, `use_repo`, `use_repo_rule`, offline `http_file` and `http_archive` | Multiple compatibility levels, `multiple_version_override` and network registries |
 | `tag_class`, `module_ctx.modules`, dev dependencies, `repository_rule` attributes, `path(Label(...))`, `execute`, `read` and generated files | Label-valued tags, arbitrary host commands and generated symlinks |
 | Explicit `register_toolchains` labels, Linux x86-64 constraints, `ToolchainInfo` and `ctx.toolchains` | Toolchain patterns and cross-compilation |
 | `toolchains` with `TemplateVariableInfo` in genrules and C++ `copts`, `ctx.var` for `COMPILATION_MODE`, `TARGET_CPU`, `BINDIR` and `GENDIR` | Full Make variable expansion |
@@ -617,6 +617,12 @@ to the directory containing downloads under their URL basenames. The Nix shell
 sets both. Fazel reads transitive module metadata, selects the highest requested
 version within a single compatibility level and fetches sources from disk only
 when a label needs them.
+
+A root `single_version_override` pins direct and transitive requests before
+Fazel reads registry metadata. It also accepts a local `file://` registry and
+root patch labels with `patch_strip`. Changes to `MODULE.bazel` in those patches
+affect dependency selection. Fazel applies the complete patches and any
+`patch_cmds` after the registry's own patches.
 
 Archives support `.tar`, `.tar.gz`, `.tgz` and `.zip` with regular files and
 directories, `strip_prefix` and SHA-256. Fazel verifies registry overlays
