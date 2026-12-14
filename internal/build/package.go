@@ -298,6 +298,10 @@ func (a *analyzer) newLoader(pkg string) *loader {
 	env["json"] = json.Module
 	env["rule"] = starlark.NewBuiltin("rule", p.defineRule)
 	env["visibility"] = starlark.NewBuiltin("visibility", p.loadVisibility)
+	// A .bzl can export helpers used by BUILD files alongside its extension.
+	// Keep the predeclared names consistent when sharing compiled programs.
+	env["tag_class"] = starlark.NewBuiltin("tag_class", tagClass)
+	env["module_extension"] = starlark.NewBuiltin("module_extension", moduleExtension)
 	env["repository_rule"] = starlark.NewBuiltin("repository_rule", (*resolver)(nil).repositoryRule("", p))
 	env["transition"] = starlark.NewBuiltin("transition", defineTransition)
 	env["analysis_test_transition"] = starlark.NewBuiltin("analysis_test_transition", analysisTestTransition)
@@ -669,7 +673,7 @@ func (p *loader) declare(_ *starlark.Thread, fn *starlark.Builtin, args starlark
 	case "toolchain":
 		params = append(params, "toolchain", (*labelText)(&r.actual), "toolchain_type", (*labelText)(&r.toolchainType),
 			"target_settings?", (*labelList)(&r.targetSettings), "use_target_platform_constraints?", &useTargetPlatform,
-			"exec_compatible_with?", (*labelList)(&r.execConstraints), "target_compatible_with?", (*labelList)(&r.targetConstraints))
+			"exec_compatible_with?", (*labelList)(&r.execConstraints))
 	case "genrule":
 		params = append(params, "toolchains?", &r.templateDeps)
 		params = append(params, "outs", &r.outs, "cmd?", &r.cmd, "cmd_bash?", &bash, "cmd_bat?", &bat, "tools?", (*labelList)(&r.tools), "executable?", &r.executable, "message?", &message, "output_to_bindir?", &bindir)
@@ -729,7 +733,6 @@ func (p *loader) declare(_ *starlark.Thread, fn *starlark.Builtin, args starlark
 			params = append(params, "main?", &r.main)
 		}
 	case "cc_library", "cc_binary", "cc_test":
-		params = append(params, "target_compatible_with?", &r.targetConstraints)
 		if r.kind == "cc_binary" {
 			params = append(params, "linkshared?", &linkshared)
 		}
@@ -750,6 +753,7 @@ func (p *loader) declare(_ *starlark.Thread, fn *starlark.Builtin, args starlark
 	}
 	params = append(params, "visibility??", (*visibilityList)(&r.visibility), "tags??", &r.tags, "data??", (*labelList)(&r.data), "testonly??", &testonly, "features??", &features)
 	params = append(params, "exec_properties?", &properties, "deprecation?", &deprecation)
+	params = append(params, "target_compatible_with?", (*labelList)(&r.targetConstraints))
 	if err := starlark.UnpackArgs(fn.Name(), args, omitNone(kwargs), params...); err != nil {
 		return nil, err
 	}
@@ -769,7 +773,7 @@ func (p *loader) declare(_ *starlark.Thread, fn *starlark.Builtin, args starlark
 	if linkshared != nil && linkshared.Truth() {
 		r.selectErr = fmt.Errorf("linkshared is unsupported")
 	}
-	if r.cc != nil && !compatible(r.targetConstraints) {
+	if r.kind != "toolchain" && !compatible(r.targetConstraints) {
 		r.selectErr = fmt.Errorf("incompatible target constraints %v", r.targetConstraints)
 	}
 	if neverlink != nil {

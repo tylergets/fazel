@@ -738,8 +738,6 @@ func (r *resolver) extend(from string, imp repoImport, lazy bool) (string, error
 		}
 		r.extensions[key] = true
 		p := r.a.newLoader(parent)
-		p.env["tag_class"] = starlark.NewBuiltin("tag_class", tagClass)
-		p.env["module_extension"] = starlark.NewBuiltin("module_extension", moduleExtension)
 		p.env["repository_rule"] = starlark.NewBuiltin("repository_rule", r.repositoryRule(prefix, p))
 		p.httpRules = starlark.StringDict{
 			"http_file":    starlark.NewBuiltin("http_file", r.httpFile(prefix)),

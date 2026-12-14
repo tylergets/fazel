@@ -83,6 +83,9 @@ func (t *Transfer) Write(p []byte) (int, error) {
 }
 
 func (c repositoryCache) archivePath(src *archiveSource) (string, error) {
+	if src.Release != "" {
+		return c.downloadPath(&downloadedFile{File: src.File, Release: src.Release, SHA256: src.SHA256, Integrity: src.Integrity})
+	}
 	if src.RegistrySource == "" || src.NPM != "" {
 		return c.pinnedPath(src.File, src.NPM, src.SHA256, src.Integrity)
 	}

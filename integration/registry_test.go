@@ -74,8 +74,10 @@ func TestHTTPArchive(t *testing.T) {
 		writeWorkspace(t, dir, map[string]string{
 			"WORKSPACE": fmt.Sprintf(`workspace(name="demo")
 load("@bazel_tools//tools/build_defs/repo:http.bzl", "http_archive")
-http_archive(name="assets", urls=["https://example.invalid/%s"], strip_prefix="pkg", sha256="%x")`, archive, digest),
-			"BUILD": `genrule(name="read",srcs=["@assets//:files"],outs=["result"],cmd="cat $(SRCS) > $@")`,
+http_archive(name="assets", urls=["https://example.invalid/%s"], strip_prefix="pkg", sha256="%x",
+    patches=["//:version.patch"])`, archive, digest),
+			"version.patch": "--- .bazelversion\n+++ .bazelversion\n@@ -1 +1 @@\n-7.7.1\n+7.7.2\n",
+			"BUILD":         `genrule(name="read",srcs=["@assets//:files"],outs=["result"],cmd="cat $(SRCS) > $@")`,
 		})
 		return dir
 	}
@@ -574,7 +576,8 @@ func TestDirectRepoRules(t *testing.T) {
 			"MODULE.bazel": fmt.Sprintf(`module(name="demo")
 archive = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_archive")
 archive(name="assets", url="https://example.invalid/sample.tar", sha256="%x",
-        build_file_content='filegroup(name="assets", srcs=["data"], visibility=["//visibility:public"])')
+        build_file="//patches:assets.BUILD", patches=["//patches:first.diff", "//patches:second.diff"],
+        patch_args=["-p0", "-p1"], patch_cmds=["echo post >> data"])
 generate = use_repo_rule("//:local.bzl", "generate")
 generate(name="first")
 generate(name="second")
@@ -599,7 +602,11 @@ def _unpack(ctx):
         "{text}": ctx.read(src),
     }, executable=False)
 unpack = repository_rule(implementation=_unpack, attrs={"digest": attr.string()})`,
-			"receipt.in": "{pin}\n{text}",
+			"patches/BUILD":        `exports_files(["assets.BUILD", "first.diff", "second.diff"])`,
+			"patches/assets.BUILD": `filegroup(name="assets", srcs=["data"], visibility=["//visibility:public"])`,
+			"patches/first.diff":   "--- a/data\n+++ b/data\n@@ -1 +1 @@\n-from archive\n+first\n",
+			"patches/second.diff":  "--- a/data\n+++ b/data\n@@ -1 +1 @@\n-first\n+second\n",
+			"receipt.in":           "{pin}\n{text}",
 			"BUILD": `genrule(name="read", srcs=["@assets","@first//:name","@second//:name",
     "@nested//:sdk/lib/data","@nested//:sdk/extra/data","@nested//:receipt"],
     outs=["result"], cmd="test ! -x $(location @nested//:receipt) && cat $(SRCS) > $@")`,
@@ -609,19 +616,30 @@ unpack = repository_rule(implementation=_unpack, attrs={"digest": attr.string()}
 	ref := s.bazel(t, checkout(), append([]string{"--distdir=" + dist}, p.bazelTargets()...)...)
 	want := p.products(t, ref)
 	t.Setenv("BAZEL_DISTDIR", dist)
-	cache := t.TempDir()
+	local := t.TempDir()
+	remote := httptest.NewServer(cache.Store{Dir: local}.Handler())
+	defer remote.Close()
 	for _, warm := range []bool{false, true} {
 		dir := checkout()
-		st := s.build(t, dir, cache, p.targets...)
+		if warm {
+			local = t.TempDir()
+		}
+		st := s.build(t, dir, local, "--remote-cache="+remote.URL, "//:read")
 		if st.Hit != warm || st.Restored != p.expectedHits(warm) {
 			t.Fatalf("warm=%v: %+v", warm, st)
 		}
 		compareProducts(t, want, p.products(t, filepath.Join(dir, "fazel-bin")))
 	}
 	dir := checkout()
-	writeWorkspace(t, dir, map[string]string{"receipt.in": "edited {text}"})
-	st := s.build(t, dir, cache, p.targets...)
+	writeWorkspace(t, dir, map[string]string{"patches/second.diff": "--- a/data\n+++ b/data\n@@ -1 +1 @@\n-first\n+edited\n"})
+	st := s.build(t, dir, local, p.targets...)
 	got, err := os.ReadFile(filepath.Join(dir, "fazel-bin/result"))
+	if err != nil || st.Hit || st.Executed != 1 || !bytes.HasPrefix(got, []byte("edited\npost\n")) {
+		t.Fatalf("archive patch edit: %+v: %q: %v", st, got, err)
+	}
+	writeWorkspace(t, dir, map[string]string{"receipt.in": "edited {text}"})
+	st = s.build(t, dir, local, p.targets...)
+	got, err = os.ReadFile(filepath.Join(dir, "fazel-bin/result"))
 	if err != nil || st.Hit || !bytes.HasSuffix(got, []byte("edited from archive\n")) {
 		t.Fatalf("template edit: %+v: %q: %v", st, got, err)
 	}

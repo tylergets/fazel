@@ -728,7 +728,7 @@ With this file in `docs/BUILD`, `fazel build //docs:manual` writes
 | `build`, `run`, `test`, `//:all`, `//...`, `--jobs` | Query commands, test sharding and runfiles manifests |
 | `.bzl` macros, `native`, `glob`, `subpackages`, `package`, `exports_files`, `alias`, `local_repository`, WORKSPACE `http_archive` | General WORKSPACE macros and arbitrary network fetches |
 | Symbolic `macro()` with typed attributes, `configurable`, label defaults, visibility forwarding and selected `inherit_attrs` sources | Finalizers, full macro visibility and naming enforcement, and arbitrary native attribute inheritance |
-| `bazel_dep`, local registry selection with `max_compatibility_level`, `local_path_override`, `single_version_override`, `use_extension`, `use_repo`, `override_repo`, `use_repo_rule`, offline `http_file` and `http_archive` | Simultaneous versions of a module, root archive and Git overrides, network registries |
+| `bazel_dep`, local registry selection with `max_compatibility_level`, `local_path_override`, `single_version_override`, `use_extension`, `use_repo`, `override_repo`, `use_repo_rule`, pinned `http_file` and `http_archive` | Simultaneous versions of a module, root archive and Git overrides, network registries |
 | `tag_class`, label and label-list tags, `module_ctx.modules`, dev dependencies, `repository_rule` attributes, `path`, `workspace_root`, `which`, `execute`, `read`, `delete` and generated files | Arbitrary absolute host commands and generated symlinks |
 | `repository_ctx.download` with a SHA-256 digest or SHA-256/384/512 integrity pin, including executable tools; automatic public npm, GitHub release asset and pinned registry archive downloads | Other network downloads and background fetches |
 | `repository_ctx.download_and_extract` with SHA-256/384/512 pins, `canonical_id`, `stripPrefix`, additional archives in separate new directories, reads, file writes and `repository_ctx.template` | Overlapping extractions, extraction after writes and running commands after extraction |
@@ -787,8 +787,9 @@ label needs them.
 Fazel checks the read-only distdir and shared local cache first. It downloads
 missing pinned module archives from the HTTPS URLs in the local registry's
 `source.json` files, public npm tarballs from `https://registry.npmjs.org`
-and pinned GitHub release assets used by `repository_ctx.download` or
-`http_file`. Two releases can share a filename such as `copy_directory-linux_amd64`.
+and pinned GitHub release assets used by `http_file`, `http_archive`,
+`repository_ctx.download` or `repository_ctx.download_and_extract`.
+Two releases can share a filename such as `copy_directory-linux_amd64`.
 If the distdir has a different version, Fazel looks up the requested release
 by checksum and fetches it if needed. It verifies downloads before publishing
 them under `registry/`, `npm/` or `releases/`. To require local inputs, use
@@ -810,6 +811,11 @@ Fazel reads registry metadata. It also accepts a local `file://` registry and
 root patch labels with `patch_strip`. Changes to `MODULE.bazel` in those patches
 affect dependency selection. Fazel applies the complete patches and any
 `patch_cmds` after the registry's own patches.
+
+`http_archive` accepts `build_file` or `build_file_content`, then applies
+local `patches` in order before running `patch_cmds`. The last `-pN` in
+`patch_args` takes precedence over `patch_strip`. Fazel reads these inputs
+only when the archive is needed and checks for edits on subsequent builds.
 
 Archives support `.tar`, `.tar.gz`, `.tgz`, `.tar.xz`, `.txz` and `.zip` with regular files and
 directories and `strip_prefix`. Fazel verifies SHA-256, SHA-384 or SHA-512

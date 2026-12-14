@@ -17,6 +17,7 @@ import (
 	"os"
 	"os/exec"
 	"path"
+	"strconv"
 	"strings"
 
 	"fazel/internal/cache"
@@ -27,6 +28,7 @@ type archiveSource struct {
 	File, SHA256, Prefix string
 	Integrity            string `json:",omitempty"`
 	NPM                  string `json:",omitempty"`
+	Release              string `json:",omitempty"`
 	RegistrySource       string `json:",omitempty"`
 	CanonicalID          string `json:",omitempty"`
 	Format               string `json:",omitempty"`
@@ -74,11 +76,23 @@ func pinnedArchive(raw, digest, integrity, prefix, format string) (*archiveSourc
 }
 
 func (r *resolver) httpArchive(namespace string) builtinFunc {
-	return func(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+	return func(thread *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 		var name, raw, digest, integrity, prefix, format, build, canonical string
-		var urls stringList
-		if err := starlark.UnpackArgs("http_archive", args, kwargs, "name", &name, "url?", &raw, "urls?", &urls, "sha256?", &digest, "integrity?", &integrity, "strip_prefix?", &prefix, "type?", &format, "build_file_content?", &build, "canonical_id?", &canonical); err != nil {
+		var urls, patchArgs, commands, windowsCommands stringList
+		var buildFile labelText
+		var patches labelList
+		var strip, remoteStrip int
+		var tool string
+		if err := starlark.UnpackArgs("http_archive", args, omitNone(kwargs), "name", &name,
+			"url?", &raw, "urls?", &urls, "sha256?", &digest, "integrity?", &integrity,
+			"strip_prefix?", &prefix, "type?", &format, "canonical_id?", &canonical,
+			"build_file_content?", &build, "build_file?", &buildFile, "patches?", &patches,
+			"patch_args?", &patchArgs, "patch_strip?", &strip, "patch_tool?", &tool,
+			"patch_cmds?", &commands, "patch_cmds_win?", &windowsCommands, "remote_patch_strip?", &remoteStrip); err != nil {
 			return nil, err
+		}
+		if build != "" && buildFile != "" {
+			return nil, fmt.Errorf("http_archive @%s: specify only one of build_file and build_file_content", name)
 		}
 		if !validRepo(name) {
 			return nil, fmt.Errorf("invalid repository @%s", name)
@@ -94,32 +108,74 @@ func (r *resolver) httpArchive(namespace string) builtinFunc {
 			return nil, err
 		}
 		source.CanonicalID = canonical
-		if build != "" {
-			source.Overlay = map[string][]byte{"BUILD.bazel": []byte(build)}
+		source.Release = releaseURL(raw)
+		full := namespace + name
+		if r.pending[full] != nil || r.a.graph.Repositories[full] != nil {
+			return nil, fmt.Errorf("duplicate repository @%s", name)
 		}
-		if namespace != "" {
-			full := namespace + name
-			if r.pending[full] != nil || r.a.graph.Repositories[full] != nil {
-				return nil, fmt.Errorf("duplicate repository @%s", name)
-			}
-			if r.pending == nil {
-				r.pending = map[string]func() error{}
-			}
-			r.pending[full] = func() error {
-				repo := &repository{Archive: source}
-				if err := repo.materializeArchive(r.a.repositoryCache); err != nil {
-					return err
+		if namespace == "" {
+			r.imports[""][name] = repoImport{name: name}
+			r.imports[name] = r.imports[""]
+		}
+		if r.pending == nil {
+			r.pending = map[string]func() error{}
+		}
+		// Extensions can declare hundreds of platform archives. Resolve
+		// labels only for the selected ones, in the extension's mapping.
+		pkg, _ := thread.Local("package").(string)
+		r.pending[full] = func() error {
+			work := repoWork{resolver: r}
+			read := func(text string) ([]byte, error) {
+				l, err := r.a.parseLabelMode(pkg, text, true)
+				if err != nil {
+					return nil, err
 				}
-				_, err := r.register(namespace, name, repo)
+				return work.readFile(labelValue{l}, true)
+			}
+			if buildFile != "" {
+				data, err := read(string(buildFile))
+				if err != nil {
+					return fmt.Errorf("build_file %s: %w", buildFile, err)
+				}
+				source.Overlay = map[string][]byte{"BUILD.bazel": data}
+			} else if build != "" {
+				source.Overlay = map[string][]byte{"BUILD.bazel": []byte(build)}
+			}
+			if len(patches) != 0 {
+				if tool != "" && tool != "patch" {
+					return fmt.Errorf("unsupported patch_tool %q", tool)
+				}
+				// Bazel prepends patch_strip; the last -pN wins.
+				for _, arg := range patchArgs {
+					value, ok := strings.CutPrefix(arg, "-p")
+					n, err := strconv.Atoi(value)
+					if !ok || err != nil || n < 0 {
+						return fmt.Errorf("unsupported patch_args entry %q", arg)
+					}
+					strip = n
+				}
+				if strip < 0 {
+					return fmt.Errorf("invalid patch_strip %d", strip)
+				}
+				source.PatchStrip = strip
+				for _, text := range patches {
+					data, err := read(text)
+					if err != nil {
+						return fmt.Errorf("patch %s: %w", text, err)
+					}
+					source.Patches = append(source.Patches, data)
+				}
+			}
+			if len(commands) > 0 {
+				source.Override = &overridePatches{Commands: commands, Path: repositoryToolPath(r.a.graph.RepoEnv)}
+			}
+			repo := &repository{Archive: source}
+			if err := repo.materializeArchive(r.a.repositoryCache); err != nil {
 				return err
 			}
-			return starlark.None, nil
+			_, err := r.register(namespace, name, repo)
+			return err
 		}
-		if r.archives == nil {
-			r.archives = map[string]*archiveSource{}
-		}
-		r.archives[name] = source
-		r.imports[""][name] = repoImport{name: name}
 		return starlark.None, nil
 	}
 }
