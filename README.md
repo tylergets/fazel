@@ -9,7 +9,7 @@ It shares analysis and action results across checkouts through local and remote
 caches, without requiring a build daemon.
 
 Today, Fazel implements a [subset of Bazel](#bazel-compatibility) on x86-64
-Linux. The benchmarks cover C and C++ compilation, code generation with
+Linux. The benchmarks cover C, C++ and Java compilation, code generation with
 upstream Starlark rules, and a 100,001-target catalog.
 
 ## Try it
@@ -68,7 +68,7 @@ head "$demo/flatbuffers/fazel-bin/monster_test_generated.h"
 The [upstream tests](integration/upstream_test.go) check paths, file types,
 SHA-256, executable bits and symlink destinations against Bazel 7.6.0 with
 `--dynamic_mode=off`, both cold and after restoring from a shared disk cache.
-The 21 workloads cover 517 products per cache state, including compiler objects.
+The 22 workloads cover 525 products per cache state, including compiler objects.
 They compare all 29 root products and 53 objects of
 RE2 2022-06-01, plus seven products and 32 objects of Brotli 1.1.0.
 Brotli's unrelated `dictionary`
@@ -92,6 +92,19 @@ chmod u+w "$demo/re2-modules"
 Both tools use `-include cstdint` because this Abseil release uses `uintptr_t`
 without including its header under GCC 16. The comparison covers 195 object
 files, four libraries, 20 test binaries and `regexp_benchmark`.
+
+The [Java tutorial](https://github.com/bazelbuild/examples/tree/b3cd1925b9623075a53a45cb82fc4df045d64275/java-tutorial)
+loads `java_binary` from `rules_java` 7.11.1. Both tools target Java 17 using
+the Nix OpenJDK 21 runtime. The root package builds `ProjectRunner`; the
+separate `cmdline` exercise expects a `//:greeter` library that the tutorial
+asks you to add.
+
+```sh
+cp -R "$MODULE_JAVA_SRC" "$demo/java"
+chmod u+w "$demo/java"
+(cd "$demo/java" && "$fazel" build --stats //:all)
+(cd "$demo/java" && "$fazel" run //:ProjectRunner)
+```
 
 For SQLite 3.49.1, a one-line consumer `MODULE.bazel` pulls in the official
 amalgamation ZIP. Both tools use the Bazel Central Registry’s `BUILD.bazel`
@@ -246,6 +259,20 @@ Skylib disables caching for six hard copies, so its warm builds repeat those act
 | Make variables | 268 ms | 3.349 s | 4 ms | 3.120 s |
 | Shell generators | 13 ms | 3.353 s | 5 ms | 3.311 s |
 | Skylib native wrappers and copies | 754 ms | 3.903 s | 12 ms | 3.122 s |
+
+The [Java benchmark](JAVA_BENCHMARKS.md) compares eight files, including the
+launcher, application JAR and 139.5 MB platform JAR. Both tools compile and
+run the upstream `DumpPlatformClassPath` generator. Three-run medians at
+`ed82c89` were **2.239 s cold and 129 ms warm** for Fazel, versus **6.670 s
+and 4.079 s** for batch Bazel. All four Fazel actions hit cache in each
+fresh warm checkout.
+
+In five alternating rounds against `0021396`, limiting JIT compilation for
+short-lived Java tools and hashing each streamed intermediate once reduced
+cold wall time from **2.436 to 2.216 s**. Fresh warm builds fell from
+**200.8 to 128.2 ms**, unchanged rebuilds from **166.5 to 94.56 ms**.
+To reproduce at `ed82c89`, set `FAZEL_BENCHMARK_BASELINE` to the absolute
+path of a `0021396` binary and run `BenchmarkJavaFootprint` below.
 
 The [configuration benchmark](TRANSITIONS_BENCHMARKS.md) builds ten targets
 from six packages. All 11 products matched across four output trees, including
@@ -448,6 +475,7 @@ With this file in `docs/BUILD`, `fazel build //docs:manual` writes
 | Starlark `executable` and `test` rules, `ctx.outputs.executable`, `args`, `DefaultInfo`, `ctx.runfiles`, `merge`, `merge_all` and `ctx.expand_location` with explicit targets | Runfiles symlink maps and full test attributes |
 | `ctx.actions.write`, `expand_template`, `declare_file`, `symlink(target_file=…)`, `run_shell`, `run`, `args().add` and `add_all` | Parameter files, tree artifacts, unresolved symlinks and full action APIs |
 | Native `py_binary`, `py_library` and `py_test` with local Python 3, Bazel 7's launcher and the `rules_python` 0.25.0 `py_binary` macro | Custom Python runtimes, zip launchers and full `rules_python` support |
+| Bzlmod `rules_java` 7.11.1 `java_binary` and `java_library` with `.java` sources, `deps`, `runtime_deps`, `main_class`, `javacopts` and Java binaries as genrule tools | Other Java toolchains, `java_test`, annotation processors, resources and deploy JARs |
 | `cc_library`, `cc_binary`, `cc_test` with Nix GCC; `include_prefix`, `strip_include_prefix`, `copts`, `--cxxopt`, `-c fastbuild`, `-c opt`, `-c dbg` | Custom C++ toolchains and full C++ rule attributes |
 | `filegroup`, multi-output `genrule`, `tools`, `cmd_bash`, `$(location)`, `$(execpath)`, `$(rootpath)`, `$(rlocationpath)` | Windows command variants |
 | Shell rules, `test_suite`, cross-package `config_setting`, `select` and the default Linux exec transition | Package groups and other language rulesets |
@@ -526,7 +554,15 @@ With local execution, single-output actions stream files of 1 MiB or more
 between the execution tree, cache and checkout. An existing file can stay
 in place if its mode, size and checksum match. The HTTP server accepts
 records up to 4 GiB including the checksum, verifies uploads as they arrive
-and publishes them atomically.
+and publishes them atomically. Cache format `v3` hashes the payload first
+and appends the lookup key to the same hash state. Upgrade the server and
+clients together. Older entries remain on disk but won't hit.
+
+Java compilation uses Turbine header JARs as inputs to dependent compilers.
+The [Java library test](integration/java_test.go) edits a generated method
+body. Only the generator, leaf compiler and leaf header action rerun.
+Six actions hit cache, all 21 files match Bazel and the launcher picks up
+the new implementation from the runtime JAR.
 
 For C and C++, Fazel uses GCC dependency files to track the headers read by
 each translation unit. Editing an unused header can reuse the object. Changing
@@ -573,6 +609,7 @@ nix develop -c go test -count=1 -v ./...          # Run tests with verbose outpu
 ./scripts/benchmark.sh --registry 3               # RE2 and glog with transitive dependencies
 ./scripts/benchmark.sh --logging 3                # glog and gflags only
 ./scripts/benchmark.sh --sqlite 3                 # SQLite shell and libraries from the registry
+./scripts/benchmark.sh --java 3                   # Java tutorial, toolchain and launcher
 ./scripts/benchmark.sh --transitions 3            # C++ variants, wrapped test and split transitions
 ./scripts/benchmark.sh --exec 3                   # Target and exec generators
 ./scripts/benchmark.sh --providers 3              # Provider examples and 2,048 libraries
@@ -583,6 +620,7 @@ nix develop -c go test -run '^$' -bench '^BenchmarkSources$' -benchtime=5x ./int
 nix develop -c go test -run '^$' -bench '^BenchmarkDiscovery$' -benchtime=7x ./integration
 nix develop -c go test -run '^$' -bench '^BenchmarkHeaderClosure$' -benchtime=7x ./integration
 nix develop -c go test -run '^$' -bench '^BenchmarkSplitAnalysis$' -benchtime=9x ./integration
+nix develop -c go test -run '^$' -bench '^BenchmarkJavaFootprint$' -benchtime=5x ./integration
 ```
 
 The regular suite uses a two-department catalog with 201 rules. The benchmark
