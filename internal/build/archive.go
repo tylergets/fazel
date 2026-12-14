@@ -499,6 +499,24 @@ func (s *archiveSource) extract(stream io.Reader, dir string, pipeline bool) err
 			return fmt.Errorf("unsupported archive member %q (type %c)", name, h.Typeflag)
 		}
 	}
+	// Bats links to a sibling test directory. Only accept aliases to real
+	// subtrees without links, so traversal can't recurse through an ancestor
+	// or a second alias. Record the physical targets before creating links.
+	linkParents := make(map[string]bool)
+	for _, link := range links {
+		for dir := path.Dir(link.name); !linkParents[dir]; dir = path.Dir(dir) {
+			linkParents[dir] = true
+		}
+	}
+	dirTargets := make(map[string]fs.FileInfo)
+	for _, link := range links {
+		dest := path.Join(path.Dir(link.name), link.target)
+		if !linkParents[dest] {
+			if info, err := root.Stat(dest); err == nil && info.IsDir() {
+				dirTargets[link.name] = info
+			}
+		}
+	}
 	for _, link := range links {
 		if err := root.Symlink(link.target, link.name); err != nil {
 			return err
@@ -510,6 +528,9 @@ func (s *archiveSource) extract(stream io.Reader, dir string, pipeline bool) err
 	for _, link := range links {
 		info, err := root.Stat(link.name)
 		if os.IsNotExist(err) {
+			continue
+		}
+		if dest := dirTargets[link.name]; err == nil && dest != nil && os.SameFile(info, dest) {
 			continue
 		}
 		if err != nil || !info.Mode().IsRegular() {

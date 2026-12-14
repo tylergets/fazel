@@ -64,7 +64,9 @@ func (w *repoWork) context(kind string, fields starlark.StringDict) starlark.Val
 		}
 	}
 	env.Freeze()
-	fields["os"] = record("os", starlark.StringDict{"name": starlark.String(runtime.GOOS), "environ": env})
+	fields["os"] = record("os", starlark.StringDict{
+		"name": starlark.String(runtime.GOOS), "arch": starlark.String(runtime.GOARCH), "environ": env,
+	})
 	fields["path"] = starlark.NewBuiltin("path", w.toolPath)
 	fields["execute"] = starlark.NewBuiltin("execute", w.execute)
 	fields["read"] = starlark.NewBuiltin("read", w.read)

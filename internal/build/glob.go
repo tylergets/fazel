@@ -48,6 +48,8 @@ func canDescend(pattern, dir string) bool {
 
 func (a *analyzer) glob(g globRecord) ([]string, error) {
 	var found []string
+	repo, _ := splitRepository(g.Pkg)
+	source := a.graph.Repositories[repo]
 	for _, patterns := range []stringList{g.Include, g.Exclude} {
 		for _, pattern := range patterns {
 			if !fs.ValidPath(pattern) {
@@ -78,7 +80,19 @@ func (a *analyzer) glob(g globRecord) ([]string, error) {
 		for _, entry := range entries {
 			name := path.Join(dir, entry.Name())
 			matches := func(p string) bool { return match(p, name) }
-			if entry.IsDir() {
+			directory := entry.IsDir()
+			// Tar extraction checks directory aliases for cycles and escapes.
+			if entry.Type()&fs.ModeSymlink != 0 && source != nil && source.Archive != nil {
+				info, err := os.Stat(a.graph.Repositories.sourcePath(path.Join(full, entry.Name())))
+				if os.IsNotExist(err) {
+					continue
+				}
+				if err != nil {
+					return err
+				}
+				directory = info.IsDir()
+			}
+			if directory {
 				descend := slices.ContainsFunc(g.Include, func(p string) bool { return canDescend(p, name) })
 				if workspaceOutput(entry.Name()) || (!descend && (!g.Directories || !slices.ContainsFunc(g.Include, matches))) {
 					continue

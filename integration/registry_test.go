@@ -47,14 +47,18 @@ func TestHTTPArchive(t *testing.T) {
 	s := setup(t)
 	dist, local := t.TempDir(), t.TempDir()
 	files := map[string]string{
-		"pkg/BUILD":         `exports_files(["e2e/bzlmod/.bazelversion"])`,
-		"pkg/.bazelversion": "7.7.1\n",
-		"pkg/WORKSPACE":     `workspace(name="assets")`,
+		"pkg/BUILD": `filegroup(name="files", srcs=["e2e/bzlmod/.bazelversion"] + glob(["suite/linked/**/*.bats"]),
+    visibility=["//visibility:public"])`,
+		"pkg/.bazelversion":                      "7.7.1\n",
+		"pkg/WORKSPACE":                          `workspace(name="assets")`,
+		"pkg/suite/recursive/subsuite/test.bats": "nested test\n",
 	}
 	// The rules_js 3.6.1 release includes this relative link.
 	link := [2]string{"pkg/e2e/bzlmod/.bazelversion", "../../.bazelversion"}
 	unused := [2]string{"pkg/e2e/smoke/tools/downloader.cfg", "../../../tools/downloader.cfg"}
-	sum := writeArchive(t, dist, "sample.tar", files, link, unused)
+	// bats-core 1.10.0 includes a directory alias in its recursive suite.
+	subsuite := [2]string{"pkg/suite/linked/subsuite", "../recursive/subsuite/"}
+	sum := writeArchive(t, dist, "sample.tar", files, link, unused, subsuite)
 	archive := "sample.tar"
 	checkout := func(digest [32]byte) string {
 		dir := t.TempDir()
@@ -62,7 +66,7 @@ func TestHTTPArchive(t *testing.T) {
 			"WORKSPACE": fmt.Sprintf(`workspace(name="demo")
 load("@bazel_tools//tools/build_defs/repo:http.bzl", "http_archive")
 http_archive(name="assets", urls=["https://example.invalid/%s"], strip_prefix="pkg", sha256="%x")`, archive, digest),
-			"BUILD": `genrule(name="read",srcs=["@assets//:e2e/bzlmod/.bazelversion"],outs=["result"],cmd="cat $< > $@")`,
+			"BUILD": `genrule(name="read",srcs=["@assets//:files"],outs=["result"],cmd="cat $(SRCS) > $@")`,
 		})
 		return dir
 	}
@@ -88,7 +92,7 @@ http_archive(name="assets", urls=["https://example.invalid/%s"], strip_prefix="p
 		bad := writeArchive(t, dist, "sample.tar", files, [2]string{link[0], dest})
 		runBuild(bad, "invalid archive link")
 	}
-	sum = writeArchive(t, dist, "sample.tar", files, link, unused)
+	sum = writeArchive(t, dist, "sample.tar", files, link, unused, subsuite)
 	dir := checkout(sum)
 	s.build(t, dir, local, "//:read")
 	compareProducts(t, want, p.products(t, filepath.Join(dir, "fazel-bin")))
