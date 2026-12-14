@@ -217,6 +217,31 @@ buildifier(name = "format", exclude_patterns = ["./BUILD", "./MODULE.bazel", "./
 	}
 }
 
+// Register the upstream Terraform, lint and documentation toolchains without
+// selecting their downloads. Both commands must see the patched repository.
+const tfRegistration = `
+bazel_dep(name = "rules_tf", version = "0.0.10")
+single_version_override(module_name = "rules_tf", patches = ["//:tf.patch"], patch_strip = 1)
+tf = use_extension("@rules_tf//tf:extensions.bzl", "tf_repositories")
+tf.download(version = "1.9.5", mirror = {"random": "hashicorp/random:3.3.2"})
+use_repo(tf, "tf_toolchains")
+register_toolchains("@tf_toolchains//:all")
+`
+
+// The second hunk has more leading than trailing context, but is not at
+// EOF. GNU patch --fuzz=0 rejects this even though every line matches.
+const tfPatch = `diff --git a/tf/def.bzl b/tf/def.bzl
+--- a/tf/def.bzl
++++ b/tf/def.bzl
+@@ -26,2 +26,3 @@ def tf_module(name,
+               tags = [],
++              validation_tags = None,
+               skip_validation = False):
+@@ -94,2 +95,2 @@ def tf_module(name,
+             size = size,
+-            tags = tags,
++            tags = tags if validation_tags == None else validation_tags,`
+
 // Toolchain registration loads LLVM and rules_cc. The unrelated TypeScript
 // version select in this same package must not fetch the compiler.
 func TestGofumpt(t *testing.T) {
@@ -230,7 +255,8 @@ func TestGofumpt(t *testing.T) {
 	checkout := func() string {
 		dir := vitestSDKProject.checkout(t)
 		writeWorkspace(t, dir, map[string]string{
-			"MODULE.bazel": string(module) + `
+			"tf.patch": tfPatch,
+			"MODULE.bazel": string(module) + tfRegistration + `
 bazel_dep(name = "rules_shell", version = "0.10.0")
 bazel_dep(name = "llvm", version = "0.8.27")
 bazel_dep(name = "rules_cc", version = "0.2.30")
@@ -248,7 +274,7 @@ use_repo(ts, "npm_typescript")`,
 			"BUILD": `load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
 load("@npm//:defs.bzl", "npm_link_all_packages")
 load("@aspect_rules_ts//ts:defs.bzl", "ts_project")
-exports_files(["bash.patch", "multitool.lock.json", "pnpm-lock.yaml", "pnpm-workspace.yaml", "package.json"])
+exports_files(["bash.patch", "tf.patch", "multitool.lock.json", "pnpm-lock.yaml", "pnpm-workspace.yaml", "package.json"])
 npm_link_all_packages()
 ts_project(name = "compile", srcs = ["src/add.ts"], tsconfig = "tsconfig.json", transpiler = "tsc")
 sh_binary(
@@ -276,11 +302,21 @@ exec "$(rlocation "$1")" -w "$BUILD_WORKSPACE_DIRECTORY/fix.go"
 		}
 		return dir
 	}
-	ref := checkout()
-	run(t, ref, os.Getenv("BAZEL_9"), bazel9Args(t.TempDir(), "run", "//:format")...)
+	ref, root := checkout(), t.TempDir()
+	run(t, ref, os.Getenv("BAZEL_9"), bazel9Args(root, "run", "//:format")...)
 	want, err := os.ReadFile(filepath.Join(ref, "fix.go"))
 	if err != nil || string(want) != "package demo\n\nfunc f() int { return 42 }\n" {
 		t.Fatalf("Bazel gofumpt: %q: %v", want, err)
+	}
+	// Registration alone doesn't read def.bzl, so check that both edits
+	// actually landed and that the whole file matches Bazel's patcher.
+	oracle, err := filepath.Glob(filepath.Join(root, "*", "external", "rules_tf+", "tf", "def.bzl"))
+	if err != nil || len(oracle) != 1 {
+		t.Fatalf("expected one Bazel rules_tf repository, got %v: %v", oracle, err)
+	}
+	patched, err := os.ReadFile(oracle[0])
+	if err != nil || !bytes.Contains(patched, []byte("validation_tags = None")) || !bytes.Contains(patched, []byte("else validation_tags")) {
+		t.Fatalf("missing patched Bazel tf/def.bzl: %v", err)
 	}
 	dist, original := t.TempDir(), os.Getenv("BAZEL_DISTDIR")
 	files, err := os.ReadDir(original)
@@ -310,6 +346,13 @@ exec "$(rlocation "$1")" -w "$BUILD_WORKSPACE_DIRECTORY/fix.go"
 			}
 			t.Logf("version=%q warm=%v: %s", version, warm, log)
 		}
+	}
+	matches, err := filepath.Glob(filepath.Join(local, "repositories", "*", "tf", "def.bzl"))
+	if err != nil || len(matches) != 1 {
+		t.Fatalf("expected one shared rules_tf repository, got %v: %v", matches, err)
+	}
+	if got, err := os.ReadFile(matches[0]); err != nil || !bytes.Equal(got, patched) {
+		t.Fatalf("patched tf/def.bzl differs from Bazel: %v", err)
 	}
 }
 

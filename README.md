@@ -133,8 +133,10 @@ Editing the patch reruns one of 198 actions. Editing the TypeScript source
 reruns the source copy and compiler. The workspace registers upstream
 `@llvm//toolchain:all` from `llvm` 0.8.27 with `rules_cc` 0.2.30 and
 two local toolchains using `rules_venv` 0.40.0 and `rules_python` 2.5.2.
-The JavaScript tests load the registrations without building LLVM or
-the Python tools.
+The JavaScript tests and `TestGofumpt` also register `@tf_toolchains//:all`
+from `rules_tf` 0.0.10. The formatter test compares the entire `tf/def.bzl`
+after a two-hunk override against Bazel 9. These registrations don't require
+building LLVM, Python runners or Terraform.
 
 The [npm benchmark](benchmarks/NPM_BENCHMARKS.md) uses upstream `npm_import`
 extension tags for all 51 distinct Linux x86-64 glibc packages in the npm

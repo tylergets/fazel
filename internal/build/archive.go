@@ -222,7 +222,11 @@ func (r *repository) materializeArchive(c repositoryCache) error {
 func (r *repository) archiveReady(cacheDir string) bool {
 	recipe := *r.Archive
 	recipe.RegistrySource = "" // the pin, not its location, identifies the tree
-	r.localRoot = path.Join(cacheDir, "repositories", cache.Key("archive-v1", &recipe))
+	version := "archive-v1"
+	if len(recipe.Patches) != 0 || recipe.Override != nil {
+		version = "archive-patched-v2"
+	}
+	r.localRoot = path.Join(cacheDir, "repositories", cache.Key(version, &recipe))
 	info, err := os.Stat(r.localRoot)
 	return err == nil && info.IsDir()
 }
@@ -390,18 +394,6 @@ func (src *archiveSource) unpack(dest string, c repositoryCache) error {
 		return fmt.Errorf("%s mismatch for %s", algorithm, src.File)
 	}
 	return extractErr
-}
-
-func applyPatches(dir, file string, patches [][]byte, strip int) error {
-	for _, patch := range patches {
-		cmd := exec.Command("patch", "--batch", "--forward", "--fuzz=0", fmt.Sprintf("-p%d", strip))
-		cmd.Dir = dir
-		cmd.Stdin = bytes.NewReader(patch)
-		if log, err := cmd.CombinedOutput(); err != nil {
-			return fmt.Errorf("patch %s: %w: %s", file, err, log)
-		}
-	}
-	return nil
 }
 
 func (s *archiveSource) member(raw string) (string, error) {

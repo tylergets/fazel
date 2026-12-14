@@ -60,6 +60,7 @@
         "rules_shell/0.6.1" "rules_python/2.5.2" "rules_java/9.3.0"
         "rules_venv/0.40.0" "rules_shell/0.10.0" "rules_batch/0.1.1"
         "llvm/0.8.27" "rules_cc/0.2.30" "rules_go/0.62.0" "apple_support/2.9.1"
+        "rules_tf/0.0.10"
         "apple_support/2.5.2" "rules_license/1.0.0" "aspect_bazel_lib/2.22.5"
         "jq.bzl/0.4.0" "yq.bzl/0.3.4" "rules_kotlin/2.3.20" "rules_rust/0.69.0"
         "rules_go/0.59.0" "rules_android/0.7.1" "toml.bzl/0.4.1" "package_metadata/0.0.7"

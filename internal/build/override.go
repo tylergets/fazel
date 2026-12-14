@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path"
+	"path/filepath"
 	"strings"
 
 	"fazel/internal/cache"
@@ -111,16 +112,46 @@ func (p *overridePatches) patchModule(data []byte) ([]byte, error) {
 				return nil, err
 			}
 		}
-		cmd := exec.Command("git", "apply", "--allow-empty", "--include=MODULE.bazel", fmt.Sprintf("-p%d", p.Strip))
-		cmd.Dir = dir
-		cmd.Env = []string{"GIT_CEILING_DIRECTORIES=" + path.Dir(dir), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=" + os.DevNull}
-		cmd.Stdin = bytes.NewReader(patch)
-		if log, err := cmd.CombinedOutput(); err != nil {
-			return nil, fmt.Errorf("patch MODULE.bazel: %w: %s", err, log)
+		if err := applyPatches(dir, "MODULE.bazel", [][]byte{patch}, p.Strip, "--include=MODULE.bazel", "--allow-empty"); err != nil {
+			return nil, err
 		}
 	}
 	if dir == "" {
 		return data, nil
 	}
 	return os.ReadFile(path.Join(dir, "MODULE.bazel"))
+}
+
+// Bazel accepts hunks with uneven or missing context anywhere in a file.
+// GNU patch --fuzz=0 anchors a shorter trailing context at EOF. Git's
+// --unidiff-zero removes that boundary assumption while still matching all
+// supplied lines, and leaves no .orig or .rej files in the repository.
+func applyPatches(dir, file string, patches [][]byte, strip int, options ...string) error {
+	if len(patches) == 0 {
+		return nil
+	}
+	// A relative --cache-dir may be inside the caller's Git checkout.
+	// Never let git discover that checkout when processing archive paths.
+	root, err := filepath.Abs(dir)
+	if err != nil {
+		return err
+	}
+	for i, patch := range patches {
+		// Bazel reads the diff as lines, including a final unterminated one.
+		if bytes.Contains(patch, []byte("\r\n")) {
+			patch = bytes.ReplaceAll(patch, []byte("\r\n"), []byte("\n"))
+		}
+		if len(patch) > 0 && patch[len(patch)-1] != '\n' {
+			patch = append(patch[:len(patch):len(patch)], '\n')
+		}
+		args := []string{"apply", "--unidiff-zero", "--whitespace=nowarn", fmt.Sprintf("-p%d", strip)}
+		cmd := exec.Command("git", append(args, options...)...)
+		cmd.Dir = root
+		cmd.Env = []string{"GIT_CEILING_DIRECTORIES=" + filepath.Dir(root), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=" + os.DevNull}
+		cmd.Stdin = bytes.NewReader(patch)
+		if log, err := cmd.CombinedOutput(); err != nil {
+			return fmt.Errorf("patch %s (#%d): %w: %s", file, i+1, err, log)
+		}
+	}
+	return nil
 }
