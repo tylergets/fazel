@@ -65,9 +65,10 @@ chmod u+w "$demo/re2" "$demo/brotli" "$demo/flatbuffers"
 head "$demo/flatbuffers/fazel-bin/monster_test_generated.h"
 ```
 
-The [upstream tests](integration/upstream_test.go) check SHA-256 and executable
-bits against Bazel 7.6.0 with `--dynamic_mode=off`, both cold and after restoring
-from a shared disk cache. They compare all 29 root products and 53 objects of
+The [upstream tests](integration/upstream_test.go) check paths, file types,
+SHA-256, executable bits and symlink destinations against Bazel 7.6.0 with
+`--dynamic_mode=off`, both cold and after restoring from a shared disk cache.
+They compare all 29 root products and 53 objects of
 RE2 2022-06-01, plus seven products and 32 objects of Brotli 1.1.0.
 Brotli's unrelated `dictionary`
 filegroup references an absent file, so both tools build the five C targets
@@ -137,6 +138,24 @@ that read runfiles and a custom line-length test:
 (cd "$demo/generator" && "$fazel" test //test_rule:80columns)
 ```
 
+The [Make variables workspace](https://github.com/bazelbuild/examples/tree/b3cd1925b9623075a53a45cb82fc4df045d64275/make-variables)
+builds a C++ program as both a target and a tool. Its genrules use predefined
+paths and a variable supplied by a Starlark `TemplateVariableInfo` provider.
+The [shell generators](https://github.com/bazelbuild/examples/tree/b3cd1925b9623075a53a45cb82fc4df045d64275/rules/computed_dependencies)
+choose a filter from a rule attribute, hash the results and merge HTML.
+Nix changes only the three shell interpreter lines so `grep`, `tr` and
+`cat` are available in the empty action environment.
+
+```sh
+cp -R "$VARIABLES_SRC" "$demo/variables"
+cp -R "$MODULE_FILTERS_SRC" "$demo/filters"
+chmod u+w "$demo/variables" "$demo/filters"
+(cd "$demo/variables" && "$fazel" build --stats //testapp:all)
+(cd "$demo/filters" && "$fazel" build --stats //computed_dependencies:hash \
+  //computed_dependencies:hash_no_space //computed_dependencies:hash_no_comments //actions_run:sh)
+cat "$demo/filters/fazel-bin/computed_dependencies/"*.text
+```
+
 Two unmodified [Bzlmod examples](https://github.com/bazelbuild/examples/tree/c511c5d8659148c4d6ef715f24864c90cc25a6ab/bzlmod)
 use their own `MODULE.bazel` files. One imports two checksummed CSV files
 through module extensions, a local module and a repository alias. The other
@@ -190,11 +209,16 @@ These are three-run medians at `2824988` in fresh workspaces, with Bazel
 | FlatBuffers | 14.893 s | 18.496 s | 26 ms | 3.353 s |
 | Python enum generator and consumers | 331 ms | 3.870 s | 5 ms | 3.613 s |
 
-The [executable and test rules benchmark](RUNTIME_BENCHMARKS.md) builds
-the five targets above in one invocation. Across three rounds at `895c50b`,
-all nine artifacts matched. Median build time was **263 ms cold and 6 ms
-warm** with Fazel, versus **3.655 s and 3.446 s** with Bazel in batch mode.
-These timings exclude running the programs.
+The [runtime and generator benchmarks](RUNTIME_BENCHMARKS.md) compare
+28 products across three workloads, including three shell symlinks. These
+are three-run medians at `5a890c0` with Bazel in batch mode. Timings
+include running the build tools and exclude running the finished programs.
+
+| Workload | Fazel cold | Bazel cold | Fazel warm | Bazel warm |
+| --- | ---: | ---: | ---: | ---: |
+| Executable and test rules | 259 ms | 3.572 s | 5 ms | 3.345 s |
+| Make variables | 273 ms | 3.366 s | 4 ms | 3.063 s |
+| Shell generators | 13 ms | 3.320 s | 5 ms | 3.309 s |
 
 The [module extension benchmarks](EXTENSIONS_BENCHMARKS.md) include
 running the upstream Python package manager. Across three rounds at
@@ -335,12 +359,14 @@ With this file in `docs/BUILD`, `fazel build //docs:manual` writes
 | `bazel_dep`, local registry version selection, `local_path_override`, `use_extension`, `use_repo` and offline `http_file` | Multiple compatibility levels and root version overrides |
 | `tag_class`, `module_ctx.modules`, dev dependencies, `repository_rule` attributes, `path(Label(...))`, `execute`, `read` and generated files | Label-valued tags, arbitrary host commands and generated symlinks |
 | Explicit `register_toolchains` labels, Linux x86-64 constraints, `ToolchainInfo` and `ctx.toolchains` | Toolchain patterns and cross-compilation |
+| `toolchains` with `TemplateVariableInfo` in genrules and C++ `copts`, `$(COMPILATION_MODE)` and `$(TARGET_CPU)` | Full Make variable expansion and `ctx.var` |
+| Computed private label and label-list defaults, `values` constraints for strings and integers, forward references in `select` | General custom configuration transitions |
 | Custom `rule` implementations with label, output, string, string list, boolean and integer attributes, custom `provider` fields, `DefaultInfo(files=…)` and transitive file depsets | Applying aspects, provider initializers, non-file depsets and orders other than default and postorder |
 | Starlark `executable` and `test` rules, `ctx.outputs.executable`, `DefaultInfo(executable=…, runfiles=…)`, `ctx.runfiles(files=…, transitive_files=…)` and `ctx.expand_location` with explicit targets | Runfiles symlink maps, `runfiles.merge` and full test attributes |
 | `ctx.actions.write`, `expand_template`, `declare_file`, `run_shell`, `run`, `args().add` and `add_all` | Parameter files, tree artifacts and full action APIs |
 | Native `py_binary`, `py_library` and `py_test` with local Python 3, Bazel 7's launcher and the `rules_python` 0.25.0 `py_binary` macro | Custom Python runtimes, zip launchers and full `rules_python` support |
 | `cc_library`, `cc_binary`, `cc_test` with Nix GCC; `include_prefix`, `strip_include_prefix`, `copts`, `--cxxopt`, `-c fastbuild`, `-c opt`, `-c dbg` | Custom C++ toolchains and full C++ rule attributes |
-| `filegroup`, multi-output `genrule`, `tools`, `cmd_bash`, `$(location)`, `$(execpath)`, `$(rootpath)`, `$(rlocationpath)` | Complete Make variable expansion |
+| `filegroup`, multi-output `genrule`, `tools`, `cmd_bash`, `$(location)`, `$(execpath)`, `$(rootpath)`, `$(rlocationpath)` | Windows command variants |
 | Shell rules, `test_suite`, cross-package `config_setting`, `select` and the default Linux exec transition | Custom transitions, package groups and other language rulesets |
 
 `run` and `test` start programs in the workspace directory of a temporary
@@ -454,7 +480,7 @@ nix develop -c go test -count=1 -v ./...          # Run tests with verbose outpu
 ./scripts/benchmark.sh --logging 3                # glog and gflags only
 ./scripts/benchmark.sh --exec 3                   # Target and exec generators
 ./scripts/benchmark.sh --providers 3              # Provider examples and 2,048 libraries
-./scripts/benchmark.sh --runtime 3                # Custom executables, tests and rules_cc
+./scripts/benchmark.sh --runtime 3                # Executables, tests, Make variables and shell generators
 ./scripts/benchmark.sh --extensions 3             # Tagged module extensions and Python tools
 nix develop -c go test -run '^$' -bench '^BenchmarkMemory$' -benchtime=5x ./integration
 nix develop -c go test -run '^$' -bench '^BenchmarkSources$' -benchtime=5x ./integration
