@@ -83,6 +83,7 @@ func runProgram(program string, files []string, opts Options) error {
 	defer os.RemoveAll(dir)
 	root := filepath.Join(dir, "runfiles")
 	repo := filepath.Join(root, name)
+	binPrefix := opts.binPrefix()
 	for _, file := range files {
 		rel, generated := strings.CutPrefix(file, binPrefix)
 		if !validPath(rel) {

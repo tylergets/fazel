@@ -6,7 +6,7 @@ import (
 	"strings"
 )
 
-func expand(cmd, pkg string, outputs, inputs []string, locations map[label][]string) (string, error) {
+func expand(cmd, pkg, binPrefix string, outputs, inputs []string, locations map[label][]string) (string, error) {
 	var result strings.Builder
 	for {
 		before, rest, found := strings.Cut(cmd, "$")

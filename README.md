@@ -119,7 +119,7 @@ With this file in `docs/BUILD`, `fazel build //docs:manual` writes
 | --- | --- |
 | `build`, `run`, `test`, `//:all`, `//...`, `--jobs` | Query commands, test sharding and external runfiles |
 | Main-repository `.bzl` macros, `native`, `glob`, `package`, `exports_files`, `alias` | External repositories, Bzlmod, user-defined rules and providers |
-| `cc_library`, `cc_binary`, `cc_test` with the pinned GCC toolchain | Toolchain resolution, cross-compilation and full C++ rule attributes |
+| `cc_library`, `cc_binary`, `cc_test` with Nix GCC; `-c fastbuild`, `-c opt`, `-c dbg` | Toolchain resolution, cross-compilation and full C++ rule attributes |
 | `filegroup`, multi-output `genrule`, `tools`, `cmd_bash`, `$(location)`, `$(execpath)`, `$(rootpath)` | Complete Make variable expansion |
 | Shell rules, explicit `test_suite`, basic `config_setting` and `select` | Transitions, package groups and other language rulesets |
 

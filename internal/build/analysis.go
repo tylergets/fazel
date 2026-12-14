@@ -14,7 +14,9 @@ import (
 	"go.starlark.net/starlark"
 )
 
-const binPrefix = "bazel-out/k8-fastbuild/bin/"
+func (opts Options) binPrefix() string {
+	return "bazel-out/k8-" + opts.Mode + "/bin/"
+}
 
 type action struct {
 	Inputs, Outputs []string
@@ -165,7 +167,7 @@ func analyze(targets []string, store cache.Store, stats *Stats, opts Options) (g
 	if err != nil {
 		return graph{}, err
 	}
-	keyParts := []string{"graph-v6", opts.Mode, opts.Command}
+	keyParts := []string{"graph-v7", opts.Mode, opts.Command}
 	for _, l := range roots {
 		f, err := a.lookup(l.pkg)
 		if err != nil {
@@ -291,7 +293,7 @@ func (a *analyzer) resolve(l label, from string) (target, error) {
 		if _, err := a.resolve(label{l.pkg, r.name}, from); err != nil {
 			return target{}, err
 		}
-		return target{files: []string{binPrefix + path.Join(l.pkg, l.name)}}, nil
+		return target{files: []string{a.opts.binPrefix() + path.Join(l.pkg, l.name)}}, nil
 	}
 	if t, ok := a.done[l]; ok {
 		return t, nil
@@ -307,7 +309,7 @@ func (a *analyzer) resolve(l label, from string) (target, error) {
 			return target{}, err
 		}
 		src := path.Join(l.pkg, l.name)
-		if strings.HasPrefix(src, binPrefix) {
+		if strings.HasPrefix(src, "bazel-out/") {
 			return target{}, fmt.Errorf("reserved source path %s", src)
 		}
 		a.graph.Sources = append(a.graph.Sources, src)
@@ -329,6 +331,7 @@ func (a *analyzer) resolve(l label, from string) (target, error) {
 }
 
 func (a *analyzer) resolveRule(l label, r *rule) (target, error) {
+	binPrefix := a.opts.binPrefix()
 	locations := make(map[label][]string)
 	get := func(labels []string, runtime bool) ([]string, error) {
 		var files []string
@@ -408,7 +411,7 @@ func (a *analyzer) resolveRule(l label, r *rule) (target, error) {
 		}
 		t.files = append(t.files, binPrefix+path.Join(l.pkg, name))
 	}
-	cmd, err := expand(r.cmd, l.pkg, t.files, srcs, locations)
+	cmd, err := expand(r.cmd, l.pkg, binPrefix, t.files, srcs, locations)
 	if err != nil {
 		return target{}, err
 	}

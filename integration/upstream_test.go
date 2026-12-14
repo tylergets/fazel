@@ -76,8 +76,35 @@ func compareProducts(t testing.TB, want, got map[string]fingerprint) {
 	t.Helper()
 	for file, ref := range want {
 		if actual, ok := got[file]; !ok || actual != ref {
-			t.Fatalf("%s differs: want %x, got %x", file, ref.hash, actual.hash)
+			t.Fatalf("%s differs: want %x mode %03o, got %x mode %03o", file, ref.hash, ref.exec, actual.hash, actual.exec)
 		}
+	}
+}
+
+func TestCompilationModes(t *testing.T) {
+	s := setup(t)
+	cache := t.TempDir()
+	files := map[string]string{
+		"WORKSPACE": `workspace(name = "demo")`,
+		"BUILD": `cc_library(name="math", srcs=["math.cc"])
+cc_binary(name="app", srcs=["main.cc"], deps=[":math"])
+genrule(name="paths", outs=["paths.txt"], cmd="echo $(BINDIR) $(@D) $@ > $@")`,
+		"math.cc": `int square(int n) { return n*n; }`,
+		"main.cc": `int square(int); int main() { return square(3) != 9; }`,
+	}
+	for _, mode := range []string{"dbg", "opt"} {
+		t.Run(mode, func(t *testing.T) {
+			p := project{name: mode, count: 4}
+			if mode == "opt" {
+				p.count++ // separate PIC archive
+			}
+			ref, dir := t.TempDir(), t.TempDir()
+			writeWorkspace(t, ref, files)
+			writeWorkspace(t, dir, files)
+			root := s.bazel(t, ref, "--dynamic_mode=off", "-c", mode, "//:all")
+			s.build(t, dir, cache, "-c", mode, "//:all")
+			compareProducts(t, p.products(t, root), p.products(t, filepath.Join(dir, "fazel-bin")))
+		})
 	}
 }
 

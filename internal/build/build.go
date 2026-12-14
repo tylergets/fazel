@@ -48,11 +48,12 @@ type task struct {
 }
 
 type executor struct {
-	store    cache.Store
-	files    map[string]*artifact
-	local    bool
-	openRoot func() (*os.File, error)
-	staged   atomic.Int64
+	store     cache.Store
+	files     map[string]*artifact
+	local     bool
+	binPrefix string
+	openRoot  func() (*os.File, error)
+	staged    atomic.Int64
 }
 
 // Run builds targets relative to the current workspace.
@@ -79,7 +80,7 @@ func Run(targets []string, store cache.Store, opts Options) (Stats, error) {
 	}
 	stats.AnalysisUS = time.Since(start).Microseconds()
 	start = time.Now()
-	e := executor{store: store, local: opts.Strategy == "local", files: make(map[string]*artifact, len(g.Sources)+len(g.Actions))}
+	e := executor{store: store, local: opts.Strategy == "local", binPrefix: opts.binPrefix(), files: make(map[string]*artifact, len(g.Sources)+len(g.Actions))}
 	// Don't allocate an execution tree at all for a fully warm build.
 	var lease *os.File
 	e.openRoot = sync.OnceValues(func() (*os.File, error) {
@@ -130,7 +131,8 @@ func Run(targets []string, store cache.Store, opts Options) (Stats, error) {
 }
 
 func outputPath(name string) string {
-	return filepath.Join("fazel-bin", strings.TrimPrefix(name, binPrefix))
+	_, rel, _ := strings.Cut(name, "/bin/")
+	return filepath.Join("fazel-bin", rel)
 }
 
 // Build edges in topological order. Only runnable actions occupy worker
@@ -155,7 +157,8 @@ func (e *executor) schedule(actions []action, jobs int, stats *Stats) error {
 			}
 		}
 		for _, name := range t.a.Outputs {
-			if e.files[name] != nil || !strings.HasPrefix(name, binPrefix) || !filepath.IsLocal(strings.TrimPrefix(name, binPrefix)) {
+			rel, ok := strings.CutPrefix(name, e.binPrefix)
+			if e.files[name] != nil || !ok || !filepath.IsLocal(rel) {
 				return fmt.Errorf("invalid or conflicting output %s", name)
 			}
 			e.files[name] = &artifact{producer: t, mode: 0555}

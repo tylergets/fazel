@@ -135,6 +135,10 @@ func (e *executor) execute(ctx context.Context, a *action) (bool, error) {
 	cmd := exec.CommandContext(ctx, tool, args[1:]...)
 	cmd.Dir = dir
 	cmd.Env = []string{"PATH=" + tools, "LC_ALL=C"}
+	if args[0] == "gcc" {
+		// GCC embeds PWD in DWARF. Keep debug objects location independent.
+		cmd.Env = append(cmd.Env, "PWD=/proc/self/cwd")
+	}
 	if log, err := cmd.CombinedOutput(); err != nil {
 		return false, fmt.Errorf("%w: %s", err, log)
 	}

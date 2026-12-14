@@ -59,6 +59,7 @@ func (c *ccInfo) linkOrder() []*ccInfo {
 }
 
 func (a *analyzer) compile(l label, r *rule, srcs, hdrs, runtimeFiles []string) (target, error) {
+	binPrefix := a.opts.binPrefix()
 	opts := r.cc
 	info := &ccInfo{headers: hdrs, linkopts: opts.linkopts}
 	for _, dep := range opts.deps {
@@ -107,23 +108,30 @@ func (a *analyzer) compile(l label, r *rule, srcs, hdrs, runtimeFiles []string) 
 		}
 	}
 	info.headers = unique(info.headers)
-	for i, src := range sources {
+	compileObject := func(i int, src string, pic bool) action {
 		stem := strings.TrimSuffix(path.Base(src), path.Ext(src))
 		if count[stem] > 1 {
 			stem = fmt.Sprintf("%d/%s", i, stem)
 		}
-		obj := binPrefix + path.Join(l.pkg, "_objs", l.name, stem+".pic.o")
+		if pic {
+			stem += ".pic"
+		}
+		obj := binPrefix + path.Join(l.pkg, "_objs", l.name, stem+".o")
 		args := []string{"gcc", "-U_FORTIFY_SOURCE", "-fstack-protector", "-Wall", "-Wunused-but-set-parameter", "-Wno-free-nonheap-object", "-fno-omit-frame-pointer"}
 		switch a.opts.Mode {
 		case "opt":
-			args = append(args, "-O2", "-DNDEBUG", "-ffunction-sections", "-fdata-sections")
+			args = append(args, "-g0", "-O2", "-D_FORTIFY_SOURCE=1", "-DNDEBUG", "-ffunction-sections", "-fdata-sections")
 		case "dbg":
-			args = append(args, "-g", "-fdebug-prefix-map=/proc/self/cwd=.")
+			args = append(args, "-g")
 		}
 		if ext := path.Ext(src); ext != ".c" && ext != ".s" && ext != ".S" {
 			args = append(args, "-std=c++14")
 		}
-		args = append(args, "-frandom-seed="+obj, "-fPIC", "-iquote", ".", "-iquote", strings.TrimSuffix(binPrefix, "/"))
+		args = append(args, "-frandom-seed="+obj)
+		if pic {
+			args = append(args, "-fPIC")
+		}
+		args = append(args, "-iquote", ".", "-iquote", strings.TrimSuffix(binPrefix, "/"))
 		args = append(args, info.flags...)
 		for _, d := range opts.localDefines {
 			args = append(args, "-D"+d)
@@ -136,20 +144,39 @@ func (a *analyzer) compile(l label, r *rule, srcs, hdrs, runtimeFiles []string) 
 			args = append(args, "-MD", "-MF", depfile)
 		}
 		args = append(args, "-fno-canonical-system-headers", "-Wno-builtin-macro-redefined", `-D__DATE__="redacted"`, `-D__TIMESTAMP__="redacted"`, `-D__TIME__="redacted"`, "-c", src, "-o", obj)
-		a.graph.Actions = append(a.graph.Actions, action{Inputs: append([]string{src}, info.headers...), Outputs: []string{obj}, Args: args, Depfile: depfile})
-		info.objects = append(info.objects, obj)
+		return action{Inputs: append([]string{src}, info.headers...), Outputs: []string{obj}, Args: args, Depfile: depfile}
+	}
+	for i, src := range sources {
+		build := compileObject(i, src, a.opts.Mode != "opt")
+		a.graph.Actions = append(a.graph.Actions, build)
+		info.objects = append(info.objects, build.Outputs[0])
 	}
 	if r.kind == "cc_library" {
 		t := target{cc: info, runfiles: unique(runtimeFiles)}
 		if len(info.objects) > 0 {
-			archive := binPrefix + path.Join(l.pkg, "lib"+l.name+".a")
-			t.files = []string{archive}
-			args := append([]string{"ar", "rcsD", archive}, info.objects...)
-			info.outputs = append(info.outputs, action{Inputs: info.objects, Outputs: []string{archive}, Args: args})
+			base := binPrefix + path.Join(l.pkg, "lib"+l.name)
+			archive := func(name string, objects []string) {
+				t.files = append(t.files, name)
+				args := append([]string{"ar", "rcsD", name}, objects...)
+				info.outputs = append(info.outputs, action{Inputs: objects, Outputs: []string{name}, Args: args})
+			}
+			archive(base+".a", info.objects)
+			// Optimized executables use non-PIC objects. Only compile a
+			// second variant if the standalone library is requested.
+			pic := *info
+			if a.opts.Mode == "opt" {
+				pic.objects = nil
+				for i, src := range sources {
+					build := compileObject(i, src, true)
+					info.outputs = append(info.outputs, build)
+					pic.objects = append(pic.objects, build.Outputs[0])
+				}
+				archive(base+".pic.a", pic.objects)
+			}
 			if opts.linkstatic == nil || !opts.linkstatic.Truth() {
-				shared := binPrefix + path.Join(l.pkg, "lib"+l.name+".so")
+				shared := base + ".so"
 				t.files = append(t.files, shared)
-				info.outputs = append(info.outputs, a.link(shared, info, true))
+				info.outputs = append(info.outputs, a.link(shared, &pic, true))
 			}
 		}
 		return t, nil
@@ -165,10 +192,13 @@ func (a *analyzer) link(bin string, info *ccInfo, shared bool) action {
 		args = append(args, "-shared")
 	}
 	args = append(args, "-o", bin)
-	if a.opts.Mode != "dbg" {
+	if a.opts.Mode == "fastbuild" {
 		args = append(args, "-Wl,-S")
 	}
 	args = append(args, "-fuse-ld=gold", "-Wl,-no-as-needed", "-Wl,-z,relro,-z,now", "-pass-exit-codes")
+	if a.opts.Mode == "opt" {
+		args = append(args, "-Wl,--gc-sections")
+	}
 	args = append(args, info.objects...)
 	objects := slices.Clone(info.objects)
 	var order []*ccInfo
