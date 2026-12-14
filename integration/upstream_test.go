@@ -264,6 +264,10 @@ func (p project) products(t testing.TB, root string) map[string]fingerprint {
 }
 
 func (p project) scan(t testing.TB, root, workspace string) map[string]fingerprint {
+	return p.scanWithRepositories(t, root, workspace, "")
+}
+
+func (p project) scanWithRepositories(t testing.TB, root, workspace, repositories string) map[string]fingerprint {
 	t.Helper()
 	files := map[string]fingerprint{}
 	err := fs.WalkDir(os.DirFS(root), ".", func(name string, entry fs.DirEntry, err error) error {
@@ -329,6 +333,16 @@ func (p project) scan(t testing.TB, root, workspace string) map[string]fingerpri
 				link = "output:" + rel
 			} else if rel, err := filepath.Rel(workspace, target); err == nil && filepath.IsLocal(rel) {
 				link = "source:" + rel
+			} else if repositories != "" {
+				// Bazel names external trees by canonical repository name,
+				// Fazel by recipe digest. Compare the exact repository-relative
+				// destination as well as the resolved file's bytes and mode.
+				rel, err := filepath.Rel(repositories, target)
+				_, member, ok := strings.Cut(rel, "/")
+				if err != nil || !filepath.IsLocal(rel) || !ok {
+					t.Fatalf("%s links outside the repository cache: %s", name, target)
+				}
+				link = "repository:" + member
 			} else {
 				t.Fatalf("%s links outside the checkout and output tree: %s", name, target)
 			}
@@ -1585,10 +1599,6 @@ executable bits and any symlink targets after every build.
 | Package | Products | Cache | Fazel (s) | Bazel (s) | Bazel / Fazel |
 | --- | ---: | --- | ---: | ---: | ---: |
 `, title, time.Now().UTC().Format("2006-01-02 15:04"), len(results[0][0].faz), inputs)
-	median := func(v []time.Duration) float64 {
-		slices.Sort(v)
-		return (v[(len(v)-1)/2] + v[len(v)/2]).Seconds() / 2
-	}
 	for i, p := range projects {
 		for tier, cacheName := range tiers {
 			p := p
@@ -1596,7 +1606,7 @@ executable bits and any symlink targets after every build.
 				p, _ = p.editedLock()
 			}
 			row := results[i][tier]
-			faz, baz := median(row.faz), median(row.baz)
+			faz, baz := medianSeconds(row.faz), medianSeconds(row.baz)
 			fmt.Fprintf(&report, "| %s | %d | %s | %.3f | %.3f | %.2f× |\n", p.name, p.count, cacheName.name, faz, baz, baz/faz)
 		}
 	}
@@ -1616,7 +1626,7 @@ Separate medians exclude some process overhead and need not sum to wall time.
 		for tier, cacheName := range tiers {
 			row := results[i][tier]
 			fmt.Fprintf(&report, "| %s | %s | %.3f | %.3f | %.3f | %.3f | %.3f |\n", p.name, cacheName.name,
-				1000*median(row.analysis), 1000*median(row.inputs), 1000*median(row.execution), 1000*median(row.init), 1000*median(row.build))
+				1000*medianSeconds(row.analysis), 1000*medianSeconds(row.inputs), 1000*medianSeconds(row.execution), 1000*medianSeconds(row.init), 1000*medianSeconds(row.build))
 		}
 	}
 	report.WriteString("\n## Targets\n\n")
@@ -1713,6 +1723,11 @@ const benchmarkMethod = `- Both tools use the pinned Nix environment. Bazel 7.6.
   Timing includes analysis, compilation, linking and writing outputs, but
   excludes source copying, artifact checks and running the test binaries.
 `
+
+func medianSeconds(v []time.Duration) float64 {
+	slices.Sort(v)
+	return (v[(len(v)-1)/2] + v[len(v)/2]).Seconds() / 2
+}
 
 func bazelPhases(b *testing.B, name string) (time.Duration, time.Duration) {
 	b.Helper()

@@ -247,15 +247,14 @@ const tfPatch = `diff --git a/tf/def.bzl b/tf/def.bzl
 
 // Toolchain registration loads LLVM and rules_cc. The unrelated TypeScript
 // version select in this same package must not fetch the compiler.
-func TestGofumpt(t *testing.T) {
-	s := setup(t)
+func formatterFixture(t testing.TB) func() string {
 	module, err := os.ReadFile(filepath.Join(os.Getenv(vitestSDKProject.src), "MODULE.bazel"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("DO_NOT_TRACK", "1")
 	t.Setenv("ASPECT_TOOLS_TELEMETRY_ENDPOINT", "")
-	checkout := func() string {
+	return func() string {
 		dir := vitestSDKProject.checkout(t)
 		writeWorkspace(t, dir, map[string]string{
 			"tf.patch": tfPatch,
@@ -295,9 +294,6 @@ sh_binary(
 			"ts-version.json": `{"devDependencies":{"typescript":"7.0.2"}}`,
 			"tsconfig.json":   `{"compilerOptions":{"target":"ES2022"}}`,
 			"src/add.ts":      "export const add = (a: number, b: number) => a + b;\n",
-			"fix.go":          "package demo\nfunc f()int{return 42}\n",
-			"fix.py":          "values=[1,2,  3]\n",
-			"fix.tf":          "locals {\n values=[1,2,3]\n}\n",
 			"format.sh": "#!" + os.Getenv("BAZEL_SH") + `
 set -eu
 source "${RUNFILES_DIR:-$0.runfiles}/bazel_tools/tools/bash/runfiles/runfiles.bash"
@@ -309,15 +305,30 @@ exec "$(rlocation "$1")" -w "$BUILD_WORKSPACE_DIRECTORY/fix.go"
 		if err := os.Chmod(filepath.Join(dir, "format.sh"), 0755); err != nil {
 			t.Fatal(err)
 		}
+		formatterInputs(t, dir, 42)
 		return dir
 	}
-	ref, root := checkout(), t.TempDir()
+}
+
+func formatterInputs(t testing.TB, dir string, value int) {
+	writeWorkspace(t, dir, map[string]string{
+		"fix.go": fmt.Sprintf("package demo\nfunc f()int{return %d}\n", value),
+		"fix.py": "values=[1,2,  3]\n",
+		"fix.tf": "locals {\n values=[1,2,3]\n}\n",
+	})
+}
+
+const tofuSums = "tofu_1.11.6_SHA256SUMS"
+
+func tofuManifest() string {
+	return "metadata-" + cache.Digest([]byte("https://github.com/opentofu/opentofu/releases/download/v1.11.6/"+tofuSums))
+}
+
+func pinBazelTofu(t testing.TB, ref string) string {
 	// Bazel needs a pin to look up the manifest in --distdir. Only the
 	// offline oracle gets this extra patch; Fazel runs the upstream lookup.
-	const sums = "tofu_1.11.6_SHA256SUMS"
-	manifest := "metadata-" + cache.Digest([]byte("https://github.com/opentofu/opentofu/releases/download/v1.11.6/"+sums))
 	offline := t.TempDir()
-	if err := os.Symlink(filepath.Join(os.Getenv("BAZEL_DISTDIR"), manifest), filepath.Join(offline, sums)); err != nil {
+	if err := os.Symlink(filepath.Join(os.Getenv("BAZEL_DISTDIR"), tofuManifest()), filepath.Join(offline, tofuSums)); err != nil {
 		t.Fatal(err)
 	}
 	writeWorkspace(t, ref, map[string]string{"tf.patch": tfPatch + `
@@ -331,6 +342,14 @@ diff --git a/tf/toolchains/tofu/toolchain.bzl b/tf/toolchains/tofu/toolchain.bzl
          output = "sha256sums",
      )
 `})
+	return offline
+}
+
+func TestGofumpt(t *testing.T) {
+	s := setup(t)
+	checkout := formatterFixture(t)
+	ref, root := checkout(), t.TempDir()
+	offline := pinBazelTofu(t, ref)
 	run(t, ref, os.Getenv("BAZEL_9"), bazel9Args(root, "run", "--distdir="+offline, "//:format")...)
 	want, err := os.ReadFile(filepath.Join(ref, "fix.go"))
 	if err != nil || string(want) != "package demo\n\nfunc f() int { return 42 }\n" {
@@ -401,7 +420,7 @@ diff --git a/tf/toolchains/tofu/toolchain.bzl b/tf/toolchains/tofu/toolchain.bzl
 	}
 	// Replacing the local manifest must invalidate even a warm graph. A
 	// duplicate entry cannot authorize a second digest for the same ZIP.
-	sumsPath := filepath.Join(dist, manifest)
+	sumsPath := filepath.Join(dist, tofuManifest())
 	data, err := os.ReadFile(sumsPath)
 	if err != nil {
 		t.Fatal(err)

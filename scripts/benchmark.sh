@@ -3,7 +3,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 mode=all
-if [[ ${1:-} =~ ^--(upstream|registry|generator|headers|exec|providers|logging|runtime|extensions|sqlite|transitions|java|starlark|proto|glop|cpsat|vitest|npm|typescript)$ ]]; then
+if [[ ${1:-} =~ ^--(upstream|registry|generator|headers|exec|providers|logging|runtime|extensions|sqlite|transitions|java|starlark|proto|glop|cpsat|vitest|npm|typescript|format)$ ]]; then
     mode=${1#--}
     shift
 fi
@@ -11,7 +11,7 @@ samples=${1:-20}
 upstream=${2:-3}
 if [[ $mode != all ]]; then upstream=${1:-3}; fi
 if [[ ! $samples =~ ^[1-9][0-9]*$ || ! $upstream =~ ^[1-9][0-9]*$ ]]; then
-    echo "usage: $0 [fixture runs] [upstream runs] | {--upstream|--registry|--generator|--headers|--exec|--providers|--logging|--runtime|--extensions|--sqlite|--transitions|--java|--starlark|--proto|--glop|--cpsat|--vitest|--npm|--typescript} [runs]" >&2
+    echo "usage: $0 [fixture runs] [upstream runs] | {--upstream|--registry|--generator|--headers|--exec|--providers|--logging|--runtime|--extensions|--sqlite|--transitions|--java|--starlark|--proto|--glop|--cpsat|--vitest|--npm|--typescript|--format} [runs]" >&2
     exit 2
 fi
 

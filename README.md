@@ -223,6 +223,8 @@ The offline Bazel oracle gets an extra pin for the checksum list. Both Fazel
 loader modes match Bazel's formatted Go, Python and Terraform files with
 downloads disabled and all npm tarballs removed, including on fresh HTTP workers. Fazel
 evaluates the adjacent `ts_project`'s version select only when compiling it.
+The [formatter benchmark](benchmarks/FORMAT_BENCHMARKS.md) times `run //:format`
+through the last file rewrite, including a fresh checkout with warm disk caches.
 
 Set `USE_BAZEL_VERSION=9.3.3` to select Bazel 9 module names, built-in
 module dependencies, `k8-opt-exec` paths and `TARGET_CPU` expansion.
@@ -1019,6 +1021,7 @@ nix develop -c go test -count=1 -v ./...          # Run tests with verbose outpu
 ./scripts/benchmark.sh --glop 3                   # OR-Tools GLOP solver and objective edit
 ./scripts/benchmark.sh --cpsat 3                  # OR-Tools CP-SAT solver and runner edit
 ./scripts/benchmark.sh --vitest 3                 # Linked Vitest, source and toolchain edits
+./scripts/benchmark.sh --format 3                 # gofumpt, Ruff and OpenTofu through run //:format
 ./scripts/benchmark.sh --typescript 3             # TypeScript 7 SDK, warm RSS and compiler change
 ./scripts/benchmark.sh --npm 3                    # Imports, lockfile translation, linking and TypeScript
 ./scripts/benchmark.sh --transitions 3            # C++ variants, wrapped test and split transitions
