@@ -261,12 +261,14 @@ func (e *executor) runAction(ctx context.Context, a *action, dir string) error {
 				return err
 			}
 		}
-		// run() defaults to an empty environment, not the client's PATH.
-		cmd.Env = []string{}
-		if a.Run.DefaultEnv {
-			cmd.Env = append(cmd.Env, e.pathEnv)
+		if a.Command == "" && a.Script == "" {
+			// run() defaults to an empty environment, not the client's PATH.
+			cmd.Env = []string{}
+			if a.Run.DefaultEnv {
+				cmd.Env = append(cmd.Env, e.pathEnv)
+			}
+			cmd.Env = append(cmd.Env, a.Run.Env...)
 		}
-		cmd.Env = append(cmd.Env, a.Run.Env...)
 	} else if args[0] == "gcc" {
 		// GCC embeds PWD in DWARF. Keep debug objects location independent.
 		cmd.Env = append(cmd.Env, "PWD=/proc/self/cwd")

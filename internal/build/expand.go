@@ -74,9 +74,12 @@ func (a *analyzer) expand(cmd, pkg, binPrefix string, outputs, inputs []string, 
 				}
 				switch singular {
 				case "rootpath":
-					file = strings.TrimPrefix(file, binPrefix)
+					file, _ = relativeFile(file, binPrefix)
+					if !strings.Contains(file, "/") {
+						file = "./" + file
+					}
 				case "rlocationpath":
-					file = strings.TrimPrefix(file, binPrefix)
+					file, _ = relativeFile(file, binPrefix)
 					if rest, ok := strings.CutPrefix(file, "external/"); ok {
 						file = rest
 					} else {

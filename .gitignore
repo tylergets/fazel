@@ -1,4 +1,5 @@
 /fazel
 /fazel-bin/
+/fazel-out/
 /bazel-*
 /result

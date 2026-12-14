@@ -27,7 +27,7 @@ func (a *analyzer) resolveToolchains(pkg string, types []string) (*starlark.Dict
 		if err != nil {
 			return nil, err
 		}
-		value, err := r.toolchain(want)
+		value, err := a.toolchain(r, want)
 		if err != nil {
 			return nil, err
 		}
@@ -41,16 +41,16 @@ func (a *analyzer) resolveToolchains(pkg string, types []string) (*starlark.Dict
 
 // Registration order breaks ties among toolchains compatible with the
 // current Linux x86-64 execution and target platforms.
-func (r *resolver) toolchain(want label) (starlark.Value, error) {
-	if selected := r.selected[want]; selected != nil {
+func (a *analyzer) toolchain(r *resolver, want label) (starlark.Value, error) {
+	if selected := a.selected[want]; selected != nil {
 		return selected, nil
 	}
 	for _, text := range r.toolchains {
-		l, err := r.a.parseLabel("", text)
+		l, err := a.parseLabel("", text)
 		if err != nil {
 			return nil, err
 		}
-		f, err := r.a.load(l.pkg)
+		f, err := a.load(l.pkg)
 		if err != nil {
 			return nil, err
 		}
@@ -58,24 +58,24 @@ func (r *resolver) toolchain(want label) (starlark.Value, error) {
 		if rule == nil || rule.kind != "toolchain" {
 			return nil, fmt.Errorf("%s is not a registered toolchain target", text)
 		}
-		typ, err := r.a.parseLabel(l.pkg, rule.toolchainType)
+		typ, err := a.parseLabel(l.pkg, rule.toolchainType)
 		if err != nil {
 			return nil, err
 		}
 		if typ != want || !compatible(rule.execConstraints) || !compatible(rule.targetConstraints) {
 			continue
 		}
-		t, err := r.a.resolve(l, l.pkg)
+		t, err := a.resolve(l, l.pkg)
 		if err != nil {
 			return nil, err
 		}
 		if t.toolchain == nil {
 			return nil, fmt.Errorf("%s does not provide ToolchainInfo", text)
 		}
-		if r.selected == nil {
-			r.selected = make(map[label]starlark.Value)
+		if a.selected == nil {
+			a.selected = make(map[label]starlark.Value)
 		}
-		r.selected[want] = t.toolchain
+		a.selected[want] = t.toolchain
 		return t.toolchain, nil
 	}
 	return nil, fmt.Errorf("no compatible registered toolchain for %s", want)

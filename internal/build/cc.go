@@ -111,7 +111,7 @@ func (c *ccInfo) linkOrder() []*ccInfo {
 }
 
 func (a *analyzer) compile(l label, r *rule, srcs, hdrs, runtimeFiles []string) (target, error) {
-	binPrefix := a.opts.binPrefix()
+	binPrefix := a.binPrefix()
 	opts := r.cc
 	info := &ccInfo{headers: hdrs, linkopts: opts.linkopts}
 	info.alwayslink = opts.alwayslink != nil && bool(opts.alwayslink.Truth())
@@ -270,7 +270,7 @@ func (a *analyzer) link(bin string, info *ccInfo, shared bool) action {
 		args = append(args, "-shared")
 	}
 	args = append(args, "-o", bin)
-	if a.opts.Mode == "fastbuild" {
+	if a.opts.Mode == "fastbuild" || a == a.exec {
 		args = append(args, "-Wl,-S")
 	}
 	args = append(args, "-fuse-ld=gold", "-Wl,-no-as-needed", "-Wl,-z,relro,-z,now", "-pass-exit-codes")

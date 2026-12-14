@@ -21,7 +21,7 @@ func (a *analyzer) python(l label, main string, srcs, runtime []string) (target,
 	rel := path.Join(entry.pkg, entry.name)
 	var found bool
 	for _, src := range srcs {
-		if strings.TrimPrefix(src, a.opts.binPrefix()) == rel {
+		if strings.TrimPrefix(src, a.binPrefix()) == rel {
 			found = true
 			break
 		}
@@ -50,7 +50,7 @@ func (a *analyzer) python(l label, main string, srcs, runtime []string) (target,
 	if !path.IsAbs(python) {
 		return target{}, fmt.Errorf("FAZEL_PYTHON must name an absolute Python 3 interpreter")
 	}
-	out := []string{a.opts.binPrefix() + path.Join(l.pkg, l.name)}
+	out := []string{a.binPrefix() + path.Join(l.pkg, l.name)}
 	a.graph.Actions = append(a.graph.Actions, action{
 		Inputs: []string{template}, Outputs: out,
 		Text: &textAction{Substitutions: [][2]string{

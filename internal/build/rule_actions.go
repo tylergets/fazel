@@ -98,7 +98,7 @@ func (s *ruleActions) declare(name string) (*ruleFile, error) {
 		return nil, err
 	}
 	short := path.Join(s.owner.pkg, name)
-	full := s.analyzer.opts.binPrefix() + short
+	full := s.analyzer.binPrefix() + short
 	if _, ok := s.producers[full]; ok {
 		return nil, fmt.Errorf("duplicate output %s", full)
 	}
@@ -265,6 +265,19 @@ type runAction struct {
 	Runfiles   map[string][]string `json:",omitempty"`
 }
 
+func (r *runAction) addRunfiles(g *graph, program string, files []string) error {
+	if r.Runfiles == nil {
+		ws, err := g.workspace()
+		if err != nil {
+			return err
+		}
+		r.Workspace = ws
+		r.Runfiles = make(map[string][]string)
+	}
+	r.Runfiles[program] = files
+	return nil
+}
+
 func (s *ruleActions) run(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 	var executable starlark.Value
 	var inputs, tools starlark.Value = starlark.Tuple{}, starlark.Tuple{}
@@ -303,15 +316,9 @@ func (s *ruleActions) run(_ *starlark.Thread, _ *starlark.Builtin, args starlark
 		}
 		act.Inputs = append(act.Inputs, f.name)
 		if runtime := s.toolFiles[f]; len(runtime) > 0 {
-			if act.Run.Runfiles == nil {
-				ws, err := s.analyzer.graph.workspace()
-				if err != nil {
-					return err
-				}
-				act.Run.Workspace = ws
-				act.Run.Runfiles = make(map[string][]string)
+			if err := act.Run.addRunfiles(&s.analyzer.graph, f.name, runtime); err != nil {
+				return err
 			}
-			act.Run.Runfiles[f.name] = runtime
 			act.Inputs = append(act.Inputs, runtime...)
 		}
 		return nil

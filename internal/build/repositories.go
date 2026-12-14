@@ -159,7 +159,6 @@ type resolver struct {
 	overrides  map[string]string
 	extensions map[string]bool
 	toolchains []string
-	selected   map[label]starlark.Value
 	versions   map[string]string
 	archives   map[string]*archiveSource
 }

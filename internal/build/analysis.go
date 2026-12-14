@@ -1,6 +1,7 @@
 package build
 
 import (
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -17,6 +18,42 @@ func (opts Options) binPrefix() string {
 	return "bazel-out/k8-" + opts.Mode + "/bin/"
 }
 
+// Bazel 7.6's default host platform resolves to different canonical labels
+// in WORKSPACE and Bzlmod. The mnemonic also enters GCC's -frandom-seed.
+var (
+	legacyExec = executionBin("@@internal_platforms_do_not_use//host:host")
+	moduleExec = executionBin("@@platforms//host:host")
+)
+
+func executionBin(platform string) string {
+	// OutputPathMnemonicComputer hashes length-prefixed option differences
+	// from the exec baseline. Mode and CPU are already in the directory name.
+	option := "//command_line_option:platforms=[" + platform + "]"
+	encoded := binary.AppendUvarint(nil, uint64(len(option)))
+	return "bazel-out/k8-opt-exec-ST-" + cache.Digest(append(encoded, option...))[:12] + "/bin/"
+}
+
+func (a *analyzer) binPrefix() string {
+	if a == a.exec {
+		return a.graph.ExecPrefix
+	}
+	return a.opts.binPrefix()
+}
+
+// File.short_path, rootpath and runfiles strip either configuration.
+func relativeFile(file, prefix string) (string, bool) {
+	if rel, ok := strings.CutPrefix(file, prefix); ok {
+		return rel, true
+	}
+	if !strings.HasPrefix(file, "bazel-out/") {
+		return file, false
+	}
+	if rel, ok := strings.CutPrefix(file, legacyExec); ok {
+		return rel, true
+	}
+	return strings.CutPrefix(file, moduleExec)
+}
+
 type action struct {
 	Inputs, Outputs []string
 	headers         *compileHeaders // shared across translation units; encoded by graphRecord
@@ -29,6 +66,7 @@ type action struct {
 }
 
 type graph struct {
+	ExecPrefix   string            `json:",omitempty"`
 	Workspace    string            `json:",omitempty"`
 	Repositories repositories      `json:",omitempty"`
 	RepoEnv      map[string]string `json:",omitempty"`
@@ -83,17 +121,54 @@ func (a *analyzer) materializeFiles(producers map[string]*action, files []string
 	}
 }
 
-type analyzer struct {
+// Both configurations write to one topologically ordered graph and share
+// unconfigured repository, directory and compiled Starlark state.
+type analysisState struct {
 	pythonInterpreter string
 	cacheDir          string
 	repos             *resolver
-	files             map[string]*packageFile
 	listings          map[string][]fs.DirEntry
 	modules           map[string]*starlark.Program
-	done              map[label]target
-	active            map[label]bool
 	graph             graph
-	opts              Options
+	exec              *analyzer
+}
+
+type analyzer struct {
+	*analysisState
+	files    map[string]*packageFile
+	done     map[label]target
+	active   map[label]bool
+	selected map[label]starlark.Value
+	opts     Options
+}
+
+func newAnalyzer(state *analysisState, opts Options) *analyzer {
+	return &analyzer{analysisState: state, opts: opts, files: make(map[string]*packageFile),
+		done: make(map[label]target), active: make(map[label]bool)}
+}
+
+func execPrefix() (string, error) {
+	if _, err := os.Stat("MODULE.bazel"); err == nil {
+		return moduleExec, nil
+	} else if !os.IsNotExist(err) {
+		return "", err
+	}
+	return legacyExec, nil
+}
+
+// The exec transition is idempotent: a tool's own tools reuse this same
+// configuration. Evaluate BUILD files separately because select() observes
+// compilation_mode, even when the target and tool share a label.
+func (a *analyzer) execution() (*analyzer, error) {
+	if a.exec == nil {
+		prefix, err := execPrefix()
+		if err != nil {
+			return nil, err
+		}
+		a.graph.ExecPrefix = prefix
+		a.exec = newAnalyzer(a.analysisState, Options{Mode: "opt", Command: "build"})
+	}
+	return a.exec, nil
 }
 
 func (a *analyzer) lookup(pkg string) (*packageFile, error) {
@@ -118,6 +193,11 @@ func (a *analyzer) lookup(pkg string) (*packageFile, error) {
 }
 
 func (a *analyzer) matches(g graph) bool {
+	if g.ExecPrefix != "" {
+		if prefix, err := execPrefix(); err != nil || prefix != g.ExecPrefix {
+			return false
+		}
+	}
 	if _, legacy := g.Modules["WORKSPACE"]; legacy {
 		if _, err := os.Stat("WORKSPACE.bazel"); !os.IsNotExist(err) {
 			return false
@@ -145,7 +225,7 @@ func (a *analyzer) matches(g graph) bool {
 		}
 		// Check the old mappings independently. A changed override must not
 		// leave cached package contents behind for the subsequent analysis.
-		a = &analyzer{graph: g, files: make(map[string]*packageFile)}
+		a = newAnalyzer(&analysisState{graph: g}, a.opts)
 		for key, digest := range g.RepoEnv {
 			if environmentKey(key) != digest {
 				return false
@@ -180,7 +260,7 @@ func (a *analyzer) matches(g graph) bool {
 }
 
 func workspaceOutput(name string) bool {
-	return name == ".git" || name == "fazel-bin" || strings.HasPrefix(name, "bazel-")
+	return name == ".git" || name == "fazel-bin" || name == "fazel-out" || strings.HasPrefix(name, "bazel-")
 }
 
 func (a *analyzer) roots(targets []string) ([]label, error) {
@@ -237,16 +317,15 @@ func (a *analyzer) roots(targets []string) ([]label, error) {
 }
 
 func analyze(targets []string, store cache.Store, stats *Stats, opts Options) (graph, error) {
-	a := analyzer{
+	a := newAnalyzer(&analysisState{
 		cacheDir: store.Dir,
-		files:    make(map[string]*packageFile), done: make(map[label]target), active: make(map[label]bool), opts: opts,
-		graph: graph{Packages: make(map[string]string), Modules: make(map[string]string)},
-	}
+		graph:    graph{Packages: make(map[string]string), Modules: make(map[string]string)},
+	}, opts)
 	roots, err := a.roots(targets)
 	if err != nil {
 		return graph{}, err
 	}
-	keyParts := []string{"graph-v14", opts.Mode, opts.Command, os.Getenv("FAZEL_SCRIPT_SHELL")}
+	keyParts := []string{"graph-v15", opts.Mode, opts.Command, os.Getenv("FAZEL_SCRIPT_SHELL")}
 	if len(opts.Cxxopts) > 0 {
 		keyParts = append(keyParts, cache.Key("cxxopt", opts.Cxxopts))
 	}
@@ -300,9 +379,16 @@ func analyze(targets []string, store cache.Store, stats *Stats, opts Options) (g
 	if opts.Command == "run" && len(a.graph.Programs) != 1 {
 		return graph{}, fmt.Errorf("run requires one executable")
 	}
-	for _, f := range a.files {
-		if f.rules != nil {
-			stats.BuildEvaluations++
+	if a.exec != nil {
+		a.graph.Sources = unique(a.graph.Sources)
+	}
+	for _, cfg := range []*analyzer{a, a.exec} {
+		if cfg != nil {
+			for _, f := range cfg.files {
+				if f.rules != nil {
+					stats.BuildEvaluations++
+				}
+			}
 		}
 	}
 	data, err := encodeGraph(a.graph)
@@ -380,7 +466,7 @@ func (a *analyzer) resolve(l label, from string) (target, error) {
 		if err != nil {
 			return target{}, err
 		}
-		return target{files: []string{a.opts.binPrefix() + path.Join(l.pkg, l.name)}, producers: owner.producers}, nil
+		return target{files: []string{a.binPrefix() + path.Join(l.pkg, l.name)}, producers: owner.producers}, nil
 	}
 	if t, ok := a.done[l]; ok {
 		return t, nil
@@ -421,7 +507,7 @@ func (a *analyzer) resolveRule(l label, r *rule) (target, error) {
 	if r.custom != nil {
 		return a.resolveCustom(l, r)
 	}
-	binPrefix := a.opts.binPrefix()
+	binPrefix := a.binPrefix()
 	locations := make(map[label][]string)
 	get := func(labels []string, runtime bool) ([]string, error) {
 		var files []string
@@ -500,9 +586,35 @@ func (a *analyzer) resolveRule(l label, r *rule) (target, error) {
 		}
 		return a.compile(l, r, srcs, hdrs, runtimeFiles)
 	}
-	tools, err := get(r.tools, false)
-	if err != nil {
-		return target{}, err
+	var tools []string
+	var run *runAction
+	if len(r.tools) > 0 {
+		cfg, err := a.execution()
+		if err != nil {
+			return target{}, err
+		}
+		for _, text := range r.tools {
+			dep, err := a.parseLabel(l.pkg, text)
+			if err != nil {
+				return target{}, err
+			}
+			tool, err := cfg.resolve(dep, l.pkg)
+			if err != nil {
+				return target{}, err
+			}
+			cfg.materialize(tool)
+			locations[dep] = tool.files
+			tools = append(tools, tool.files...)
+			if len(tool.programs) == 1 && len(tool.runfiles) != 0 {
+				if run == nil {
+					run = &runAction{DefaultEnv: true}
+				}
+				if err := run.addRunfiles(&a.graph, tool.programs[0], tool.runfiles); err != nil {
+					return target{}, err
+				}
+				tools = append(tools, tool.runfiles...)
+			}
+		}
 	}
 	var t target
 	outputLocations := strings.Contains(r.cmd, "$(location") || strings.Contains(r.cmd, "$(execpath") ||
@@ -521,7 +633,7 @@ func (a *analyzer) resolveRule(l label, r *rule) (target, error) {
 	if err != nil {
 		return target{}, err
 	}
-	act := action{Inputs: unique(append(srcs, tools...)), Outputs: t.files, Command: cmd}
+	act := action{Inputs: unique(append(srcs, tools...)), Outputs: t.files, Command: cmd, Run: run}
 	// Bazel's Linux CommandHelper counts the setup prefix toward its 64k
 	// threshold. The generated script is itself a cached build product.
 	const setup = "source " + genruleSetup + "; "

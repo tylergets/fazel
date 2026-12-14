@@ -77,6 +77,60 @@ Path(out).write_text(repr([os.getenv("PATH"), os.environ["NOTE"], literal, empty
 	}
 }
 
+// A single C++ label is both a target and an exec tool. Its generated header
+// selects a value in the dependency's configuration. Target flags must not
+// leak into the tool, even when the target itself is optimized.
+func TestExecTransition(t *testing.T) {
+	s := setup(t)
+	cache := t.TempDir()
+	files := map[string]string{
+		"WORKSPACE": `workspace(name="demo")`,
+		"BUILD": `load(":generate.bzl", "generate")
+config_setting(name="optimized", values={"compilation_mode": "opt"})
+genrule(name="header", outs=["mode.h"], cmd=select({
+    ":optimized": "echo '#define MODE 1' > $@",
+    "//conditions:default": "echo '#define MODE 0' > $@",
+}))
+cc_binary(name="generator", srcs=["main.cc", ":mode.h"])
+generate(name="generate", host=":generator", target=":generator", out="generated.txt")
+genrule(name="paths", tools=[":generator"], outs=["paths.txt"],
+        cmd="echo $(execpath :generator) $(rootpath :generator) $(rlocationpath :generator) > $@")`,
+		"generate.bzl": `def _impl(ctx):
+    host = ctx.executable.host
+    target = ctx.executable.target
+    ctx.actions.run(executable=host, inputs=[target], outputs=[ctx.outputs.out],
+                    arguments=[ctx.outputs.out.path, host.path, host.short_path, target.path])
+generate = rule(implementation=_impl, attrs={
+    "host": attr.label(executable=True, cfg="exec"),
+    "target": attr.label(executable=True, cfg="target"),
+    "out": attr.output(),
+})`,
+		"main.cc": `#include <cstdio>
+#include "mode.h"
+#ifndef PRODUCT
+#define PRODUCT 0
+#endif
+int main(int argc, char** argv) {
+  FILE* out = fopen(argv[1], "w");
+  fprintf(out, "%d %d %s %s %s\n", MODE, PRODUCT, argv[2], argv[3], argv[4]);
+  return fclose(out);
+}`,
+	}
+	for _, mode := range []string{"fastbuild", "opt"} {
+		args := []string{"-c", mode, "--cxxopt=-DPRODUCT=42", "//:generator", "//:generate", "//:paths"}
+		dir, ref := t.TempDir(), t.TempDir()
+		writeWorkspace(t, dir, files)
+		writeWorkspace(t, ref, files)
+		root := s.bazel(t, ref, append([]string{"--dynamic_mode=off"}, args...)...)
+		st := s.build(t, dir, cache, args...)
+		if mode == "opt" && (st.Restored != 3 || st.Executed != 5) {
+			t.Fatalf("expected only the exec header, object and binary to be reused: %+v", st)
+		}
+		p := project{name: "dual configuration", count: 8, src: "EXEC_FIXTURE"}
+		compareProducts(t, p.products(t, root), p.products(t, filepath.Join(dir, "fazel-bin")))
+	}
+}
+
 // A single expanded argument over Linux's exec limit must run as a script.
 // $0 makes Bazel's choice of script path visible in the declared product.
 func TestLargeGenrule(t *testing.T) {

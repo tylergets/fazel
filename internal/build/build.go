@@ -128,6 +128,9 @@ func Run(targets []string, store cache.Store, opts Options) (Stats, error) {
 }
 
 func outputPath(name string) string {
+	if strings.HasPrefix(name, "bazel-out/k8-opt-exec-") {
+		return filepath.Join("fazel-out", strings.TrimPrefix(name, "bazel-out/"))
+	}
 	_, rel, _ := strings.Cut(name, "/bin/")
 	return filepath.Join("fazel-bin", rel)
 }
@@ -180,7 +183,7 @@ func (e *executor) schedule(actions []action, jobs int, stats *Stats) error {
 			}
 		}
 		for _, name := range t.a.Outputs {
-			rel, ok := strings.CutPrefix(name, e.binPrefix)
+			rel, ok := relativeFile(name, e.binPrefix)
 			if e.files[name] != nil || !ok || !filepath.IsLocal(rel) {
 				return fmt.Errorf("invalid or conflicting output %s", name)
 			}

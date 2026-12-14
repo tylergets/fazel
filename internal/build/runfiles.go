@@ -121,7 +121,7 @@ func linkRunfiles(root, name, binPrefix string, files []string, source func(stri
 	}
 	linked := make(map[string]bool)
 	for _, file := range files {
-		rel, generated := strings.CutPrefix(file, binPrefix)
+		rel, generated := relativeFile(file, binPrefix)
 		if !validPath(rel) {
 			return fmt.Errorf("invalid runfile %q", rel)
 		}

@@ -27,7 +27,7 @@ var upstreamProjects = []project{
 	// //:dictionary refers to a missing dictionary.bin in the release.
 	// Select all five C/C++ targets explicitly, including the header library.
 	{"Brotli 1.1.0", "BROTLI_SRC", []string{"//:brotli_inc", "//:brotlicommon", "//:brotlidec", "//:brotlienc", "//:brotli"}, 7},
-	{"FlatBuffers 1.11.0", "FLATBUFFERS_SRC", []string{"//:flatc", "//:monster_test_cc_fbs_srcs", "//:monster_extra_cc_fbs_srcs"}, 3},
+	flatbuffersProject,
 	{"Bazel Skylib 1.4.2", "SKYLIB_SRC", []string{"//tests/expand_template:filled_template", "//tests/expand_template:test"}, 3},
 	{"Bazel rule examples c511c5d", "EXAMPLES_SRC", []string{"//actions_write:hello", "//implicit_output:build_hash", "//predeclared_outputs:animal_hashes", "//shell_command:all"}, 8},
 	{"Bazel runfiles 7.6.0", "BAZEL_SRC", []string{"//tools/cpp/runfiles:srcs_for_embedded_tools", "//tools/cpp/runfiles:runfiles"}, 4},
@@ -36,14 +36,21 @@ var upstreamProjects = []project{
 	{"Bzlmod toolchain c511c5d", "MODULE_SHELL_SRC", []string{"//:get_sh_path"}, 1},
 }
 
+var flatbuffersProject = project{"FlatBuffers 1.11.0", "FLATBUFFERS_SRC",
+	[]string{"//:flatc", "//:monster_test_cc_fbs_srcs", "//:monster_extra_cc_fbs_srcs"}, 50}
+
 var registryProject = project{"RE2 2023-09-01 + Abseil + GoogleTest", "MODULE_RE2_SRC",
 	[]string{"//:re2", "//:re2_test", "//:dfa_test", "//:parse_test", "//:set_test", "//:regexp_test"}, 166}
 
 var generatorProject = project{"Bazel enum generator b3cd192", "MODULE_GENERATORS_SRC",
-	[]string{"//generating_code:all", "//generating_code/gen:enum_maker"}, 6}
+	[]string{"//generating_code:all", "//generating_code/gen:enum_maker"}, 7}
 
 func (p project) usesPython() bool {
 	return p.src == generatorProject.src || p.src == "MODULE_FANOUT_SRC"
+}
+
+func (p project) compareExec() bool {
+	return p.usesPython() || p.src == flatbuffersProject.src || p.src == "EXEC_FIXTURE"
 }
 
 func (p project) buildArgs() []string {
@@ -99,7 +106,37 @@ type fingerprint struct {
 
 func (p project) products(t testing.TB, root string) map[string]fingerprint {
 	t.Helper()
+	files := p.scan(t, root)
+	if p.compareExec() {
+		// Keep the complete exec configuration name in the comparison.
+		// Bazel's bin symlink points into bazel-out/<target config>/bin.
+		out := filepath.Join(filepath.Dir(root), "fazel-out")
+		if filepath.Base(root) != "fazel-bin" {
+			real, err := filepath.EvalSymlinks(root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			out = filepath.Dir(filepath.Dir(real))
+		}
+		dirs, err := filepath.Glob(filepath.Join(out, "*-exec-*", "bin"))
+		if err != nil || len(dirs) != 1 {
+			t.Fatalf("%s: expected one exec tree, got %v: %v", p.name, dirs, err)
+		}
+		config := filepath.Base(filepath.Dir(dirs[0]))
+		for name, product := range p.scan(t, dirs[0]) {
+			files[filepath.Join("exec", config, "bin", name)] = product
+		}
+	}
+	if len(files) != p.count {
+		t.Fatalf("%s: got %d artifacts, want %d: %v", p.name, len(files), p.count, files)
+	}
+	return files
+}
+
+func (p project) scan(t testing.TB, root string) map[string]fingerprint {
+	t.Helper()
 	files := map[string]fingerprint{}
+	objects := p.src == registryProject.src || p.compareExec()
 	err := fs.WalkDir(os.DirFS(root), ".", func(name string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -107,7 +144,7 @@ func (p project) products(t testing.TB, root string) map[string]fingerprint {
 		if entry.IsDir() {
 			switch entry.Name() {
 			case "_objs":
-				if p.src != registryProject.src && !p.usesPython() {
+				if !objects {
 					return fs.SkipDir
 				}
 			case "_solib_k8", "_virtual_includes":
@@ -118,7 +155,7 @@ func (p project) products(t testing.TB, root string) map[string]fingerprint {
 			}
 			return nil
 		}
-		if (p.src == registryProject.src || p.usesPython()) && strings.HasSuffix(name, ".d") {
+		if objects && strings.HasSuffix(name, ".d") {
 			return nil // Bazel's compiler dependency manifests
 		}
 		if strings.HasSuffix(name, ".params") || strings.HasSuffix(name, ".repo_mapping") || strings.HasSuffix(name, ".runfiles_manifest") {
@@ -137,9 +174,6 @@ func (p project) products(t testing.TB, root string) map[string]fingerprint {
 	})
 	if err != nil {
 		t.Fatal(err)
-	}
-	if len(files) != p.count {
-		t.Fatalf("%s: got %d artifacts, want %d: %v", p.name, len(files), p.count, files)
 	}
 	return files
 }
@@ -223,7 +257,7 @@ func TestUpstream(t *testing.T) {
 					}
 					changed := s.bazel(t, other, p.bazelTargets()...)
 					st := s.build(t, dir, cacheDir, p.targets...)
-					if !st.Hit || st.Executed != 3 || st.Restored != 2 {
+					if !st.Hit || st.Executed != 3 || st.Restored != 3 {
 						t.Fatalf("expected generation, compilation and linking after tool edit: %+v", st)
 					}
 					compareProducts(t, p.products(t, changed), p.products(t, filepath.Join(dir, "fazel-bin")))
@@ -328,6 +362,10 @@ func BenchmarkGenerator(b *testing.B) {
 	benchmarkProjects(b, []project{generatorProject}, generatorScope)
 }
 
+func BenchmarkExec(b *testing.B) {
+	benchmarkProjects(b, []project{generatorProject, flatbuffersProject}, generatorScope+flatbuffersScope)
+}
+
 func benchmarkProjects(b *testing.B, projects []project, scope string) {
 	s := setup(b)
 	b.Setenv("USE_BAZEL_VERSION", "7.6.0")
@@ -386,7 +424,7 @@ func benchmarkProjects(b *testing.B, projects []project, scope string) {
 						if json.Unmarshal(log, &st) != nil || st.Hit != (tier == 1) || (st.Executed == 0) != (tier == 1) || (st.Restored > 0) != (tier == 1) {
 							b.Fatalf("unexpected Fazel action summary: %s", log)
 						}
-						if p.src == registryProject.src || p.usesPython() {
+						if p.src == registryProject.src || p.compareExec() {
 							actions := p.count
 							if p.src == generatorProject.src {
 								actions-- // both generated sources share one action
@@ -472,12 +510,22 @@ const generatorScope = `- The full rules workspace from bazelbuild/examples at b
   Both tools use the pinned local Python 3 interpreter. Bazel selects it with
   --extra_toolchains=@bazel_tools//tools/python:autodetecting_toolchain,
   --noincompatible_use_python_toolchains and --python_path.
-- The six products are values.h, values.py, the generator and consumer Python
-  launchers, the C++ object and its linked executable. This excludes runfiles,
+- The seven products are values.h, values.py, both configurations of the
+  Python generator, the Python consumer launcher, the C++ object and its
+  linked executable. This excludes runfiles,
   compiler dependency files and link parameters.
-- Fazel executes five actions cold and restores all five warm. The generator
+- Fazel executes six actions cold and restores all six warm. The generator
   produces both source files in one action. Bazel creates launchers internally
   and caches generation, compilation and linking on disk.
+`
+
+const flatbuffersScope = `- FlatBuffers 1.11.0 uses the upstream BUILD, build_defs.bzl and sources
+  isolated by flake.nix. Its legacy Go toolchains reference a package removed
+  in Bazel 7. Both tools build flatc twice: an optimized exec tool for the
+  upstream genrules and a fastbuild target binary. The 50 files include both
+  compilers, all 46 object files and two generated headers. The comparison
+  preserves the exec configuration directory, excluding runfiles, compiler
+  dependency files and link parameters. All 50 actions must restore warm.
 `
 
 const registryScope = `- The full RE2 2023-09-01 checkout uses its original MODULE.bazel, BUILD files
@@ -508,9 +556,8 @@ const upstreamScope = `- RE2: the full root package (//:all), including 20 test 
 - The remaining five workloads use [isolated upstream packages](flake.nix). Nix copies
   the original BUILD files, macros and sources, retaining only the workspace
   name to avoid fetching unrelated development SDKs. No replacement rules.
-- FlatBuffers builds the schema compiler and uses its flatbuffer_cc_library
-  macro to generate two headers. Bazel builds flatc separately for the host
-  and target; Fazel reuses the same local compiler for both.
+- FlatBuffers builds the schema compiler in both target and exec configurations
+  and uses its flatbuffer_cc_library macro to generate two headers.
 - Bazel's runfiles package produces two rewritten sources and two libraries.
   The rules_nodejs genrule is a small startup and cache baseline, not a Node build.
 - Skylib's expand_template rule writes YAML and a header consumed by a C++
