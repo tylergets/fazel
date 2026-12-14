@@ -110,7 +110,7 @@
         cp ${bazelSrc}/src/MODULE.tools "$out/MODULE.bazel"
         cp -R ${bazelSrc}/tools/{sh,python,windows} "$out/tools/"
         mkdir -p "$out/tools/build_defs/repo"
-        cp ${bazelSrc}/tools/build_defs/repo/{BUILD,utils.bzl} "$out/tools/build_defs/repo/"
+        cp ${bazelSrc}/tools/build_defs/repo/{BUILD,utils.bzl,git_worker.bzl} "$out/tools/build_defs/repo/"
         mkdir -p "$out/tools/jdk"
         sed '1c#!${scriptBash}/bin/bash' \
           ${bazelSrc}/src/main/java/com/google/devtools/build/lib/bazel/rules/java/java_stub_template.txt \
