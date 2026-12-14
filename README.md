@@ -1066,6 +1066,7 @@ nix develop -c go test -count=1 -v ./...          # Run tests with verbose outpu
 ./scripts/benchmark.sh --vitest 3                 # Linked Vitest, source and toolchain edits
 ./scripts/benchmark.sh --format 3                 # gofumpt, Ruff and OpenTofu through run //:format
 ./scripts/benchmark.sh --typescript 3             # TypeScript 7 SDK, warm RSS and compiler change
+./scripts/benchmark.sh --compiler-change 10       # Isolate the switch to 5.8.2, including CPU time
 ./scripts/benchmark.sh --npm 3                    # Imports, lockfile translation, linking and TypeScript
 ./scripts/benchmark.sh --transitions 3            # C++ variants, wrapped test and split transitions
 ./scripts/benchmark.sh --exec 3                   # Target and exec generators

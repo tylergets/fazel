@@ -1,5 +1,34 @@
 # TypeScript 7 SDK and eight Vitest targets
 
+## Reproducing a compiler change
+
+Run `./scripts/benchmark.sh --compiler-change 10` on Linux. Set
+`FAZEL_BENCHMARK_BASELINE` to the absolute path of another Fazel binary
+to alternate between the two. The benchmark primes each binary separately
+on TypeScript 7.0.2, then uses a fresh checkout and a hard-linked copy of
+its cache for each 5.8.2 trial. It checks the 957 products against Bazel
+9.3.3 and requires a graph miss, five executions and 153 hits every time.
+The `-ms` metrics are medians. CPU includes child processes; parallel work
+can use more CPU time than the elapsed wall time. Only the Fazel commands
+are timed.
+
+## Warm graph reads for patched Vite
+
+Ten generated files accounted for 2,177,690 bytes before JSON encoding.
+`59efe5e` stores their bytes directly after the graph metadata, under the
+same checksum. This cut the record from 3,614,379 to 2,889,544 bytes
+(20%) and the JSON portion from 3,614,347 to 711,821 bytes (80%).
+
+Medians in milliseconds over 12 alternating rounds on eight cores, after
+one cold and one warm build per binary. Every timed build reused all 198
+actions. Both final trees matched across 3,539 products. Other builds ran
+concurrently, so the wall-time difference includes execution noise.
+
+| Revision | Wall | Analysis | Inputs | Execution |
+| --- | ---: | ---: | ---: | ---: |
+| `aa96cd8` | 97.425 | 32.302 | 12.200 | 46.034 |
+| `59efe5e` | 91.448 | 28.690 | 12.409 | 43.162 |
+
 ## Compiler-change analysis profile
 
 The three-round tree-capture comparison below showed analysis increasing

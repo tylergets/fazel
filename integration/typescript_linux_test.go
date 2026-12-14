@@ -14,6 +14,88 @@ import (
 	"time"
 )
 
+// Time just the compiler switch. Prime each binary independently so changes
+// to local cache formats don't give one implementation an unprimed cache.
+func BenchmarkCompilerChange(b *testing.B) {
+	s := setup(b)
+	checkout := patchedViteFixture(b)
+	b.Setenv("USE_BAZEL_VERSION", "9.3.3")
+	changed := func() string {
+		dir := checkout()
+		writeWorkspace(b, dir, map[string]string{"ts-version.json": `{"devDependencies":{"typescript":"5.8.2"}}`})
+		return dir
+	}
+	oracle := changed()
+	run(b, oracle, os.Getenv("BAZEL_9"), bazel9Args(b.TempDir(), "build", vitestProject.targets...)...)
+	want := viteProducts(b, oracle, "bazel")
+	if len(want) != 957 {
+		b.Fatalf("Bazel produced %d products", len(want))
+	}
+	type tool struct {
+		name, program, seed string
+	}
+	order := []tool{{"fazel", s.binary, b.TempDir()}}
+	if bin := os.Getenv("FAZEL_BENCHMARK_BASELINE"); bin != "" {
+		order = append(order, tool{"baseline", bin, b.TempDir()})
+	}
+	args := func(local string) []string {
+		return append([]string{"build", "--jobs=8", "--stats", "--repository_disable_download", "--cache-dir=" + local}, vitestProject.targets...)
+	}
+	for _, impl := range order {
+		log := run(b, checkout(), impl.program, args(impl.seed)...)
+		var st stats
+		if json.Unmarshal(log, &st) != nil || st.Hit || st.Executed != 198 || st.Restored != 0 {
+			b.Fatalf("%s prime: %s", impl.name, log)
+		}
+		if err := os.RemoveAll(filepath.Join(impl.seed, "execroots")); err != nil {
+			b.Fatal(err)
+		}
+	}
+	samples := make(map[string][]time.Duration)
+	for b.Loop() {
+		b.StopTimer()
+		for _, impl := range order {
+			dir, local := changed(), filepath.Join(b.TempDir(), "cache")
+			run(b, dir, "cp", "-al", impl.seed, local)
+			cmd := exec.CommandContext(b.Context(), impl.program, args(local)...)
+			cmd.Dir = dir
+			var stderr bytes.Buffer
+			cmd.Stderr = &stderr
+			b.StartTimer()
+			start := time.Now()
+			log, err := cmd.Output()
+			wall := time.Since(start)
+			b.StopTimer()
+			var st stats
+			if err != nil || json.Unmarshal(log, &st) != nil || st.Hit || st.Executed != 5 || st.Restored != 153 {
+				b.Fatalf("%s: %v\n%s%s", cmd, err, log, &stderr)
+			}
+			got := viteProducts(b, dir, "fazel")
+			compareProducts(b, want, got)
+			compareProducts(b, got, want)
+			cpu := cmd.ProcessState.UserTime() + cmd.ProcessState.SystemTime()
+			for stage, d := range map[string]time.Duration{
+				"wall": wall, "cpu": cpu, "analysis": time.Duration(st.Analysis) * time.Microsecond,
+				"inputs": time.Duration(st.Inputs) * time.Microsecond, "execution": time.Duration(st.Execution) * time.Microsecond,
+			} {
+				key := impl.name + "-" + stage + "-ms"
+				samples[key] = append(samples[key], d)
+			}
+			b.Logf("%s: %s wall, %s CPU, %d products, %+v", impl.name, wall, cpu, len(got), st)
+			for _, folder := range []string{local, dir} {
+				if err := os.RemoveAll(folder); err != nil {
+					b.Fatal(err)
+				}
+			}
+		}
+		slices.Reverse(order)
+		b.StartTimer()
+	}
+	for metric, durations := range samples {
+		b.ReportMetric(medianSeconds(durations)*1000, metric)
+	}
+}
+
 // Keep per-invocation peak RSS as well as wall time. A fresh workspace must
 // reconstruct every SDK tree; the same workspace can reuse published trees.
 func BenchmarkTypeScriptSDK(b *testing.B) {
