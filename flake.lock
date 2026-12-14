@@ -101,6 +101,23 @@
         "type": "github"
       }
     },
+    "registry": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1740774432,
+        "narHash": "sha256-7kFk90Z8LpUvfxf6Ol/+3ZRuIRaEIebKznCrZaiYcDI=",
+        "owner": "bazelbuild",
+        "repo": "bazel-central-registry",
+        "rev": "66563c56467079a633e77cb46b17513dd9152f08",
+        "type": "github"
+      },
+      "original": {
+        "owner": "bazelbuild",
+        "repo": "bazel-central-registry",
+        "rev": "66563c56467079a633e77cb46b17513dd9152f08",
+        "type": "github"
+      }
+    },
     "root": {
       "inputs": {
         "bazelSrc": "bazelSrc",
@@ -109,6 +126,7 @@
         "flatbuffers": "flatbuffers",
         "nixpkgs": "nixpkgs",
         "re2": "re2",
+        "registry": "registry",
         "rulesNode": "rulesNode",
         "skylib": "skylib"
       }

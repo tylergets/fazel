@@ -48,6 +48,7 @@ type task struct {
 }
 
 type executor struct {
+	repos     repositories
 	store     cache.Store
 	files     map[string]*artifact
 	local     bool
@@ -86,6 +87,7 @@ func Run(targets []string, store cache.Store, opts Options) (Stats, error) {
 	start = time.Now()
 	e := executor{store: store, local: opts.Strategy == "local", binPrefix: opts.binPrefix(), files: make(map[string]*artifact, len(g.Sources)+len(g.Actions))}
 	e.prepareExecution()
+	e.repos = g.Repositories
 	// Don't allocate an execution tree at all for a fully warm build.
 	var lease *os.File
 	e.openRoot = sync.OnceValues(func() (*os.File, error) {

@@ -28,14 +28,16 @@ type action struct {
 }
 
 type graph struct {
-	Workspace string            `json:",omitempty"`
-	Packages  map[string]string // empty digest means a checked non-package directory
-	Modules   map[string]string
-	Globs     []globRecord
-	Sources   []string
-	Actions   []action // topological order
-	Programs  []string
-	Runfiles  map[string][]string `json:",omitempty"`
+	Workspace    string            `json:",omitempty"`
+	Repositories repositories      `json:",omitempty"`
+	RepoEnv      map[string]string `json:",omitempty"`
+	Packages     map[string]string // empty digest means a checked non-package directory
+	Modules      map[string]string
+	Globs        []globRecord
+	Sources      []string
+	Actions      []action // topological order
+	Programs     []string
+	Runfiles     map[string][]string `json:",omitempty"`
 }
 
 type packageFile struct {
@@ -45,6 +47,7 @@ type packageFile struct {
 }
 
 type target struct {
+	toolchain starlark.Value
 	files     []string
 	programs  []string
 	runfiles  []string
@@ -77,6 +80,7 @@ func (a *analyzer) materializeFiles(producers map[string]*action, files []string
 }
 
 type analyzer struct {
+	repos    *resolver
 	files    map[string]*packageFile
 	listings map[string][]fs.DirEntry
 	modules  map[string]*starlark.Program
@@ -93,7 +97,7 @@ func (a *analyzer) lookup(pkg string) (*packageFile, error) {
 	f := new(packageFile)
 	for _, base := range []string{"BUILD.bazel", "BUILD"} {
 		filename := path.Join(pkg, base)
-		data, err := os.ReadFile(filename)
+		data, err := a.graph.Repositories.readFile(filename)
 		if errors.Is(err, os.ErrNotExist) {
 			continue
 		}
@@ -108,6 +112,21 @@ func (a *analyzer) lookup(pkg string) (*packageFile, error) {
 }
 
 func (a *analyzer) matches(g graph) bool {
+	if _, legacy := g.Modules["WORKSPACE"]; legacy {
+		if _, err := os.Stat("WORKSPACE.bazel"); !os.IsNotExist(err) {
+			return false
+		}
+	}
+	if g.Repositories != nil {
+		// Check the old mappings independently. A changed override must not
+		// leave cached package contents behind for the subsequent analysis.
+		a = &analyzer{graph: g, files: make(map[string]*packageFile)}
+		for key, digest := range g.RepoEnv {
+			if environmentKey(key) != digest {
+				return false
+			}
+		}
+	}
 	if g.Workspace != "" {
 		name, err := workspaceName()
 		if err != nil || name != g.Workspace {
@@ -121,7 +140,7 @@ func (a *analyzer) matches(g graph) bool {
 		}
 	}
 	for name, digest := range g.Modules {
-		src, err := os.ReadFile(name)
+		src, err := g.Repositories.readFile(name)
 		if err != nil || cache.Digest(src) != digest {
 			return false
 		}
@@ -133,24 +152,6 @@ func (a *analyzer) matches(g graph) bool {
 		}
 	}
 	return true
-}
-
-// Macros often refer to their own repository by the WORKSPACE name, even
-// when that project is the main repository.
-func (a *analyzer) parseLabel(pkg, text string) (label, error) {
-	if strings.HasPrefix(text, "@") {
-		if a.graph.Workspace == "" {
-			name, err := workspaceName()
-			if err != nil {
-				return label{}, err
-			}
-			a.graph.Workspace = name
-		}
-		if rest, ok := strings.CutPrefix(text, "@"+a.graph.Workspace+"//"); ok {
-			text = "//" + rest
-		}
-	}
-	return parseLabel(pkg, text)
 }
 
 func workspaceOutput(name string) bool {
@@ -219,7 +220,7 @@ func analyze(targets []string, store cache.Store, stats *Stats, opts Options) (g
 	if err != nil {
 		return graph{}, err
 	}
-	keyParts := []string{"graph-v8", opts.Mode, opts.Command, os.Getenv("FAZEL_SCRIPT_SHELL")}
+	keyParts := []string{"graph-v9", opts.Mode, opts.Command, os.Getenv("FAZEL_SCRIPT_SHELL")}
 	for _, l := range roots {
 		f, err := a.lookup(l.pkg)
 		if err != nil {
@@ -244,7 +245,7 @@ func analyze(targets []string, store cache.Store, stats *Stats, opts Options) (g
 		if root.name == "all" && f.rules["all"] == nil {
 			names = nil
 			for name, r := range f.rules {
-				if name != r.name || r.kind == "source" || slices.Contains(r.tags, "manual") {
+				if name != r.name || r.kind == "source" || r.kind == "toolchain" || slices.Contains(r.tags, "manual") {
 					continue
 				}
 				if opts.Command == "test" && !r.isTest() {
@@ -338,7 +339,7 @@ func (a *analyzer) resolve(l label, from string) (target, error) {
 		return target{}, err
 	}
 	r := f.rules[l.name]
-	if from != l.pkg && (r == nil || !r.visible(from)) {
+	if from != l.pkg && (r == nil || !r.visible(l.pkg, from)) {
 		return target{}, fmt.Errorf("%s is not visible to //%s", l, from)
 	}
 	if r != nil && r.name != l.name {
@@ -409,7 +410,7 @@ func (a *analyzer) resolveRule(l label, r *rule) (target, error) {
 		}
 		return unique(files), nil
 	}
-	if r.kind == "alias" {
+	if r.kind == "alias" || r.kind == "toolchain" {
 		dep, err := a.parseLabel(l.pkg, r.actual)
 		if err != nil {
 			return target{}, err

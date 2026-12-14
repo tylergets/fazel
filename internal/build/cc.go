@@ -53,6 +53,11 @@ func (a *analyzer) compile(l label, r *rule, srcs, hdrs, runtimeFiles []string) 
 	binPrefix := a.opts.binPrefix()
 	opts := r.cc
 	info := &ccInfo{headers: hdrs, linkopts: opts.linkopts}
+	repo, _ := splitRepository(l.pkg)
+	if repo != "" {
+		root := "external/" + repo
+		info.flags = append(info.flags, "-iquote"+root, "-iquote"+path.Join(binPrefix, root))
+	}
 	for _, dep := range opts.deps {
 		d, err := a.parseLabel(l.pkg, dep)
 		if err != nil {
@@ -81,6 +86,9 @@ func (a *analyzer) compile(l label, r *rule, srcs, hdrs, runtimeFiles []string) 
 		base := path.Join(l.pkg, opts.strip)
 		if strings.HasPrefix(opts.strip, "/") {
 			base = strings.TrimPrefix(opts.strip, "/")
+			if repo != "" {
+				base = path.Join("external", repo, base)
+			}
 		}
 		info.flags = append(info.flags, "-I"+base, "-I"+path.Join(binPrefix, base))
 	}

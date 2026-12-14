@@ -143,7 +143,7 @@ func (e *executor) execute(ctx context.Context, a *action) (bool, error) {
 				return in.stageVerified(outputPath(name), p)
 			}
 			if in.producer == nil && in.data == nil {
-				return in.stageVerified(name, p)
+				return in.stageVerified(e.repos.sourcePath(name), p)
 			}
 			return os.WriteFile(p, in.data, in.mode)
 		}

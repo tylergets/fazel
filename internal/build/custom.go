@@ -12,10 +12,11 @@ import (
 // Keep rule implementation functions in analysis only. The reusable graph
 // contains ordinary actions with fully resolved, workspace-relative paths.
 type customRule struct {
-	impl    starlark.Callable
-	values  starlark.StringDict
-	inputs  map[string]string
-	outputs map[string][]string
+	toolchains stringList
+	impl       starlark.Callable
+	values     starlark.StringDict
+	inputs     map[string]string
+	outputs    map[string][]string
 }
 
 func record(kind string, fields starlark.StringDict) *starlarkstruct.Struct {
@@ -65,7 +66,8 @@ func (p *loader) defineRule(_ *starlark.Thread, _ *starlark.Builtin, args starla
 	var attrs *starlark.Dict
 	var doc string
 	var genfiles bool
-	if err := starlark.UnpackArgs("rule", args, kwargs, "implementation", &impl, "attrs", &attrs, "doc?", &doc, "output_to_genfiles?", &genfiles); err != nil {
+	var toolchains stringList
+	if err := starlark.UnpackArgs("rule", args, kwargs, "implementation", &impl, "attrs", &attrs, "doc?", &doc, "output_to_genfiles?", &genfiles, "toolchains?", &toolchains); err != nil {
 		return nil, err
 	}
 	// Decode the attribute schema once per rule definition, not per target.
@@ -92,7 +94,7 @@ func (p *loader) defineRule(_ *starlark.Thread, _ *starlark.Builtin, args starla
 		if len(args) != 0 {
 			return nil, fmt.Errorf("rules require named arguments")
 		}
-		c := &customRule{impl: impl, values: starlark.StringDict{}, inputs: map[string]string{}, outputs: map[string][]string{}}
+		c := &customRule{impl: impl, toolchains: toolchains, values: starlark.StringDict{}, inputs: map[string]string{}, outputs: map[string][]string{}}
 		r := &rule{kind: "custom", custom: c, visibility: p.visibility}
 		var testonly starlark.Value
 		params := []any{"name", &r.name, "visibility??", &r.visibility, "tags?", &r.tags, "testonly?", &testonly}
@@ -217,10 +219,16 @@ func (a *analyzer) resolveCustom(l label, r *rule) (target, error) {
 	}
 	c.values["name"] = starlark.String(l.name)
 	outputs.Freeze()
+	toolchains, err := a.resolveToolchains(l.pkg, c.toolchains)
+	if err != nil {
+		return target{}, err
+	}
+	_, pkg := splitRepository(l.pkg)
 	ctx := record("ctx", starlark.StringDict{
 		"attr": record("attr", c.values), "file": record("file", inputs), "outputs": record("outputs", outputs),
-		"label":   record("Label", starlark.StringDict{"name": starlark.String(l.name), "package": starlark.String(l.pkg)}),
-		"actions": actions.builtins(),
+		"label":      record("Label", starlark.StringDict{"name": starlark.String(l.name), "package": starlark.String(pkg)}),
+		"toolchains": toolchains,
+		"actions":    actions.builtins(),
 	})
 	result, err := starlark.Call(&starlark.Thread{Name: l.String()}, c.impl, starlark.Tuple{ctx}, nil)
 	if err != nil {
@@ -236,6 +244,11 @@ func (a *analyzer) resolveCustom(l label, r *rule) (target, error) {
 			result = list.Index(0)
 		}
 		info, ok := result.(*starlarkstruct.Struct)
+		if ok && info.Constructor() == starlark.String("ToolchainInfo") {
+			info.Freeze()
+			t.toolchain = info
+			return t, nil
+		}
 		if !ok || info.Constructor() != starlark.String("DefaultInfo") {
 			return target{}, fmt.Errorf("expected DefaultInfo")
 		}

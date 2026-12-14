@@ -8,8 +8,9 @@
   inputs.bazelSrc = { url = "github:bazelbuild/bazel/7.6.0"; flake = false; };
   inputs.rulesNode = { url = "github:bazel-contrib/rules_nodejs/v6.3.3"; flake = false; };
   inputs.examples = { url = "github:bazelbuild/examples/c511c5d8659148c4d6ef715f24864c90cc25a6ab"; flake = false; };
+  inputs.registry = { url = "github:bazelbuild/bazel-central-registry/66563c56467079a633e77cb46b17513dd9152f08"; flake = false; };
 
-  outputs = { nixpkgs, re2, brotli, flatbuffers, skylib, bazelSrc, rulesNode, examples, ... }:
+  outputs = { nixpkgs, re2, brotli, flatbuffers, skylib, bazelSrc, rulesNode, examples, registry, ... }:
     let
       system = "x86_64-linux";
       pkgs = import nixpkgs { inherit system; };
@@ -30,11 +31,27 @@
             inherit hash;
           };
         };
-      distdir = pkgs.linkFarm "bazel-7-distdir" [
+      download = url: hash: { name = baseNameOf url; path = pkgs.fetchurl { inherit url hash; }; };
+      # Bazel resolves its built-in toolchains through the registry in module mode.
+      moduleArchive = module:
+        let source = builtins.fromJSON (builtins.readFile "${registry}/modules/${module}/source.json");
+        in download source.url source.integrity;
+      distdir = pkgs.linkFarm "bazel-7-distdir" ([
         (archive "bazel-skylib" "1.6.1" "sha256-nziIakBUjG6WwQa3UvJCEw7hGqoGila6flb0UR8z5PI=")
         (archive "rules_cc" "0.0.9" "sha256-IDeHW5pEVtzkp50RKorohbvEqtlo5lh9ym5k86CQDN8=")
         (archive "rules_python" "0.24.0" "sha256-CoADsEQpTXhArH2dc+7wXWzraC11FngaTsYu6zRwJXg=")
-      ];
+        (download "https://raw.githubusercontent.com/datasets/world-cities/048e93f02a0d34f788e91e1bf2f2f59c7a4c9687/data/world-cities.csv"
+          "sha256-TSRpcpvmG1X8x1irFr9ZAZZzP/mfHIDjYWI97LNKw10=")
+        (download "https://raw.githubusercontent.com/datasets/emojis/4b470b8f873e47e7443b38ab1a1d8875d6f7253f/data/emojis.csv"
+          "sha256-l2jtIS0jZodJx0xqZNBo7YGP2h7LeqZWFlXVgZLbY4I=")
+      ] ++ map moduleArchive [
+        "platforms/0.0.9" "rules_python/0.22.1" "rules_java/7.6.5"
+        "apple_support/1.5.0" "bazel_features/1.11.0" "rules_license/0.0.7"
+      ]);
+      bazelTools = pkgs.runCommand "fazel-bazel-tools" {} ''
+        mkdir -p "$out/tools"
+        cp -R ${bazelSrc}/tools/sh "$out/tools/"
+      '';
       # Isolate packages whose parent workspaces register unrelated SDKs.
       # Copy the upstream BUILD files, macros and sources without edits.
       packageTree = name: src: paths: pkgs.runCommand name {} ''
@@ -47,6 +64,10 @@
         CGO_ENABLED = "0";
         BAZEL_SH = "${pkgs.bash}/bin/bash";
         BAZEL_DISTDIR = "${distdir}";
+        BAZEL_REGISTRY = "${registry}";
+        FAZEL_BAZEL_TOOLS = "${bazelTools}";
+        MODULE_DATA_SRC = "${examples}/bzlmod/03-introduce_dependencies_with_module_extension";
+        MODULE_SHELL_SRC = "${examples}/bzlmod/04-local_config_and_register_toolchains";
         FAZEL_TOOL_PATH = toolPath;
         FAZEL_SCRIPT_SHELL = "${scriptBash}/bin/bash";
         RE2_SRC = "${re2}";
@@ -79,7 +100,8 @@
         '';
         postInstall = ''
           wrapProgram "$out/bin/fazel" --set FAZEL_TOOL_PATH "${toolPath}" \
-            --set FAZEL_SCRIPT_SHELL "${env.FAZEL_SCRIPT_SHELL}"
+            --set FAZEL_SCRIPT_SHELL "${env.FAZEL_SCRIPT_SHELL}" \
+            --set FAZEL_BAZEL_TOOLS "${bazelTools}"
         '';
         meta.mainProgram = "fazel";
       };

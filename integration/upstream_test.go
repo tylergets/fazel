@@ -2,6 +2,7 @@ package integration_test
 
 import (
 	"bytes"
+	"compress/gzip"
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
@@ -31,12 +32,22 @@ var upstreamProjects = []project{
 	{"Bazel rule examples c511c5d", "EXAMPLES_SRC", []string{"//actions_write:hello", "//implicit_output:build_hash", "//predeclared_outputs:animal_hashes", "//shell_command:all"}, 8},
 	{"Bazel runfiles 7.6.0", "BAZEL_SRC", []string{"//tools/cpp/runfiles:srcs_for_embedded_tools", "//tools/cpp/runfiles:runfiles"}, 4},
 	{"rules_nodejs 6.3.3 fixture", "RULES_NODE_SRC", []string{"//packages/runfiles/test:_test_fixture.md.generated_file_suffix"}, 1},
+	{"Bzlmod data c511c5d", "MODULE_DATA_SRC", []string{"//:all"}, 2},
+	{"Bzlmod toolchain c511c5d", "MODULE_SHELL_SRC", []string{"//:get_sh_path"}, 1},
 }
 
 func (p project) bazelTargets() []string {
 	args := []string{"--dynamic_mode=off"}
 	if p.src == "EXAMPLES_SRC" {
 		args = append(args, "--shell_executable="+os.Getenv("EXAMPLES_SHELL"))
+	}
+	if strings.HasPrefix(p.src, "MODULE_") {
+		registry := os.Getenv("BAZEL_REGISTRY")
+		args = append(args, "--enable_bzlmod", "--registry=file://"+registry)
+		// The registry uses the same patch basename for different rule sets.
+		for _, mod := range []string{"bazel_features/1.11.0", "rules_python/0.22.1", "rules_cc/0.0.9"} {
+			args = append(args, "--distdir="+filepath.Join(registry, "modules", mod, "patches"))
+		}
 	}
 	return append(args, p.targets...)
 }
@@ -135,6 +146,8 @@ genrule(name="paths", outs=["paths.txt"], cmd="echo $(BINDIR) $(@D) $@ > $@")`,
 
 func TestUpstream(t *testing.T) {
 	s := setup(t)
+	t.Setenv("USE_BAZEL_VERSION", "7.6.0")
+	t.Setenv("MY_SHELL_BIN_PATH", os.Getenv("BAZEL_SH"))
 	for _, p := range upstreamProjects {
 		t.Run(p.name, func(t *testing.T) {
 			ref := s.bazel(t, p.checkout(t), p.bazelTargets()...)
@@ -152,6 +165,26 @@ func TestUpstream(t *testing.T) {
 					continue
 				}
 				switch p.src {
+				case "MODULE_SHELL_SRC":
+					t.Setenv("MY_SHELL_BIN_PATH", "/other/shell")
+					ref := s.bazel(t, p.checkout(t), p.bazelTargets()...)
+					st := s.build(t, dir, cacheDir, p.targets...)
+					if st.Hit || st.Executed != 1 {
+						t.Fatalf("stale toolchain after repository environment changed: %+v", st)
+					}
+					compareProducts(t, p.products(t, ref), p.products(t, filepath.Join(dir, "fazel-bin")))
+				case "MODULE_DATA_SRC":
+					dist := t.TempDir()
+					writeWorkspace(t, dist, map[string]string{"emojis.csv": "corrupted\n"})
+					if err := os.Symlink(filepath.Join(os.Getenv("BAZEL_DISTDIR"), "world-cities.csv"), filepath.Join(dist, "world-cities.csv")); err != nil {
+						t.Fatal(err)
+					}
+					t.Setenv("BAZEL_DISTDIR", dist)
+					cmd := exec.CommandContext(t.Context(), s.binary, "build", "--cache-dir="+cacheDir, "//:all")
+					cmd.Dir = dir
+					if log, err := cmd.CombinedOutput(); err == nil || !bytes.Contains(log, []byte("SHA-256 mismatch")) {
+						t.Fatalf("expected corrupt download rejection: %v %s", err, log)
+					}
 				case "EXAMPLES_SRC":
 					// Request one non-default output and one already built by
 					// the full rule. Neither should pull in sibling actions.
@@ -183,12 +216,48 @@ func TestUpstream(t *testing.T) {
 	}
 }
 
+// Compile and link across repository boundaries. Both worktrees contain
+// independent copies of the full RE2 checkout at a workspace-relative path.
+func TestExternalCC(t *testing.T) {
+	s := setup(t)
+	checkout := func() string {
+		dir := t.TempDir()
+		writeWorkspace(t, dir, map[string]string{
+			"WORKSPACE": `workspace(name="consumer")
+local_repository(name="regex", path="vendor/re2")`,
+			"BUILD": `cc_binary(name="match", srcs=["main.cc"], deps=["@regex//:re2"])`,
+			"main.cc": `#include "re2/re2.h"
+int main() { return !RE2::FullMatch("fazel", "[a-z]+"); }`,
+		})
+		if err := os.CopyFS(filepath.Join(dir, "vendor/re2"), os.DirFS(os.Getenv("RE2_SRC"))); err != nil {
+			t.Fatal(err)
+		}
+		return dir
+	}
+	p := project{name: "external RE2", count: 1}
+	want := p.products(t, s.bazel(t, checkout(), "--dynamic_mode=off", "//:match"))
+	cache := t.TempDir()
+	for _, warm := range []bool{false, true} {
+		dir := checkout()
+		st := s.build(t, dir, cache, "//:match")
+		if st.Hit != warm || warm && (st.Executed != 0 || st.Restored < 2) {
+			t.Fatalf("warm=%v: %+v", warm, st)
+		}
+		compareProducts(t, want, p.products(t, filepath.Join(dir, "fazel-bin")))
+		run(t, dir, filepath.Join(dir, "fazel-bin", "match"))
+		t.Logf("external RE2 consumer matches Bazel; executed=%d restored=%d", st.Executed, st.Restored)
+	}
+}
+
 func BenchmarkUpstream(b *testing.B) {
 	s := setup(b)
+	b.Setenv("USE_BAZEL_VERSION", "7.6.0")
+	b.Setenv("MY_SHELL_BIN_PATH", os.Getenv("BAZEL_SH"))
 	install := b.TempDir()
+	profile := filepath.Join(b.TempDir(), "profile.gz")
 	// Exclude one-time unpacking of Bazel itself from both cold and warm.
 	run(b, s.repo, "bazel", "--batch", "--nohome_rc", "--output_user_root="+install, "version")
-	type sample struct{ faz, baz []time.Duration }
+	type sample struct{ faz, baz, analysis, inputs, execution, init, build []time.Duration }
 	results := make([][2]sample, len(upstreamProjects))
 	for b.Loop() {
 		for i, p := range upstreamProjects {
@@ -206,7 +275,7 @@ func BenchmarkUpstream(b *testing.B) {
 					args := append([]string{"build", "--stats", "--cache-dir=" + fazelCache}, p.targets...)
 					if tool == "bazel" {
 						program = "bazel"
-						args = append(bazelArgs(install, true, "--disk_cache="+bazelCache), p.bazelTargets()...)
+						args = append(bazelArgs(install, true, "--disk_cache="+bazelCache, "--profile="+profile), p.bazelTargets()...)
 					}
 					cmd := exec.CommandContext(b.Context(), program, args...)
 					cmd.Dir = dir
@@ -219,16 +288,29 @@ func BenchmarkUpstream(b *testing.B) {
 					if tool == "bazel" {
 						disk := bytes.Contains(log, []byte("disk cache hit"))
 						local := bytes.Contains(log, []byte(" local."))
-						if disk != (tier == 1) || local != (tier == 0) {
+						// Bazel runs FileWrite internally, outside its disk action cache.
+						cacheable := p.src != "MODULE_SHELL_SRC"
+						if disk != (cacheable && tier == 1) || local != (cacheable && tier == 0) {
 							b.Fatalf("unexpected Bazel action summary: %s", log)
 						}
 						row.baz = append(row.baz, elapsed)
+						init, build := bazelPhases(b, profile)
+						row.init = append(row.init, init)
+						row.build = append(row.build, build)
 					} else {
-						var st stats
+						var st struct {
+							stats
+							Analysis  int64 `json:"analysis_us"`
+							Inputs    int64 `json:"inputs_us"`
+							Execution int64 `json:"execution_us"`
+						}
 						if json.Unmarshal(log, &st) != nil || st.Hit != (tier == 1) || (st.Executed == 0) != (tier == 1) || (st.Restored > 0) != (tier == 1) {
 							b.Fatalf("unexpected Fazel action summary: %s", log)
 						}
 						row.faz = append(row.faz, elapsed)
+						row.analysis = append(row.analysis, time.Duration(st.Analysis)*time.Microsecond)
+						row.inputs = append(row.inputs, time.Duration(st.Inputs)*time.Microsecond)
+						row.execution = append(row.execution, time.Duration(st.Execution)*time.Microsecond)
 					}
 					got := p.products(b, filepath.Join(dir, tool+"-bin"))
 					if want == nil {
@@ -263,6 +345,25 @@ file type, relative path, SHA-256 and executable bits after every build.
 			fmt.Fprintf(&report, "| %s | %d | %s | %.3f | %.3f | %.2f× |\n", p.name, p.count, cacheName, faz, baz, baz/faz)
 		}
 	}
+	report.WriteString(`
+## Stage medians (ms)
+
+Fazel reports analysis (including repositories), source inputs and execution
+(including cache restore and publication). Bazel's profile groups loading,
+analysis and execution together. Its first interval starts at command
+initialization and ends when combined analysis and execution begin.
+Separate medians exclude some process overhead and need not sum to wall time.
+
+| Package | Cache | Fazel analysis | Inputs | Execution | Bazel init + patterns | Bazel load + build |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+`)
+	for i, p := range upstreamProjects {
+		for tier, cacheName := range []string{"Cold", "Warm disk"} {
+			row := results[i][tier]
+			fmt.Fprintf(&report, "| %s | %s | %.3f | %.3f | %.3f | %.3f | %.3f |\n", p.name, cacheName,
+				1000*median(row.analysis), 1000*median(row.inputs), 1000*median(row.execution), 1000*median(row.init), 1000*median(row.build))
+		}
+	}
 	report.WriteString("\n## Targets\n\n")
 	for _, p := range upstreamProjects {
 		fmt.Fprintf(&report, "- %s: `%s`\n", p.name, strings.Join(p.targets, "`, `"))
@@ -275,7 +376,13 @@ file type, relative path, SHA-256 and executable bits after every build.
 - Brotli: the CLI and all four C library targets, including one header-only
   library. The release's separate dictionary filegroup references a missing
   dictionary.bin and is excluded from both builds.
-- The other workloads use [isolated upstream packages](flake.nix). Nix copies
+- Both Bzlmod examples use complete, unmodified project directories, including
+  MODULE.bazel, with Bazel 7.6.0 selected via USE_BAZEL_VERSION. The data
+  example imports two CSVs through module extensions and a local override.
+  The toolchain example generates a repository from MY_SHELL_BIN_PATH and
+  writes the selected shell path. Bazel handles that write internally, so
+  the warm disk cache applies only to Fazel for this workload.
+- The remaining five workloads use [isolated upstream packages](flake.nix). Nix copies
   the original BUILD files, macros and sources, retaining only the workspace
   name to avoid fetching unrelated development SDKs. No replacement rules.
 - FlatBuffers builds the schema compiler and uses its flatbuffer_cc_library
@@ -298,4 +405,40 @@ file type, relative path, SHA-256 and executable bits after every build.
   excludes source copying, artifact checks and running the test binaries.
 `)
 	saveReport(b, report.String())
+}
+
+func bazelPhases(b *testing.B, name string) (time.Duration, time.Duration) {
+	b.Helper()
+	f, err := os.Open(name)
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer f.Close()
+	z, err := gzip.NewReader(f)
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer z.Close()
+	var profile struct {
+		TraceEvents []struct {
+			Cat, Name string
+			Ts        int64
+		}
+	}
+	if err := json.NewDecoder(z).Decode(&profile); err != nil {
+		b.Fatal(err)
+	}
+	markers := map[string]int64{}
+	for _, e := range profile.TraceEvents {
+		if e.Cat == "build phase marker" {
+			markers[e.Name] = e.Ts
+		}
+	}
+	start, ok := markers["Initialize command"]
+	build := markers["Load, analyze dependencies and build artifacts"]
+	end := markers["Complete build"]
+	if !ok || build <= start || end <= build {
+		b.Fatalf("invalid Bazel phase markers: %v", markers)
+	}
+	return time.Duration(build-start) * time.Microsecond, time.Duration(end-build) * time.Microsecond
 }

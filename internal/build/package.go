@@ -3,7 +3,6 @@ package build
 import (
 	"fmt"
 	"io/fs"
-	"os"
 	"path"
 	"regexp"
 	"strings"
@@ -17,7 +16,7 @@ type label struct{ pkg, name string }
 
 func (l label) String() string { return "//" + l.pkg + ":" + l.name }
 
-var simpleName = regexp.MustCompile(`^[a-zA-Z0-9_./+-]+$`)
+var simpleName = regexp.MustCompile(`^[a-zA-Z0-9_./+~-]+$`)
 
 func validPath(name string) bool {
 	return fs.ValidPath(name) && name != "." && simpleName.MatchString(name)
@@ -45,12 +44,22 @@ type rule struct {
 	executable                                       bool
 	cc                                               *ccAttrs
 	custom                                           *customRule
+	toolchainType                                    string
+	execConstraints, targetConstraints               stringList
 }
 
 func (r *rule) isTest() bool { return strings.HasSuffix(r.kind, "_test") || r.kind == "test_suite" }
-func (r *rule) visible(pkg string) bool {
+func (r *rule) visible(owner, pkg string) bool {
+	repo, _ := splitRepository(owner)
+	from, pkg := splitRepository(pkg)
 	for _, v := range r.visibility {
-		if v == "//visibility:public" || v == "//"+pkg+":__pkg__" {
+		if v == "//visibility:public" {
+			return true
+		}
+		if repo != from {
+			continue
+		}
+		if v == "//"+pkg+":__pkg__" {
 			return true
 		}
 		if prefix, ok := strings.CutSuffix(v, ":__subpackages__"); ok {
@@ -82,6 +91,7 @@ func (sl *stringList) Unpack(v starlark.Value) error {
 }
 
 type loader struct {
+	httpFile   *starlark.Builtin
 	a          *analyzer
 	pkg        string
 	rules      map[string]*rule
@@ -91,10 +101,10 @@ type loader struct {
 	env        starlark.StringDict
 }
 
-func (a *analyzer) evaluate(pkg, filename string, data []byte) (map[string]*rule, error) {
+func (a *analyzer) newLoader(pkg string) *loader {
 	p := &loader{a: a, pkg: pkg, rules: make(map[string]*rule), conditions: make(map[string]bool), modules: make(map[string]starlark.StringDict)}
 	env := starlark.StringDict{}
-	for _, kind := range []string{"filegroup", "genrule", "alias", "sh_binary", "sh_test", "sh_library", "test_suite", "cc_library", "cc_binary", "cc_test"} {
+	for _, kind := range []string{"filegroup", "genrule", "alias", "sh_binary", "sh_test", "sh_library", "test_suite", "cc_library", "cc_binary", "cc_test", "toolchain"} {
 		env[kind] = starlark.NewBuiltin(kind, p.declare)
 	}
 	for _, name := range []string{"package", "licenses", "exports_files", "config_setting", "select", "glob", "package_name"} {
@@ -107,9 +117,15 @@ func (a *analyzer) evaluate(pkg, filename string, data []byte) (map[string]*rule
 	env["depset"] = starlark.NewBuiltin("depset", directFiles)
 	env["DefaultInfo"] = starlark.NewBuiltin("DefaultInfo", defaultInfo)
 	env["cc_common"] = starlarkstruct.FromStringDict(starlark.String("cc_common"), nil)
+	env["platform_common"] = platformCommon
 	p.env = env
+	return p
+}
+
+func (a *analyzer) evaluate(pkg, filename string, data []byte) (map[string]*rule, error) {
+	p := a.newLoader(pkg)
 	thread := p.thread(filename, pkg)
-	if _, err := starlark.ExecFile(thread, filename, data, env); err != nil {
+	if _, err := starlark.ExecFile(thread, filename, data, p.env); err != nil {
 		return nil, fmt.Errorf("%s: %w", filename, err)
 	}
 	return p.rules, nil
@@ -123,6 +139,9 @@ func (p *loader) thread(filename, pkg string) *starlark.Thread {
 }
 
 func (p *loader) load(parent, text string) (starlark.StringDict, error) {
+	if p.httpFile != nil && text == "@bazel_tools//tools/build_defs/repo:http.bzl" {
+		return starlark.StringDict{"http_file": p.httpFile}, nil
+	}
 	l, err := p.a.parseLabel(parent, text)
 	if err != nil {
 		return nil, err
@@ -152,7 +171,7 @@ func (p *loader) load(parent, text string) (starlark.StringDict, error) {
 	// consuming BUILD package independently.
 	program := p.a.modules[name]
 	if program == nil {
-		data, err := os.ReadFile(name)
+		data, err := p.a.graph.Repositories.readFile(name)
 		if err != nil {
 			return nil, err
 		}
@@ -186,6 +205,9 @@ func (p *loader) declare(_ *starlark.Thread, fn *starlark.Builtin, args starlark
 	var features stringList
 	params := []any{"name", &r.name}
 	switch r.kind {
+	case "toolchain":
+		params = append(params, "toolchain", &r.actual, "toolchain_type", &r.toolchainType,
+			"exec_compatible_with?", &r.execConstraints, "target_compatible_with?", &r.targetConstraints)
 	case "genrule":
 		params = append(params, "outs", &r.outs, "cmd?", &r.cmd, "cmd_bash?", &bash, "tools?", &r.tools, "executable?", &r.executable, "message?", &message, "output_to_bindir?", &bindir)
 	case "alias":
@@ -261,7 +283,8 @@ func (p *loader) builtin(_ *starlark.Thread, fn *starlark.Builtin, args starlark
 		}
 		return starlark.None, checkFeatures(features)
 	case "package_name":
-		return starlark.String(p.pkg), unpack()
+		_, pkg := splitRepository(p.pkg)
+		return starlark.String(pkg), unpack()
 	case "licenses":
 		var list stringList
 		return starlark.None, unpack("licenses", &list)
@@ -327,7 +350,7 @@ func (p *loader) builtin(_ *starlark.Thread, fn *starlark.Builtin, args starlark
 			}
 			match := platformMatches(key)
 			if !strings.HasPrefix(key, "@platforms//") {
-				l, err := parseLabel(p.pkg, key)
+				l, err := p.a.parseLabel(p.pkg, key)
 				if err != nil {
 					return nil, err
 				}

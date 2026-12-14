@@ -74,6 +74,9 @@ func (a *analyzer) expand(cmd, pkg, binPrefix string, outputs, inputs []string, 
 				}
 				if singular == "rootpath" {
 					file = strings.TrimPrefix(file, binPrefix)
+					if rest, ok := strings.CutPrefix(file, "external/"); ok {
+						file = "../" + rest
+					}
 				}
 				result.WriteString(file)
 			}

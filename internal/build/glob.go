@@ -65,7 +65,7 @@ func (a *analyzer) glob(g globRecord) ([]string, error) {
 		entries, ok := a.listings[full]
 		if !ok {
 			var err error
-			entries, err = os.ReadDir(full)
+			entries, err = os.ReadDir(a.graph.Repositories.sourcePath(full))
 			if err != nil {
 				return err
 			}

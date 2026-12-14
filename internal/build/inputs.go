@@ -30,7 +30,7 @@ func (e *executor) readSources(names []string, jobs int) error {
 			if i >= len(names) {
 				return
 			}
-			if err := sources[i].readSource(names[i], &retained); err != nil {
+			if err := e.repos.readSource(&sources[i], names[i], &retained); err != nil {
 				once.Do(func() {
 					firstErr = err
 					next.Store(int64(len(names)))
@@ -50,6 +50,25 @@ func (e *executor) readSources(names []string, jobs int) error {
 	}
 	for i, name := range names {
 		e.files[name] = &sources[i]
+	}
+	return nil
+}
+
+func (repos repositories) readSource(in *artifact, name string, retained *atomic.Int64) error {
+	src := repos.sourcePath(name)
+	if src == "" {
+		return fmt.Errorf("cannot locate %s: http_file requires BAZEL_DISTDIR", name)
+	}
+	if err := in.readSource(src, retained); err != nil {
+		return err
+	}
+	if repo, _ := splitRepository(name); repo != "" {
+		if r := repos[repo]; r != nil && r.SHA256 != "" {
+			if in.digest != r.SHA256 {
+				return fmt.Errorf("%s: SHA-256 mismatch for %s", name, r.Download)
+			}
+			in.mode = 0444
+		}
 	}
 	return nil
 }
