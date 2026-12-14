@@ -89,19 +89,26 @@ genrule(name="bundle", srcs=[":all_files"], outs=["bundle.txt"], cmd="cat $(SRCS
 // Each invocation uses a fresh cache. Alternate the order of paired samples.
 func BenchmarkProviderAnalysis(b *testing.B) {
 	dir := layeredWorkspace(b)
-	current := setup(b)
+	benchmarkAnalysis(b, setup(b), func(s suite, _ int) int64 {
+		st := s.build(b, dir, b.TempDir(), fmt.Sprintf("//layer%03d:all_files", layers-1))
+		if st.Hit || st.Evaluations != layers || st.Restored+st.Executed != 0 {
+			b.Fatalf("expected cold analysis of %d packages: %+v", layers, st)
+		}
+		return st.Analysis
+	})
+}
+
+func benchmarkAnalysis(b *testing.B, current suite, measure func(suite, int) int64) {
 	tools := []suite{current}
 	if baseline := os.Getenv("FAZEL_BENCHMARK_BASELINE"); baseline != "" {
 		tools = append(tools, suite{binary: baseline})
 	}
 	times := map[string][]int64{}
+	sample := 0
 	for b.Loop() {
 		for _, s := range tools {
-			st := s.build(b, dir, b.TempDir(), fmt.Sprintf("//layer%03d:all_files", layers-1))
-			if st.Hit || st.Evaluations != layers || st.Restored+st.Executed != 0 {
-				b.Fatalf("expected cold analysis of %d packages: %+v", layers, st)
-			}
-			times[s.binary] = append(times[s.binary], st.Analysis)
+			times[s.binary] = append(times[s.binary], measure(s, sample))
+			sample++
 		}
 		slices.Reverse(tools)
 	}

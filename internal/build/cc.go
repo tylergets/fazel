@@ -95,11 +95,11 @@ type ccInfo struct {
 	outputs                           []action
 }
 
-// A header-only library forwards its inputs without ever needing a flat
-// list. Walk overlapping subgraphs just once per compiling target. Preserve
-// the order: direct headers and quote paths, deps, then headers from srcs
-// and the target's defines/includes. Compiled deps already have flat lists.
-func (c *ccInfo) collectInputs() {
+// Keep direct inputs on each library, even if it compiles its own sources.
+// Walking each dependency once avoids concatenating many copies of a common
+// library's entire header closure before deduplication. Preserve the order:
+// direct headers and quote paths, deps, then src headers and defines/includes.
+func (c *ccInfo) collectInputs() (headers, flags []string, virtual map[string]string) {
 	seen := make(map[*ccInfo]bool)
 	var visit func(*ccInfo)
 	visit = func(dep *ccInfo) {
@@ -107,28 +107,22 @@ func (c *ccInfo) collectInputs() {
 			return
 		}
 		seen[dep] = true
-		c.headers = append(c.headers, dep.headers...)
-		c.flags = append(c.flags, dep.flags...)
+		headers = append(headers, dep.headers...)
+		flags = append(flags, dep.flags...)
 		for alias, source := range dep.virtual {
-			if c.virtual == nil {
-				c.virtual = make(map[string]string)
+			if virtual == nil {
+				virtual = make(map[string]string)
 			}
-			c.virtual[alias] = source
+			virtual[alias] = source
 		}
-		if len(dep.objects) == 0 {
-			for _, child := range dep.deps {
-				visit(child)
-			}
-			c.headers = append(c.headers, dep.srcHeaders...)
-			c.flags = append(c.flags, dep.exportFlags...)
+		for _, child := range dep.deps {
+			visit(child)
 		}
+		headers = append(headers, dep.srcHeaders...)
+		flags = append(flags, dep.exportFlags...)
 	}
-	for _, dep := range c.deps {
-		visit(dep)
-	}
-	c.headers = unique(append(c.headers, c.srcHeaders...))
-	c.flags = unique(append(c.flags, c.exportFlags...))
-	c.srcHeaders, c.exportFlags = nil, nil
+	visit(c)
+	return unique(headers), unique(flags), virtual
 }
 
 // Reverse postorder gives dependents before dependencies, even in diamonds.
@@ -201,8 +195,10 @@ func (a *analyzer) compile(l label, r *rule, srcs, hdrs, runtimeFiles []string, 
 			return target{}, fmt.Errorf("unsupported C/C++ source %s", file)
 		}
 	}
+	var includes, flags []string
+	var virtual map[string]string
 	if len(sources) != 0 {
-		info.collectInputs()
+		includes, flags, virtual = info.collectInputs()
 	}
 	var headers *compileHeaders
 	compileObject := func(i int, src string, pic bool) action {
@@ -229,7 +225,7 @@ func (a *analyzer) compile(l label, r *rule, srcs, hdrs, runtimeFiles []string, 
 			args = append(args, "-fPIC")
 		}
 		args = append(args, "-iquote", ".", "-iquote", strings.TrimSuffix(binPrefix, "/"))
-		args = append(args, info.flags...)
+		args = append(args, flags...)
 		for _, d := range opts.localDefines {
 			args = append(args, "-D"+d)
 		}
@@ -238,9 +234,9 @@ func (a *analyzer) compile(l label, r *rule, srcs, hdrs, runtimeFiles []string, 
 		}
 		args = append(args, opts.copts...)
 		var depfile string
-		if len(info.headers) > 0 && path.Ext(src) != ".s" {
+		if len(includes) > 0 && path.Ext(src) != ".s" {
 			if headers == nil {
-				headers = newCompileHeaders(info.headers, info.virtual)
+				headers = newCompileHeaders(includes, virtual)
 			}
 			depfile = strings.TrimSuffix(obj, ".o") + ".d"
 			// -MD includes project headers under -isystem, unlike -MMD.
@@ -251,7 +247,7 @@ func (a *analyzer) compile(l label, r *rule, srcs, hdrs, runtimeFiles []string, 
 		if depfile != "" {
 			act.headers = headers
 		} else {
-			act.Inputs = append(act.Inputs, info.headers...)
+			act.Inputs = append(act.Inputs, includes...)
 		}
 		return act
 	}

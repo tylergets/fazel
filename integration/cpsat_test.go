@@ -81,3 +81,34 @@ func BenchmarkCPSAT(b *testing.B) {
   the response and requires only the runner object and executable to rebuild.
 `)
 }
+
+// Invalidate just the graph with a new BUILD comment per invocation. Keep
+// the repository trees and require every action to hit the shared cache.
+func BenchmarkCPSATAnalysis(b *testing.B) {
+	p := cpsatProject
+	current := setup(b)
+	ref := p.checkout(b)
+	run(b, ref, "bazel", bazelArgs(b.TempDir(), true, p.bazelTargets()...)...)
+	want := p.products(b, filepath.Join(ref, "bazel-bin"))
+	disk := b.TempDir()
+	current.build(b, p.checkout(b), disk, p.buildArgs()...)
+
+	benchmarkAnalysis(b, current, func(tool suite, sample int) int64 {
+		dir := p.checkout(b)
+		path := filepath.Join(dir, "ortools/sat/BUILD.bazel")
+		data, err := os.ReadFile(path)
+		if err != nil {
+			b.Fatal(err)
+		}
+		data = fmt.Appendf(data, "\n# Analysis sample %d\n", sample)
+		if err := os.WriteFile(path, data, 0644); err != nil {
+			b.Fatal(err)
+		}
+		st := tool.build(b, dir, disk, p.buildArgs()...)
+		if st.Hit || st.Executed != 0 || st.Restored != p.actions() {
+			b.Fatalf("expected fresh analysis and cached actions: %+v", st)
+		}
+		compareProducts(b, want, p.products(b, filepath.Join(dir, "fazel-bin")))
+		return st.Analysis
+	})
+}

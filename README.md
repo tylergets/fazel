@@ -406,6 +406,13 @@ reduced median warm wall time from 122.4 to 113.5 ms over 11 alternating
 pairs against `832ae2e`. The runner edit took 5.054 s versus 5.201 s over
 three pairs.
 
+The [analysis benchmark](integration/cpsat_test.go) changes a BUILD comment
+in each checkout and requires all 316 actions to hit cache. Keeping direct
+headers on compiled libraries and visiting shared dependencies once per
+consumer cut median CP-SAT analysis from **121.7 to 92.38 ms** over nine
+alternating pairs against `52e4999`. The provider-only control measured
+56.99 and 57.07 ms respectively.
+
 The [configuration benchmark](benchmarks/TRANSITIONS_BENCHMARKS.md) builds ten targets
 from six packages. All 11 products matched across four output trees, including
 the configuration hashes in the paths. Three-run medians at `00bfa43` were
@@ -767,6 +774,7 @@ nix develop -c go test -run '^$' -bench '^BenchmarkMemory$' -benchtime=5x ./inte
 nix develop -c go test -run '^$' -bench '^BenchmarkSources$' -benchtime=5x ./integration
 nix develop -c go test -run '^$' -bench '^BenchmarkDiscovery$' -benchtime=7x ./integration
 nix develop -c go test -run '^$' -bench '^BenchmarkHeaderClosure$' -benchtime=7x ./integration
+nix develop -c go test -timeout=25m -run '^$' -bench '^BenchmarkCPSATAnalysis$' -benchtime=9x ./integration
 nix develop -c go test -run '^$' -bench '^BenchmarkSplitAnalysis$' -benchtime=9x ./integration
 nix develop -c go test -run '^$' -bench '^BenchmarkJavaFootprint$' -benchtime=5x ./integration
 ```
