@@ -1,7 +1,9 @@
 package integration_test
 
 import (
+	"bytes"
 	"fmt"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -9,6 +11,80 @@ import (
 
 	"fazel/internal/cache"
 )
+
+// js_run_binary uses bazel_lib's map_each callback to pass --bazel-bindir
+// and wraps a FilesToRunProvider with the spawn_binary toolchain.
+func TestJSRunBinary(t *testing.T) {
+	s := setup(t)
+	p := vitestProject
+	build, err := os.ReadFile(filepath.Join(os.Getenv(p.src), "BUILD"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkout := func() string {
+		dir := p.checkout(t)
+		writeWorkspace(t, dir, map[string]string{
+			"BUILD": strings.ReplaceAll(string(build), `data = [":lib",`, `data = ["//architect/datum:main_types", ":lib",`),
+			"architect/datum/BUILD": `load("@aspect_rules_js//js:defs.bzl", "js_binary", "js_run_binary")
+js_binary(name = "generator", entry_point = "generate.mjs")
+js_run_binary(
+    name = "main_types",
+    tool = ":generator",
+    srcs = ["name.txt"],
+    args = ["$(execpath name.txt)", "$@"],
+    outs = ["main.d.ts"],
+    visibility = ["//visibility:public"],
+)`,
+			"architect/datum/name.txt": "Datum\n",
+			"architect/datum/generate.mjs": `import {readFileSync, writeFileSync} from "node:fs";
+const [src, out] = process.argv.slice(2);
+writeFileSync(process.env.JS_BINARY__EXECROOT + "/" + out,
+    "export type " + readFileSync(src, "utf8").trim() + " = string;\n");`,
+			"case0.test.js": `test("declaration", () => expect(require("node:fs").readFileSync(
+    "architect/datum/main.d.ts", "utf8")).toBe("export type Datum = string;\n"));`,
+		})
+		return dir
+	}
+	oracle := checkout()
+	run(t, oracle, os.Getenv("BAZEL_9"), bazel9Args(t.TempDir(), "test", append([]string{"--jobs=8"}, p.targets...)...)...)
+	want := viteProducts(t, oracle, "bazel")
+	local := t.TempDir()
+	targets := append([]string{"--repository_disable_download"}, p.targets...)
+	for _, version := range []string{"", "9.3.3"} {
+		t.Setenv("USE_BAZEL_VERSION", version)
+		dir := checkout()
+		log := run(t, dir, s.binary, append([]string{"test", "--jobs=8", "--cache-dir=" + local}, targets...)...)
+		for i := range p.targets {
+			if !bytes.Contains(log, fmt.Appendf(nil, "case%d.test.js", i)) {
+				t.Fatalf("missing Vitest case %d", i)
+			}
+		}
+		if version != "" {
+			got := viteProducts(t, dir, "fazel")
+			compareProducts(t, want, got)
+			compareProducts(t, got, want)
+		}
+	}
+	if st := s.build(t, checkout(), local, targets...); st.Executed != 0 {
+		t.Fatalf("build after test: %+v", st)
+	}
+	remote := httptest.NewServer(cache.Store{Dir: local}.Handler())
+	defer remote.Close()
+	dir, worker := checkout(), t.TempDir()
+	st := s.build(t, dir, worker, append([]string{"--remote-cache=" + remote.URL}, targets...)...)
+	if !st.Hit || st.Executed != 0 || st.Evaluations != 0 {
+		t.Fatalf("fresh worker: %+v", st)
+	}
+	compareProducts(t, want, viteProducts(t, dir, "fazel"))
+	t.Logf("eight tests passed in both modes, %d Bazel products matched; fresh worker: %+v", len(want), st)
+	writeWorkspace(t, dir, map[string]string{"architect/datum/name.txt": "Edited\n"})
+	st = s.build(t, dir, worker, targets...)
+	data, err := os.ReadFile(filepath.Join(dir, "fazel-bin/architect/datum/main.d.ts"))
+	if err != nil || string(data) != "export type Edited = string;\n" || !st.Hit || st.Executed != 2 {
+		t.Fatalf("generator input edit: %+v: %s: %v", st, data, err)
+	}
+	t.Logf("input edit: %+v", st)
+}
 
 // Node 26.13.1 postdates the built-in rules_nodejs release table. Bazel
 // reads locked facts; Fazel must also support a checkout without that lock.

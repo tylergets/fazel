@@ -367,7 +367,6 @@ func (a *analyzer) resolver() (*resolver, error) {
 	}
 	a.repos = r
 	a.graph.Repositories = repositories{}
-	a.graph.RepoEnv = map[string]string{}
 	for _, filename := range []string{"MODULE.bazel", "WORKSPACE.bazel", "WORKSPACE"} {
 		data, err := os.ReadFile(filename)
 		if os.IsNotExist(err) {

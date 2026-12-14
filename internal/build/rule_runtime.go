@@ -43,7 +43,14 @@ func (c *ruleContext) Attr(name string) (starlark.Value, error) {
 	case "build_file_path":
 		return starlark.String(c.actions.analyzer.files[c.actions.owner.pkg].name), nil
 	case "configuration":
-		return record("configuration", starlark.StringDict{"coverage_enabled": starlark.False}), nil
+		a := c.actions.analyzer
+		if a.config == nil {
+			env := starlark.NewDict(1)
+			env.SetKey(starlark.String("PATH"), starlark.String(repositoryToolPath(a.graph.RepoEnv)))
+			env.Freeze()
+			a.config = record("configuration", starlark.StringDict{"coverage_enabled": starlark.False, "default_shell_env": env})
+		}
+		return a.config, nil
 	case "target_platform_has_constraint":
 		return starlark.NewBuiltin(name, func(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 			var info *starlarkstruct.Struct
@@ -294,7 +301,8 @@ func (s *ruleActions) expandMakeVariables(_ *starlark.Thread, fn *starlark.Built
 		}
 		vars[k] = v
 	}
-	result, err := s.analyzer.expand(input, s.owner.pkg, nil, nil, nil, vars)
+	ctx := makeContext{analyzer: s.analyzer, pkg: s.owner.pkg, binPrefix: s.analyzer.binPrefix(), substitutions: vars}
+	result, err := ctx.expand(input, 0)
 	return starlark.String(result), err
 }
 

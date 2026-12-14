@@ -278,13 +278,14 @@ func newArgs(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwarg
 	}
 	values := starlark.NewList(nil)
 	var obj *starlarkstruct.Struct
-	add := func(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+	add := func(thread *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 		var first, second starlark.Value
 		expand := true
 		var before string
+		var mapper starlark.Callable
 		params := []any{"arg_name_or_value", &first, "value?", &second}
 		if fn.Name() == "add_all" {
-			params = append(params, "expand_directories?", &expand, "before_each?", &before)
+			params = append(params, "expand_directories?", &expand, "before_each?", &before, "map_each??", &mapper)
 		}
 		if err := starlark.UnpackArgs(fn.Name(), args, kwargs, params...); err != nil {
 			return nil, err
@@ -304,28 +305,53 @@ func newArgs(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwarg
 				return nil, err
 			}
 		}
-		for value := range starlark.Elements(items) {
+		// A mapper can drop every item, in which case the flag is omitted.
+		emit := func(value starlark.Value) error {
+			if _, ok := starlark.AsString(value); !ok {
+				if mapper != nil {
+					return fmt.Errorf("map_each must return a string, list of strings or None, got %s", value.Type())
+				}
+				return fmt.Errorf("expected string or File argument")
+			}
 			if flag != nil {
 				if err := values.Append(flag); err != nil {
-					return nil, err
+					return err
 				}
 				flag = nil
 			}
-			if f, ok := value.(*ruleFile); ok {
-				if f.directory && expand {
-					return nil, fmt.Errorf("directory arguments require add_all with expand_directories=False")
-				}
-				value = starlark.String(f.name)
-			}
-			if _, ok := starlark.AsString(value); !ok {
-				return nil, fmt.Errorf("expected string or File argument")
-			}
 			if before != "" {
 				if err := values.Append(starlark.String(before)); err != nil {
-					return nil, err
+					return err
 				}
 			}
-			if err := values.Append(value); err != nil {
+			return values.Append(value)
+		}
+		for value := range starlark.Elements(items) {
+			f, file := value.(*ruleFile)
+			if file && f.directory && expand {
+				return nil, fmt.Errorf("directory arguments require add_all with expand_directories=False")
+			}
+			if mapper != nil {
+				mapped, err := starlark.Call(thread, mapper, starlark.Tuple{value}, nil)
+				if err != nil {
+					return nil, err
+				}
+				if mapped == starlark.None {
+					continue
+				}
+				if list, ok := mapped.(*starlark.List); ok {
+					for item := range list.Elements() {
+						if err := emit(item); err != nil {
+							return nil, err
+						}
+					}
+					continue
+				}
+				value = mapped
+			} else if file {
+				value = starlark.String(f.name)
+			}
+			if err := emit(value); err != nil {
 				return nil, err
 			}
 		}
@@ -458,8 +484,8 @@ func (s *ruleActions) run(_ *starlark.Thread, _ *starlark.Builtin, args starlark
 	var resourceSet starlark.Callable
 	act := action{Run: new(runAction)}
 	if err := starlark.UnpackArgs("run", args, kwargs, "outputs", &outputs, "executable", &executable,
-		"inputs?", &inputs, "tools?", &tools, "arguments?", &arguments, "mnemonic?", &mnemonic,
-		"progress_message?", &progress, "use_default_shell_env?", &act.Run.DefaultEnv, "env??", &env,
+		"inputs?", &inputs, "tools?", &tools, "arguments?", &arguments, "mnemonic??", &mnemonic,
+		"progress_message??", &progress, "use_default_shell_env?", &act.Run.DefaultEnv, "env??", &env,
 		"execution_requirements??", &requirements, "toolchain??", &toolchain, "resource_set??", &resourceSet); err != nil {
 		return nil, err
 	}
@@ -497,11 +523,11 @@ func (s *ruleActions) run(_ *starlark.Thread, _ *starlark.Builtin, args starlark
 		return nil, err
 	}
 	switch v := executable.(type) {
-	case *ruleFile:
-		if err := s.addTools(&act, starlark.Tuple{v}); err != nil {
+	case *ruleFile, *filesToRun:
+		name, err := s.addTool(&act, v)
+		if err != nil {
 			return nil, err
 		}
-		name := v.name
 		if !strings.Contains(name, "/") {
 			name = "./" + name
 		}
@@ -512,7 +538,7 @@ func (s *ruleActions) run(_ *starlark.Thread, _ *starlark.Builtin, args starlark
 		}
 		act.Args = []string{string(v)}
 	default:
-		return nil, fmt.Errorf("expected executable File or string, got %s", v.Type())
+		return nil, fmt.Errorf("expected executable File, FilesToRunProvider or string, got %s", v.Type())
 	}
 	act.Inputs = unique(act.Inputs)
 	if err := act.addArguments(arguments); err != nil {
@@ -521,22 +547,39 @@ func (s *ruleActions) run(_ *starlark.Thread, _ *starlark.Builtin, args starlark
 	return starlark.None, s.register(&act, outputs)
 }
 
+func (s *ruleActions) addTool(act *action, item starlark.Value) (string, error) {
+	var f *ruleFile
+	var files runfileManifest
+	switch tool := item.(type) {
+	case *ruleFile:
+		f, files = tool, s.toolFiles[tool]
+	case *filesToRun:
+		if r := tool.runtime; r != nil && r.program != "" {
+			f = r.file(r.program)
+			files = runfileManifest{Files: r.native, Roots: r.roots}
+		}
+	}
+	if f == nil || !s.available(f) {
+		return "", fmt.Errorf("unavailable tool %s", item)
+	}
+	act.Inputs = append(act.Inputs, f.name)
+	if len(files.Files)+len(files.Roots) > 0 {
+		if err := act.Run.addRunfiles(&s.analyzer.graph, f.name, files); err != nil {
+			return "", err
+		}
+		act.Inputs = append(act.Inputs, files.inputs()...)
+	}
+	return f.name, nil
+}
+
 func (s *ruleActions) addTools(act *action, tools starlark.Value) error {
 	items, err := sequence(tools)
 	if err != nil {
 		return err
 	}
 	for item := range starlark.Elements(items) {
-		f, ok := item.(*ruleFile)
-		if !ok || !s.available(f) {
-			return fmt.Errorf("unavailable tool %s", item)
-		}
-		act.Inputs = append(act.Inputs, f.name)
-		if runtime := s.toolFiles[f]; len(runtime.Files)+len(runtime.Roots) > 0 {
-			if err := act.Run.addRunfiles(&s.analyzer.graph, f.name, runtime); err != nil {
-				return err
-			}
-			act.Inputs = append(act.Inputs, runtime.inputs()...)
+		if _, err := s.addTool(act, item); err != nil {
+			return err
 		}
 	}
 	return nil

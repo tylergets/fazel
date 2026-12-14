@@ -212,6 +212,13 @@ func (d *dependency) defaultRunfiles() *ruleRunfiles {
 	return result
 }
 
+// Unlike a bare File, the provider carries its runfiles even when passed
+// through another rule rather than obtained from ctx.executable.
+type filesToRun struct {
+	*starlarkstruct.Struct
+	runtime *dependencyRuntime
+}
+
 func (d *dependency) defaultInfo() starlark.Value {
 	files := d.defaultRunfiles()
 	data := files
@@ -226,7 +233,7 @@ func (d *dependency) defaultInfo() starlark.Value {
 	}
 	return record("DefaultInfo", starlark.StringDict{
 		"files": d.files, "default_runfiles": files, "data_runfiles": data,
-		"files_to_run": record("FilesToRunProvider", starlark.StringDict{"executable": executable}),
+		"files_to_run": &filesToRun{record("FilesToRunProvider", starlark.StringDict{"executable": executable}), d.runtime},
 	})
 }
 

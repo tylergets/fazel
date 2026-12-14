@@ -86,6 +86,8 @@
           "sha256-O8T8rUl0OZGPX1bUmH3kcJqZ2go1XmvsE6cnhTKwHTg=")
         (download "https://github.com/astral-sh/ruff/releases/download/0.17.6/ruff-x86_64-unknown-linux-musl.tar.gz"
           "sha256-PI1aQmRVjfixWHzjJAm2WAabah71v+TSeUMesdtioYM=")
+        (download "https://github.com/bazel-contrib/bazel-lib/releases/download/v3.7.0/spawn_binary-linux_amd64"
+          "sha256-//VjMd78HBkaYgY8gSy8YA+0LKWCTtpP1B5gGoBNNrQ=")
         (download "https://github.com/bazel-contrib/bazel-lib/releases/download/v3.7.0/copy_directory-linux_amd64"
           "sha256-qnFbhXTYIc6mqD+GbjMjmnp9KD2507sUG3+ZZtSo3Gc=")
         (download "https://github.com/mikefarah/yq/releases/download/v4.45.2/yq_linux_amd64"

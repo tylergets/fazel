@@ -20,6 +20,7 @@ type makeContext struct {
 	outputs, inputs []string
 	locations       map[label][]string
 	vars            map[string]string
+	substitutions   map[string]string
 	runfiles        bool
 }
 
@@ -47,6 +48,19 @@ func (c *makeContext) expand(cmd string, depth int) (string, error) {
 			if !closed {
 				return "", fmt.Errorf("unterminated expansion")
 			}
+		}
+		// ctx.expand_make_variables takes explicit substitutions, including
+		// the short forms $@ and $<, even without genrule inputs/outputs.
+		if value, ok := c.substitutions[token]; ok && token != "$" {
+			if strings.Contains(value, "$") {
+				var err error
+				value, err = c.expand(value, depth+1)
+				if err != nil {
+					return "", err
+				}
+			}
+			result.WriteString(value)
+			continue
 		}
 		switch token {
 		case "$":

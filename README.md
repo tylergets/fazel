@@ -126,6 +126,13 @@ downloads, then run all eight tests offline in both loader modes:
 nix develop -c env FAZEL_TEST_NETWORK=1 go test -count=1 -v -run '^TestNodeRelease$' ./integration
 ```
 
+`TestJSRunBinary` adds a shared `//architect/datum:main_types` generator to
+the eight tests. Upstream `js_run_binary` uses `Args.add_all(map_each=…)`
+for the output directory and passes a JavaScript launcher with its runfiles
+to `spawn_binary`. The test compares 824 products with Bazel 9. A fresh HTTP
+worker restores 154 actions. Editing the generator input reruns only its
+copy and the generator.
+
 `TestPatchedVite` also loads `@npm//:vite/package_json.bzl` and patches
 Vite 7.3.8 through `npm_translate_lock`. The upstream `aspect_rules_ts`
 3.9.2 extension reads TypeScript 7.0.2's extracted `package.json`, adds
@@ -770,7 +777,7 @@ With this file in `docs/BUILD`, `fazel build //docs:manual` writes
 | Starlark rule and attribute transitions, named splits, `ctx.split_attr`, `ctx.build_setting_value`, `flag_values`, native `cpu` and `test_arg` | Arbitrary native flags, command-line overrides for Starlark settings and transitions inside exec configurations |
 | Custom `rule` implementations with label, label-keyed dictionary, output, string, string list, boolean and integer attributes, `provider` fields and initializers, `DefaultInfo`, named output groups and transitive file or provider depsets | Applying aspects, arbitrary depset elements and orders other than default and postorder |
 | Starlark `executable` and `test` rules, `ctx.outputs.executable`, `args`, `DefaultInfo`, `ctx.runfiles`, `merge`, `merge_all` and `ctx.expand_location` with explicit targets | Runfiles symlink maps and full test attributes |
-| `ctx.bin_dir.path`, `ctx.actions.write`, `expand_template`, `declare_file`, `run_shell`, `run`, `args().add`, `add_all` and target `_validation` outputs | Parameter files, resource-aware scheduling, automatic directory expansion and full action APIs |
+| `ctx.bin_dir.path`, `ctx.configuration.default_shell_env`, `ctx.actions.write`, `expand_template`, `declare_file`, `run_shell`, `run`, `FilesToRunProvider` tools, `args().add`, `add_all` with single-argument `map_each` and target `_validation` outputs | Parameter files, resource-aware scheduling, automatic directory expansion and full action APIs |
 | `declare_directory` as a single output with regular files and subdirectories, `declare_symlink` with a relative in-tree `target_path`, `symlink(target_file=…)` for files | Mixed file and tree outputs, links inside tree artifacts and absolute unresolved links |
 | Native `py_binary`, `py_library` and `py_test` with local Python 3, Bazel 7's launcher and the `rules_python` 0.25.0 `py_binary` macro | Custom Python runtimes, zip launchers and full `rules_python` support |
 | Bzlmod `rules_java` 7.11.1 binaries, libraries and tests with `.java` sources, `deps`, `runtime_deps`, `exports`, `javacopts`, `jvm_flags`, JUnit or a test main, and Java binaries as genrule tools | Other Java toolchains, resources and deploy JARs |

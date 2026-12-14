@@ -198,6 +198,7 @@ type analyzer struct {
 	opts     Options
 	settings starlark.StringDict
 	vars     *starlark.Dict
+	config   starlark.Value
 	java     *javaToolchain
 	runner   *javaInfo
 	protobuf *protoToolchain
@@ -328,6 +329,13 @@ func (a *analyzer) matches(g graph, observed map[string]string) bool {
 			return false
 		}
 	}
+	// ctx.configuration.default_shell_env can read the tool path even
+	// when no external repository was needed.
+	for key, digest := range g.RepoEnv {
+		if environmentKey(key) != digest {
+			return false
+		}
+	}
 	if g.Repositories != nil {
 		// Check local declarations and patches before reconstructing any
 		// archived repository that may run the root's patch commands.
@@ -342,11 +350,6 @@ func (a *analyzer) matches(g graph, observed map[string]string) bool {
 				if src, err := os.ReadFile(name); err != nil || cache.Digest(src) != digest {
 					return false
 				}
-			}
-		}
-		for key, digest := range g.RepoEnv {
-			if environmentKey(key) != digest {
-				return false
 			}
 		}
 		for name, want := range g.RepoWhich {
@@ -486,7 +489,7 @@ func analyze(targets []string, store cache.Store, stats *Stats, opts Options) (g
 	a := newAnalyzer(&analysisState{
 		bazelVersion:    version,
 		repositoryCache: repositoryCache{cacheDir: store.Dir, jobs: opts.Jobs, offline: opts.DisableDownloads, progress: opts.Progress},
-		graph:           graph{Packages: make(map[string]string), Modules: make(map[string]string)},
+		graph:           graph{Packages: make(map[string]string), Modules: make(map[string]string), RepoEnv: make(map[string]string)},
 	}, opts)
 	ignoreDigest, err := a.readIgnore()
 	if err != nil {

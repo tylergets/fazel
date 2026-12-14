@@ -120,9 +120,16 @@ func TestRunAction(t *testing.T) {
 		"WORKSPACE": "",
 		"pkg/BUILD": `load(":bundle.bzl", "bundle")
 bundle(name="bundle", srcs=["b", "a"], tool="write.py", prefix="prefix", out="result")`,
-		"pkg/bundle.bzl": `def _impl(ctx):
+		"pkg/bundle.bzl": `def _describe(src):
+    if src.basename == "a":
+        return None
+    return [src.path, src.basename]
+
+def _impl(ctx):
     args = ctx.actions.args().add(ctx.outputs.out).add(ctx.file.prefix)
     args.add_all(ctx.files.srcs)
+    args.add_all("--files", depset(ctx.files.srcs), map_each = _describe, before_each = "-i")
+    args.add_all("--skip", [ctx.files.srcs[1]], map_each = _describe)
     ctx.actions.run(
         executable = ctx.executable.tool,
         inputs = depset(ctx.files.srcs),
@@ -141,8 +148,8 @@ bundle = rule(implementation=_impl, attrs={
 		"pkg/write.py": "#!" + os.Getenv("FAZEL_PYTHON") + `
 import os, sys
 from pathlib import Path
-_, out, prefix, first, second, literal, empty = sys.argv
-Path(out).write_text(repr([os.getenv("PATH"), os.environ["NOTE"], literal, empty,
+_, out, prefix, first, second, *mapped, literal, empty = sys.argv
+Path(out).write_text(repr([os.getenv("PATH"), os.environ["NOTE"], mapped, literal, empty,
                            *[Path(f).read_text() for f in (prefix, first, second)]]))
 `,
 		"pkg/prefix": "start", "pkg/a": "first", "pkg/b": "second",
