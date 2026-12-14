@@ -70,6 +70,10 @@ func (repos repositories) readSource(in *artifact, name string, retained *atomic
 	if err := in.readSource(src, retained); err != nil {
 		return err
 	}
+	if name == javaBin {
+		// The Nix store path identifies the JDK libraries behind the launcher.
+		in.digest = cache.Key("java-runtime", []string{src, in.digest})
+	}
 	if repo, _ := splitRepository(name); repo != "" {
 		if r := repos[repo]; r != nil && r.SHA256 != "" {
 			if in.digest != r.SHA256 {

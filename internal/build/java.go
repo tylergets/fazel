@@ -268,13 +268,17 @@ func (a *analyzer) compileJava(l label, r *rule, srcs, runtime []string) (target
 	for i, file := range jars {
 		entries[i] = "${RUNPATH}" + shortPath(strings.TrimPrefix(file, a.binPrefix()))
 	}
+	flags := ""
+	if a == a.exec {
+		flags = "-XX:ErrorFile=/dev/stderr"
+	}
 	a.graph.Actions = append(a.graph.Actions, action{
 		Inputs: []string{javaStub}, Outputs: []string{base},
 		Text: &textAction{Substitutions: [][2]string{
 			{"%runfiles_manifest_only%", ""}, {"%workspace_prefix%", ws + "/"},
 			{"%javabin%", "JAVABIN=${JAVABIN:-${JAVA_RUNFILES}/" + javaRuntime + "/bin/java}"},
 			{"%needs_runfiles%", "1"}, {"%set_jacoco_metadata%", ""}, {"%set_jacoco_main_class%", ""},
-			{"%set_jacoco_java_runfiles_root%", ""}, {"%java_start_class%", main}, {"%jvm_flags%", ""},
+			{"%set_jacoco_java_runfiles_root%", ""}, {"%java_start_class%", main}, {"%jvm_flags%", flags},
 			{"%classpath%", `"` + strings.Join(entries, ":") + `"`},
 		}},
 	})

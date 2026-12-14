@@ -378,7 +378,7 @@ func analyze(targets []string, store cache.Store, stats *Stats, opts Options) (g
 	if err != nil {
 		return graph{}, err
 	}
-	keyParts := []string{"graph-v29", opts.Mode, opts.Command, os.Getenv("FAZEL_SCRIPT_SHELL"), ignoreDigest}
+	keyParts := []string{"graph-v30", opts.Mode, opts.Command, os.Getenv("FAZEL_SCRIPT_SHELL"), ignoreDigest}
 	if len(opts.Cxxopts) > 0 {
 		keyParts = append(keyParts, cache.Key("cxxopt", opts.Cxxopts))
 	}
@@ -714,6 +714,11 @@ func (a *analyzer) resolveRule(l label, r *rule) (target, error) {
 			}
 			tool.files = cfg.materialize(tool)
 			locations[dep] = tool.files
+			if len(tool.programs) == 1 {
+				// Executable targets may also export non-executable files,
+				// such as a java_binary's class JAR.
+				locations[dep] = tool.programs
+			}
 			tools = append(tools, tool.files...)
 			if len(tool.programs) == 1 && len(tool.runfiles) != 0 {
 				if run == nil {

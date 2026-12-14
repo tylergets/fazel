@@ -95,7 +95,7 @@ func (p project) usesPython() bool {
 }
 
 func (p project) compareExec() bool {
-	return p.usesPython() || p.src == flatbuffersProject.src || p.src == variablesProject.src || p.src == filtersProject.src || p.src == "EXEC_FIXTURE"
+	return p.usesPython() || p.src == flatbuffersProject.src || p.src == variablesProject.src || p.src == filtersProject.src || p.src == "EXEC_FIXTURE" || p.name == javaToolProject.name
 }
 
 func (p project) actions() int {
@@ -225,7 +225,7 @@ func (p project) scan(t testing.TB, root, workspace string) map[string]fingerpri
 			return err
 		}
 		if entry.IsDir() {
-			if p.src == javaProject.src && name == "external/rules_java~/toolchains/platformclasspath_classes" && filepath.Base(root) == "bazel-bin" {
+			if p.src == javaProject.src && name == "external/rules_java~/toolchains/platformclasspath_classes" {
 				// Bazel protects this tree artifact even from TempDir cleanup.
 				dir, err := filepath.EvalSymlinks(filepath.Join(root, name))
 				if err != nil {

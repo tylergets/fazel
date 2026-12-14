@@ -306,6 +306,10 @@ func (e *executor) stageInput(dir, name string, seen map[string]bool) error {
 			return err
 		}
 		e.staged.Add(1)
+		if name == javaBin && e.repos[javaRuntime] != nil {
+			// The launcher resolves libjli and the JVM relative to its real path.
+			return os.Symlink(e.repos.sourcePath(name), p)
+		}
 		if link {
 			src := in.producer.a.Inputs[0]
 			if err := e.stageInput(dir, src, seen); err != nil {

@@ -15,6 +15,38 @@ func BenchmarkJavaFootprint(b *testing.B) {
 	})
 }
 
+var javaToolProject = project{"Java generator", javaProject.src, []string{"//:second"}, 9}
+
+// Force a new consumer to execute with a restored launcher and JAR.
+func TestJavaTool(t *testing.T) {
+	s := setup(t)
+	p := javaToolProject
+	checkout := func() string {
+		dir := t.TempDir()
+		writeWorkspace(t, dir, map[string]string{
+			"MODULE.bazel": `bazel_dep(name = "rules_java", version = "7.11.1")`,
+			"BUILD": `load("@rules_java//java:defs.bzl", "java_binary")
+java_binary(name = "Generate", srcs = ["java/example/Generate.java"])
+[genrule(name = n, tools = [":Generate"], outs = [n + ".txt"],
+    cmd = "$(location :Generate) $@ > $@") for n in ["first", "second"]]`,
+			"java/example/Generate.java": `package example;
+public class Generate {
+    public static void main(String[] args) { System.out.println(args[0]); }
+}`,
+		})
+		return dir
+	}
+	ref := checkout()
+	s.bazel(t, ref, p.bazelTargets()...)
+	want := p.products(t, filepath.Join(ref, "bazel-bin"))
+	dir, cache := checkout(), t.TempDir()
+	s.build(t, checkout(), cache, "//:first")
+	if st := s.build(t, dir, cache, p.targets...); st.Restored != 4 || st.Executed != 1 {
+		t.Fatalf("expected only the second consumer to execute: %+v", st)
+	}
+	compareProducts(t, want, p.products(t, filepath.Join(dir, "fazel-bin")))
+}
+
 // A generated implementation can change without changing its interface.
 // Compare both versions with Bazel, including Turbine header JARs, jdeps
 // and the classpath in the launch script. Always run from a fresh tree.
