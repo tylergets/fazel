@@ -724,6 +724,21 @@ func (a *analyzer) resolveRule(l label, r *rule) (target, error) {
 			if err != nil {
 				return nil, err
 			}
+			if !runtime && r.outputGroup != "" && r.outputGroup != "default" {
+				groups, ok := t.providers["OutputGroupInfo"].(starlark.HasAttrs)
+				if !ok {
+					continue
+				}
+				value, _ := groups.Attr(r.outputGroup)
+				if value == nil {
+					continue
+				}
+				group, ok := value.(*fileSet)
+				if !ok {
+					return nil, fmt.Errorf("%s: expected depset for output group %s", dep, r.outputGroup)
+				}
+				t = target{defaults: group}
+			}
 			t.files = a.materialize(t)
 			locations[dep] = t.files
 			files = append(files, t.files...)

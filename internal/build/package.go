@@ -59,6 +59,8 @@ type rule struct {
 	proto                                            *protoAttrs
 	custom                                           *customRule
 	toolchainType                                    string
+	targetSettings                                   stringList
+	outputGroup                                      string
 	execConstraints, targetConstraints               stringList
 	packages                                         stringList
 }
@@ -115,6 +117,38 @@ func (r *rule) matchesPackage(pkg string) bool {
 }
 
 type stringList []string
+
+// Native label attributes also accept Label values from macros. Keep
+// their canonical repository so later resolution skips the caller's mapping.
+type labelText string
+
+func (l *labelText) Unpack(v starlark.Value) error {
+	switch item := v.(type) {
+	case labelValue:
+		*l = labelText(item.String())
+	case starlark.String:
+		*l = labelText(item)
+	default:
+		return fmt.Errorf("expected label, got %s", v.Type())
+	}
+	return nil
+}
+
+type labelList stringList
+
+func (sl *labelList) Unpack(v starlark.Value) error {
+	list, ok := v.(*starlark.List)
+	if !ok {
+		return fmt.Errorf("expected list, got %s", v.Type())
+	}
+	*sl = make(labelList, list.Len())
+	for i := range *sl {
+		if err := (*labelText)(&(*sl)[i]).Unpack(list.Index(i)); err != nil {
+			return fmt.Errorf("index %d: %w", i, err)
+		}
+	}
+	return nil
+}
 
 func (sl *stringList) Unpack(v starlark.Value) error {
 	list, ok := v.(*starlark.List)
@@ -535,12 +569,17 @@ func (p *loader) declare(_ *starlark.Thread, fn *starlark.Builtin, args starlark
 		r.selectErr = fmt.Errorf("%s is unsupported", r.kind)
 	case "constraint_value":
 		params = append(params, "constraint_setting", &r.actual)
+	case "constraint_setting":
+		params = append(params, "default_constraint_value?", &r.actual)
 	case "toolchain":
-		params = append(params, "toolchain", &r.actual, "toolchain_type", &r.toolchainType,
+		params = append(params, "toolchain", (*labelText)(&r.actual), "toolchain_type", (*labelText)(&r.toolchainType),
+			"target_settings?", (*labelList)(&r.targetSettings),
 			"exec_compatible_with?", &r.execConstraints, "target_compatible_with?", &r.targetConstraints)
 	case "genrule":
 		params = append(params, "toolchains?", &r.templateDeps)
 		params = append(params, "outs", &r.outs, "cmd?", &r.cmd, "cmd_bash?", &bash, "cmd_bat?", &bat, "tools?", &r.tools, "executable?", &r.executable, "message?", &message, "output_to_bindir?", &bindir)
+	case "filegroup":
+		params = append(params, "output_group?", &r.outputGroup)
 	case "alias":
 		var deprecation string
 		params = append(params, "actual", &r.actual, "deprecation?", &deprecation)
@@ -605,7 +644,7 @@ func (p *loader) declare(_ *starlark.Thread, fn *starlark.Builtin, args starlark
 		params = append(params, r.cc.params()...)
 	}
 	if r.kind != "alias" && r.kind != "test_suite" && r.kind != "java_import" && r.kind != "cc_proto_library" {
-		params = append(params, "srcs?", &r.srcs)
+		params = append(params, "srcs?", (*labelList)(&r.srcs))
 	}
 	if r.isTest() {
 		var flaky, shards starlark.Value
@@ -683,6 +722,9 @@ func (p *loader) add(name string, r *rule) error {
 func (p *loader) condition(l label) (bool, error) {
 	var seen map[label]bool
 	for {
+		if repo, pkg := splitRepository(l.pkg); repo == "platforms" || repo == "platforms~" {
+			return platformMatches("@platforms//" + pkg + ":" + l.name), nil
+		}
 		conditions, rules := p.conditions, p.rules
 		if l.pkg != p.pkg {
 			f, err := p.a.load(l.pkg)
@@ -697,6 +739,29 @@ func (p *loader) condition(l label) (bool, error) {
 		r := rules[l.name]
 		if r == nil && l.pkg == p.pkg {
 			return false, fmt.Errorf("%w %s", errForwardCondition, l)
+		}
+		if r != nil && r.kind == "constraint_value" {
+			// The host platform has no explicit value for custom settings.
+			setting, err := p.a.parseLabel(l.pkg, r.actual)
+			if err != nil {
+				return false, err
+			}
+			if setting.pkg != l.pkg {
+				f, err := p.a.load(setting.pkg)
+				if err != nil {
+					return false, err
+				}
+				rules = f.rules
+			}
+			def := rules[setting.name]
+			if def == nil || def.kind != "constraint_setting" {
+				return false, fmt.Errorf("%w %s", errForwardCondition, setting)
+			}
+			if def.actual == "" {
+				return false, nil
+			}
+			value, err := p.a.parseLabel(setting.pkg, def.actual)
+			return value == l, err
 		}
 		if r == nil || r.kind != "alias" || seen[l] {
 			return false, fmt.Errorf("unknown or cyclic select condition %s", l)
@@ -717,16 +782,17 @@ func (p *loader) condition(l label) (bool, error) {
 // the consuming BUILD file. Preserve concatenation until the rule uses it.
 type selectExpr struct {
 	*starlarkstruct.Struct
+	op          syntax.Token
 	choices     *starlark.Dict
 	message     string
 	left, right starlark.Value
 }
 
 func (e *selectExpr) Binary(op syntax.Token, other starlark.Value, side starlark.Side) (starlark.Value, error) {
-	if op != syntax.PLUS {
+	if op != syntax.PLUS && op != syntax.PIPE {
 		return nil, nil
 	}
-	out := &selectExpr{Struct: record("select", nil), left: e, right: other}
+	out := &selectExpr{Struct: record("select", nil), op: op, left: e, right: other}
 	if side == starlark.Right {
 		out.left, out.right = out.right, out.left
 	}
@@ -747,7 +813,7 @@ func (e *selectExpr) resolve(p *loader) (starlark.Value, error) {
 			values[i] = value
 		}
 	}
-	return starlark.Binary(syntax.PLUS, values[0], values[1])
+	return starlark.Binary(e.op, values[0], values[1])
 }
 
 func (p *loader) builtin(thread *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {

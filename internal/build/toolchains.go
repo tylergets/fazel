@@ -263,6 +263,7 @@ func (a *analyzer) registeredToolchain(parent, text string, want label) (starlar
 		}
 		slices.Sort(names)
 	}
+candidate:
 	for _, name := range names {
 		l.name = name
 		rule := f.rules[name]
@@ -275,6 +276,20 @@ func (a *analyzer) registeredToolchain(parent, text string, want label) (starlar
 		}
 		if typ != want || !compatible(rule.execConstraints) || !compatible(rule.targetConstraints) {
 			continue
+		}
+		for _, text := range rule.targetSettings {
+			setting, err := a.parseLabel(l.pkg, text)
+			if err != nil {
+				return nil, err
+			}
+			p := loader{a: a, pkg: l.pkg, conditions: f.conditions, rules: f.rules}
+			matches, err := p.condition(setting)
+			if err != nil {
+				return nil, err
+			}
+			if !matches {
+				continue candidate
+			}
 		}
 		t, err := a.resolve(l, l.pkg)
 		if err != nil {

@@ -54,6 +54,60 @@ consume(name="invalid", dep=":empty", out="bad")`,
 	}
 }
 
+// A filegroup requests only a named output; its contents depend on the
+// selected toolchain and the order and values of configured dictionary keys.
+func TestConfiguredOutputGroup(t *testing.T) {
+	s := setup(t)
+	t.Setenv("USE_BAZEL_VERSION", "9.3.3")
+	// Use the same pinned transitive toolchains as the rules_js workspace.
+	module, err := os.ReadFile(filepath.Join(os.Getenv(vitestSDKProject.src), "MODULE.bazel"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	files := map[string]string{
+		"MODULE.bazel": string(module) + "\n" + `register_toolchains("//:optimized", "//:fallback")`,
+		"defs.bzl": `def _impl(ctx):
+    return [platform_common.ToolchainInfo(mode = ctx.label.name)]
+tool = rule(implementation = _impl)
+
+def _manifest(ctx):
+    out = ctx.actions.declare_file("manifest.txt")
+    unused = ctx.actions.declare_file("unused")
+    entries = [dep.label.name + "=" + alias for dep, alias in ctx.attr.deps.items()]
+    ctx.actions.write(out, ctx.toolchains["//:type"].mode + ":" + ",".join(entries))
+    ctx.actions.write(unused, "not requested")
+    return [DefaultInfo(files = depset([unused])), OutputGroupInfo(index = depset([out]))]
+manifest = rule(implementation = _manifest, attrs = {"deps": attr.label_keyed_string_dict()}, toolchains = ["//:type"])
+
+def export_index():
+    native.filegroup(name = "index", srcs = [Label("//:manifest")], output_group = "index")`,
+		"BUILD": `load(":defs.bzl", "export_index", "manifest", "tool")
+toolchain_type(name = "type")
+tool(name = "fast")
+tool(name = "normal")
+config_setting(name = "opt", values = {"compilation_mode": "opt"})
+toolchain(name = "optimized", toolchain_type = ":type", toolchain = ":fast", target_settings = [":opt"])
+toolchain(name = "fallback", toolchain_type = ":type", toolchain = ":normal")
+constraint_setting(name = "flavor", default_constraint_value = ":base")
+constraint_value(name = "base", constraint_setting = ":flavor")
+filegroup(name = "first")
+filegroup(name = "second")
+manifest(name = "manifest", deps = {":second": "b"} | select({":base": {":first": "a"}, "//conditions:default": {}}))
+export_index()`,
+	}
+	local := t.TempDir()
+	for _, mode := range []string{"fastbuild", "opt"} {
+		dir, ref := vitestSDKProject.checkout(t), vitestSDKProject.checkout(t)
+		writeWorkspace(t, dir, files)
+		writeWorkspace(t, ref, files)
+		args := []string{"--compilation_mode=" + mode, "//:index"}
+		run(t, ref, os.Getenv("BAZEL_9"), bazel9Args(t.TempDir(), "build", args...)...)
+		s.build(t, dir, local, args...)
+		p := project{name: "named output group", count: 1}
+		compareProducts(t, p.products(t, filepath.Join(ref, "bazel-bin")), p.products(t, filepath.Join(dir, "fazel-bin")))
+	}
+}
+
 const layers, width = 128, 16
 
 // Each layer consumes the previous layer through overlapping diamonds.

@@ -215,8 +215,26 @@ func (a *analyzer) parseLabel(pkg, text string) (label, error) {
 // Repository attribute labels need canonical names, but unused default
 // tools (for example pnpm when lockfile updates are off) need no sources.
 func (a *analyzer) parseLabelMode(pkg, text string, lazy bool) (label, error) {
-	if strings.HasPrefix(text, "@@//") {
-		return parseLabel("", text[2:])
+	if raw, canonical := strings.CutPrefix(text, "@@"); canonical {
+		name, rest, ok := strings.Cut(raw, "//")
+		if !ok || name != "" && (!validPath(name) || strings.ContainsAny(name, "/@")) {
+			return label{}, fmt.Errorf("invalid canonical label %q", text)
+		}
+		l, err := parseLabel("", "//"+rest)
+		if err != nil || name == "" {
+			return l, err
+		}
+		if !lazy {
+			r, err := a.resolver()
+			if err != nil {
+				return label{}, err
+			}
+			if _, err := r.materialize(name, name); err != nil {
+				return label{}, err
+			}
+		}
+		l.pkg = path.Join("external", name, l.pkg)
+		return l, nil
 	}
 	if !strings.HasPrefix(text, "@") && !strings.HasPrefix(text, "//") {
 		return parseLabel(pkg, text)

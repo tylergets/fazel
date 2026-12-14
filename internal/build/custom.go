@@ -33,6 +33,7 @@ type inputAttr struct {
 	cfg        *transition
 	kind       string
 	labels     []starlark.Value
+	aliases    []starlark.Value // label_keyed_string_dict values in label order
 	exec       bool
 	required   []*provider
 }
@@ -324,9 +325,6 @@ func (p *loader) defineRule(thread *starlark.Thread, _ *starlark.Builtin, args s
 		kind, _ := attr.Attr("kind")
 		exec, _ := attr.Attr("exec")
 		f := field{name: name, kind: string(kind.(starlark.String)), exec: bool(exec.Truth())}
-		if f.kind == "label_keyed_string_dict" {
-			f.unsupported = f.kind
-		}
 		if v, _ := attr.Attr("nonempty"); v != nil {
 			f.nonempty = true
 		}
@@ -336,6 +334,9 @@ func (p *loader) defineRule(thread *starlark.Thread, _ *starlark.Builtin, args s
 			}
 		}
 		if tr, _ := attr.Attr("transition"); tr != nil {
+			if f.kind == "label_keyed_string_dict" {
+				f.unsupported = "transition on label_keyed_string_dict"
+			}
 			f.cfg = tr.(*transition)
 			hasTransition = true
 		}
@@ -403,9 +404,6 @@ func (p *loader) defineRule(thread *starlark.Thread, _ *starlark.Builtin, args s
 		if len(args) != 0 {
 			return nil, fmt.Errorf("rules require named arguments")
 		}
-		if len(fragments) > 0 {
-			return nil, fmt.Errorf("unsupported rule fragments %v", fragments)
-		}
 		c := &customRule{defPkg: defPkg, impl: impl, cfg: cfg, toolchains: toolchains, provides: provides, values: starlark.StringDict{}, inputs: map[string]inputAttr{}}
 		r := &rule{kind: "custom", custom: c, visibility: p.visibility, executable: executable || test}
 		if test {
@@ -438,6 +436,12 @@ func (p *loader) defineRule(thread *starlark.Thread, _ *starlark.Builtin, args s
 		}
 		if err := starlark.UnpackArgs(fn.Name(), args, kwargs, params...); err != nil {
 			return nil, err
+		}
+		// A toolchain registration package may also declare unrelated
+		// validation targets. Only requested targets need their fragments.
+		if len(fragments) > 0 {
+			r.selectErr = fmt.Errorf("unsupported rule fragments %v", fragments)
+			return starlark.None, p.add(r.name, r)
 		}
 		if r.executable {
 			c.values["testonly"] = starlark.Bool(test || testonly != nil && bool(testonly.Truth()))
@@ -514,7 +518,7 @@ func (p *loader) defineRule(thread *starlark.Thread, _ *starlark.Builtin, args s
 			}
 			c.values[name] = val
 			switch f.kind {
-			case "label", "files", "executable", "label_list":
+			case "label", "files", "executable", "label_list", "label_keyed_string_dict":
 				in := inputAttr{kind: f.kind, exec: f.exec, required: f.required, cfg: f.cfg, extensions: f.extensions, aspects: f.aspects}
 				var items starlark.Iterable = starlark.Tuple{val}
 				if f.kind == "label_list" {
@@ -523,6 +527,18 @@ func (p *loader) defineRule(thread *starlark.Thread, _ *starlark.Builtin, args s
 						return nil, fmt.Errorf("%s requires a list of labels", name)
 					}
 					items = list
+				} else if f.kind == "label_keyed_string_dict" {
+					dict, ok := val.(*starlark.Dict)
+					if !ok {
+						return nil, fmt.Errorf("%s requires a label-keyed dictionary", name)
+					}
+					for _, pair := range dict.Items() {
+						if _, ok := starlark.AsString(pair[1]); !ok {
+							return nil, fmt.Errorf("%s must map labels to strings", name)
+						}
+						in.aliases = append(in.aliases, pair[1])
+					}
+					items = dict
 				}
 				for item := range starlark.Elements(items) {
 					switch item.(type) {
@@ -531,7 +547,7 @@ func (p *loader) defineRule(thread *starlark.Thread, _ *starlark.Builtin, args s
 						// Resolve it only if this target is actually requested.
 						in.labels = append(in.labels, item)
 					case starlark.NoneType:
-						if f.kind == "label_list" {
+						if f.kind == "label_list" || f.kind == "label_keyed_string_dict" {
 							return nil, fmt.Errorf("%s requires labels", name)
 						}
 					default:
@@ -762,7 +778,23 @@ func (a *analyzer) resolveCustom(l label, r *rule) (target, error) {
 					}
 				}
 			}
-			if in.kind == "label_list" || in.cfg != nil {
+			if in.kind == "label_keyed_string_dict" {
+				// Preserve the caller's order while replacing label keys with
+				// configured targets. Different spellings can name one target.
+				dict := starlark.NewDict(len(deps))
+				seen := make(map[label]bool, len(deps))
+				for i, value := range deps {
+					dep := value.(*dependency)
+					if seen[dep.label] {
+						return target{}, fmt.Errorf("%s: duplicate label %s", key, dep)
+					}
+					seen[dep.label] = true
+					if err := dict.SetKey(dep, in.aliases[i]); err != nil {
+						return target{}, err
+					}
+				}
+				c.values[key] = dict
+			} else if in.kind == "label_list" || in.cfg != nil {
 				c.values[key] = starlark.NewList(deps)
 			} else if len(deps) == 1 {
 				c.values[key] = deps[0]
