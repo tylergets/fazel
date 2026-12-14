@@ -297,7 +297,15 @@ func (a *analyzer) matches(g graph) bool {
 		}
 		// Check the old mappings independently. A changed override must not
 		// leave cached package contents behind for the subsequent analysis.
-		a = newAnalyzer(&analysisState{graph: g, ignored: a.ignored}, a.opts)
+		check := newAnalyzer(&analysisState{graph: g, ignored: a.ignored}, a.opts)
+		// Analysis already read the requested BUILD files for the graph key.
+		// A cached repository mapping can only change external paths.
+		for pkg, f := range a.files {
+			if !strings.HasPrefix(pkg, "external/") {
+				check.files[pkg] = f
+			}
+		}
+		a = check
 		for key, digest := range g.RepoEnv {
 			if environmentKey(key) != digest {
 				return false

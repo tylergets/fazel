@@ -50,7 +50,10 @@ func encodeGraph(g graph) ([]byte, error) {
 	}
 	for i := range g.Actions {
 		a := &g.Actions[i]
-		compile := len(a.Args) > 0 && a.Run == nil && (a.Args[0] == "gcc" || a.Args[0] == "ar" || strings.HasSuffix(a.Args[0], "/bin/java"))
+		// Descriptor and language generators repeat the same transitive
+		// sources and import mappings, especially in large proto diamonds.
+		compile := len(a.Args) > 0 && a.Run == nil && (a.Args[0] == "gcc" || a.Args[0] == "ar" ||
+			strings.HasSuffix(a.Args[0], "/bin/java") || strings.HasSuffix(a.Args[0], "/protoc"))
 		literal := a.Text != nil && len(a.Text.Content) >= largeLiteral
 		if (compile || literal) && record.Commands == nil && record.Literals == nil {
 			record.Actions = slices.Clone(g.Actions)
