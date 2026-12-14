@@ -101,6 +101,17 @@ chmod u+w "$demo/generator"
 (cd "$demo/generator" && "$fazel" run //generating_code:c_maybe)
 ```
 
+The same checkout has a [provider example](https://github.com/bazelbuild/examples/tree/b3cd1925b9623075a53a45cb82fc4df045d64275/rules/depsets)
+that loads `py_binary` from `rules_python` 0.25.0. Two libraries share a
+dependency. Their custom provider passes seven files to the Python compiler,
+with each shared file included once. Two more rules sum values from their
+dependencies using mandatory and optional providers.
+
+```sh
+(cd "$demo/generator" && "$fazel" build --stats //depsets:d //mandatory_provider:n //optional_provider:n)
+cat "$demo/generator/fazel-bin/depsets/d.out"
+```
+
 Two unmodified [Bzlmod examples](https://github.com/bazelbuild/examples/tree/c511c5d8659148c4d6ef715f24864c90cc25a6ab/bzlmod)
 use their own `MODULE.bazel` files. One imports two checksummed CSV files
 through module extensions, a local module and a repository alias. The other
@@ -135,6 +146,15 @@ These are three-run medians at `2824988` in fresh workspaces, with Bazel
 | --- | ---: | ---: | ---: | ---: |
 | FlatBuffers | 14.893 s | 18.496 s | 26 ms | 3.353 s |
 | Python enum generator and consumers | 331 ms | 3.870 s | 5 ms | 3.613 s |
+
+The [provider benchmarks](PROVIDERS_BENCHMARKS.md) took **127 ms cold and
+6 ms warm** for the three upstream examples. A separate synthetic graph
+uses the same library rule across 128 packages. Fazel keeps the dependency
+graph until a consumer needs an ordered file list. For the final action,
+staging 2,048 inputs in parallel reduced median execution from 237 to 218 ms
+and cold wall time from 305 to 290 ms. Warm wall time was 14 ms in both
+three-run samples (`ffa0a84` and `ab9c629`). Bazel took 3.408 s cold and
+3.024 s warm in the second sample. Run `./scripts/benchmark.sh --providers 3`.
 
 The [generated header benchmark](HEADERS_BENCHMARKS.md) adds a synthetic
 library with 256 C++ sources, 1,024 checked-in headers and one header from
@@ -228,9 +248,9 @@ With this file in `docs/BUILD`, `fazel build //docs:manual` writes
 | `.bzl` macros, `native`, `glob`, `package`, `exports_files`, `alias`, `local_repository`, offline WORKSPACE `http_archive` | General WORKSPACE macros and network fetches |
 | `bazel_dep`, local registry version selection, `local_path_override`, `use_extension`, `use_repo` and offline `http_file` | Multiple compatibility levels, version overrides and extension tags |
 | Explicit `register_toolchains` labels, Linux x86-64 constraints, `ToolchainInfo` and `ctx.toolchains` | Toolchain patterns and cross-compilation |
-| Custom `rule` implementations with `attr.label`, `attr.label_list`, `attr.output`, `attr.output_list`, `DefaultInfo(files=…)` and direct file depsets | Custom providers, aspects and transitive depsets |
+| Custom `rule` implementations with label, output, string and integer attributes, custom `provider` fields, `DefaultInfo(files=…)` and transitive file depsets | Applying aspects, provider initializers, non-file depsets and orders other than default and postorder |
 | `ctx.actions.write`, `expand_template`, `declare_file`, `run_shell`, `run`, `args().add` and `add_all` | Parameter files, tree artifacts and full action APIs |
-| Native `py_binary`, `py_library` and `py_test` with local Python 3 and Bazel 7's launcher | Python toolchain downloads, zip launchers and full `rules_python` support |
+| Native `py_binary`, `py_library` and `py_test` with local Python 3, Bazel 7's launcher and the `rules_python` 0.25.0 `py_binary` macro | Custom Python runtimes, zip launchers and full `rules_python` support |
 | `cc_library`, `cc_binary`, `cc_test` with Nix GCC; `--cxxopt`, `-c fastbuild`, `-c opt`, `-c dbg` | Custom C++ toolchains and full C++ rule attributes |
 | `filegroup`, multi-output `genrule`, `tools`, `cmd_bash`, `$(location)`, `$(execpath)`, `$(rootpath)`, `$(rlocationpath)` | Complete Make variable expansion |
 | Shell rules, `test_suite`, cross-package `config_setting`, `select` and the default Linux exec transition | Custom transitions, package groups and other language rulesets |
@@ -335,6 +355,8 @@ nix develop -c go test -count=1 -v ./...          # Run tests with verbose outpu
 ./scripts/benchmark.sh 20                         # Regenerate BENCHMARKS.md
 ./scripts/benchmark.sh --upstream 3               # Upstream projects and generators
 ./scripts/benchmark.sh --registry 3               # RE2 with transitive Bzlmod dependencies
+./scripts/benchmark.sh --exec 3                   # Target and exec generators
+./scripts/benchmark.sh --providers 3              # Provider examples and 2,048 libraries
 nix develop -c go test -run '^$' -bench '^BenchmarkMemory$' -benchtime=3x ./integration
 nix develop -c go test -run '^$' -bench '^BenchmarkSources$' -benchtime=5x ./integration
 ```
