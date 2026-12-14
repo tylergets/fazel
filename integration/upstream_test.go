@@ -23,14 +23,14 @@ type project struct {
 }
 
 var upstreamProjects = []project{
-	{"RE2 2022-06-01", "RE2_SRC", []string{"//:all"}, 29},
+	{"RE2 2022-06-01", "RE2_SRC", []string{"//:all"}, 82},
 	// //:dictionary refers to a missing dictionary.bin in the release.
 	// Select all five C/C++ targets explicitly, including the header library.
-	{"Brotli 1.1.0", "BROTLI_SRC", []string{"//:brotli_inc", "//:brotlicommon", "//:brotlidec", "//:brotlienc", "//:brotli"}, 7},
+	{"Brotli 1.1.0", "BROTLI_SRC", []string{"//:brotli_inc", "//:brotlicommon", "//:brotlidec", "//:brotlienc", "//:brotli"}, 39},
 	flatbuffersProject,
-	{"Bazel Skylib 1.4.2", "SKYLIB_SRC", []string{"//tests/expand_template:filled_template", "//tests/expand_template:test"}, 3},
+	{"Bazel Skylib 1.4.2", "SKYLIB_SRC", []string{"//tests/expand_template:filled_template", "//tests/expand_template:test"}, 4},
 	{"Bazel rule examples c511c5d", "EXAMPLES_SRC", []string{"//actions_write:hello", "//implicit_output:build_hash", "//predeclared_outputs:animal_hashes", "//shell_command:all"}, 8},
-	{"Bazel runfiles 7.6.0", "BAZEL_SRC", []string{"//tools/cpp/runfiles:srcs_for_embedded_tools", "//tools/cpp/runfiles:runfiles"}, 4},
+	{"Bazel runfiles 7.6.0", "BAZEL_SRC", []string{"//tools/cpp/runfiles:srcs_for_embedded_tools", "//tools/cpp/runfiles:runfiles"}, 5},
 	{"rules_nodejs 6.3.3 fixture", "RULES_NODE_SRC", []string{"//packages/runfiles/test:_test_fixture.md.generated_file_suffix"}, 1},
 	{"Bzlmod data c511c5d", "MODULE_DATA_SRC", []string{"//:all"}, 2},
 	{"Bzlmod toolchain c511c5d", "MODULE_SHELL_SRC", []string{"//:get_sh_path"}, 1},
@@ -58,8 +58,11 @@ func (p project) compareExec() bool {
 	return p.usesPython() || p.src == flatbuffersProject.src || p.src == "EXEC_FIXTURE"
 }
 
-func (p project) compareObjects() bool {
-	return p.src == registryProject.src || p.src == loggingProject.src || p.compareExec()
+func (p project) actions() int {
+	if p.name == generatorProject.name || p.src == "BAZEL_SRC" {
+		return p.count - 1 // two generated sources share one action
+	}
+	return p.count
 }
 
 func (p project) buildArgs() []string {
@@ -107,7 +110,7 @@ func (p project) checkout(t testing.TB) string {
 	return dir
 }
 
-// Include compiler objects for the registry and dual-configuration workloads.
+// Include compiler objects even when they are folded into a library or binary.
 // Exclude virtual include trees, link parameters and workspace-specific runfiles.
 type fingerprint struct {
 	hash [32]byte
@@ -146,18 +149,12 @@ func (p project) products(t testing.TB, root string) map[string]fingerprint {
 func (p project) scan(t testing.TB, root string) map[string]fingerprint {
 	t.Helper()
 	files := map[string]fingerprint{}
-	objects := p.compareObjects()
 	err := fs.WalkDir(os.DirFS(root), ".", func(name string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
 		if entry.IsDir() {
-			switch entry.Name() {
-			case "_objs":
-				if !objects {
-					return fs.SkipDir
-				}
-			case "_solib_k8", "_virtual_includes":
+			if entry.Name() == "_solib_k8" || entry.Name() == "_virtual_includes" {
 				return fs.SkipDir
 			}
 			if strings.HasSuffix(name, ".runfiles") {
@@ -165,7 +162,7 @@ func (p project) scan(t testing.TB, root string) map[string]fingerprint {
 			}
 			return nil
 		}
-		if objects && strings.HasSuffix(name, ".d") {
+		if strings.HasSuffix(name, ".d") && strings.Contains("/"+name, "/_objs/") {
 			return nil // Bazel's compiler dependency manifests
 		}
 		if strings.HasSuffix(name, ".params") || strings.HasSuffix(name, ".repo_mapping") || strings.HasSuffix(name, ".runfiles_manifest") {
@@ -210,9 +207,9 @@ genrule(name="paths", outs=["paths.txt"], cmd="echo $(BINDIR) $(@D) $@ > $@")`,
 	}
 	for _, mode := range []string{"dbg", "opt"} {
 		t.Run(mode, func(t *testing.T) {
-			p := project{name: mode, count: 4}
+			p := project{name: mode, count: 6}
 			if mode == "opt" {
-				p.count++ // separate PIC archive
+				p.count += 2 // separate PIC object and archive
 			}
 			ref, dir := t.TempDir(), t.TempDir()
 			writeWorkspace(t, ref, files)
@@ -236,7 +233,7 @@ func TestUpstream(t *testing.T) {
 			for _, warm := range []bool{false, true} {
 				dir := p.checkout(t)
 				st := s.build(t, dir, cacheDir, p.buildArgs()...)
-				if st.Hit != warm || (warm && (st.Executed != 0 || st.Restored == 0)) {
+				if st.Hit != warm || st.Restored+st.Executed != p.actions() || (warm && st.Executed != 0) || (!warm && st.Restored != 0) {
 					t.Fatalf("warm=%v: %+v", warm, st)
 				}
 				compareProducts(t, want, p.products(t, filepath.Join(dir, "fazel-bin")))
@@ -246,15 +243,9 @@ func TestUpstream(t *testing.T) {
 				}
 				switch p.src {
 				case "MODULE_LOGGING_SRC":
-					if st.Restored != p.count {
-						t.Fatalf("incomplete glog build restore: %+v", st)
-					}
 					run(t, dir, filepath.Join(dir, "fazel-bin", "main"))
 				case "MODULE_GENERATORS_SRC":
 					if p.name == providersProject.name {
-						if st.Restored != p.count {
-							t.Fatalf("unexpected provider actions: %+v", st)
-						}
 						// a_impl.foo reaches d via both b and c. A source change
 						// should invalidate only the consuming Python action.
 						other := p.checkout(t)
@@ -295,9 +286,6 @@ func TestUpstream(t *testing.T) {
 					}
 					compareProducts(t, p.products(t, changed), p.products(t, filepath.Join(dir, "fazel-bin")))
 				case "MODULE_RE2_SRC":
-					if st.Restored != p.count {
-						t.Fatalf("incomplete registry build restore: %+v", st)
-					}
 					run(t, dir, s.binary, "test", "--cache-dir", cacheDir, "--cxxopt=-include", "--cxxopt=cstdint", "//:re2_test")
 				case "MODULE_SHELL_SRC":
 					t.Setenv("MY_SHELL_BIN_PATH", "/other/shell")
@@ -368,13 +356,13 @@ int main() { return !RE2::FullMatch("fazel", "[a-z]+"); }`,
 		}
 		return dir
 	}
-	p := project{name: "external RE2", count: 1}
+	p := project{name: "external RE2", count: 24}
 	want := p.products(t, s.bazel(t, checkout(), "--dynamic_mode=off", "//:match"))
 	cache := t.TempDir()
 	for _, warm := range []bool{false, true} {
 		dir := checkout()
 		st := s.build(t, dir, cache, "//:match")
-		if st.Hit != warm || warm && (st.Executed != 0 || st.Restored < 2) {
+		if st.Hit != warm || warm && (st.Executed != 0 || st.Restored != p.actions()) {
 			t.Fatalf("warm=%v: %+v", warm, st)
 		}
 		compareProducts(t, want, p.products(t, filepath.Join(dir, "fazel-bin")))
@@ -461,14 +449,8 @@ func benchmarkProjects(b *testing.B, projects []project, scope string) {
 						if json.Unmarshal(log, &st) != nil || st.Hit != (tier == 1) || (st.Executed == 0) != (tier == 1) || (st.Restored > 0) != (tier == 1) {
 							b.Fatalf("unexpected Fazel action summary: %s", log)
 						}
-						if p.compareObjects() {
-							actions := p.count
-							if p.name == generatorProject.name {
-								actions-- // both generated sources share one action
-							}
-							if st.Restored+st.Executed != actions {
-								b.Fatalf("incomplete %s build: %s", p.name, log)
-							}
+						if st.Restored+st.Executed != p.actions() {
+							b.Fatalf("incomplete %s build: %s", p.name, log)
 						}
 						row.faz = append(row.faz, elapsed)
 						row.analysis = append(row.analysis, time.Duration(st.Analysis)*time.Microsecond)
@@ -593,10 +575,10 @@ const loggingScope = `- The unmodified bazelbuild/examples b3cd192 project uses 
 `
 
 const upstreamScope = `- RE2: the full root package (//:all), including 20 test binaries, the benchmark
-  executable and four libraries in both static and shared form.
+  executable, four libraries in both static and shared form and 53 objects.
 - Brotli: the CLI and all four C library targets, including one header-only
   library. The release's separate dictionary filegroup references a missing
-  dictionary.bin and is excluded from both builds.
+  dictionary.bin and is excluded from both builds. We compare all 32 objects.
 - Both Bzlmod examples use complete, unmodified project directories, including
   MODULE.bazel, with Bazel 7.6.0 selected via USE_BAZEL_VERSION. The data
   example imports two CSVs through module extensions and a local override.
@@ -608,7 +590,7 @@ const upstreamScope = `- RE2: the full root package (//:all), including 20 test 
   name to avoid fetching unrelated development SDKs. No replacement rules.
 - FlatBuffers builds the schema compiler in both target and exec configurations
   and uses its flatbuffer_cc_library macro to generate two headers.
-- Bazel's runfiles package produces two rewritten sources and two libraries.
+- Bazel's runfiles package produces two rewritten sources, an object and two libraries.
   The rules_nodejs genrule is a small startup and cache baseline, not a Node build.
 - Skylib's expand_template rule writes YAML and a header consumed by a C++
   test. Bazel classifies template expansion as internal, so its disk hits
