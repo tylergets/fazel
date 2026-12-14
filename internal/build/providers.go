@@ -90,6 +90,9 @@ func (d *dependency) Attr(name string) (starlark.Value, error) {
 }
 
 func (d *dependency) Get(key starlark.Value) (starlark.Value, bool, error) {
+	if key == defaultInfoBuiltin {
+		return record("DefaultInfo", starlark.StringDict{"files": d.files}), true, nil
+	}
 	p, ok := key.(*provider)
 	if !ok {
 		return nil, false, fmt.Errorf("expected a provider, got %s", key.Type())

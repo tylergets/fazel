@@ -127,7 +127,7 @@ func (a *analyzer) newLoader(pkg string) *loader {
 	env["attr"] = attributes
 	env["provider"] = starlark.NewBuiltin("provider", defineProvider)
 	env["depset"] = starlark.NewBuiltin("depset", newFileSet)
-	env["DefaultInfo"] = starlark.NewBuiltin("DefaultInfo", defaultInfo)
+	env["DefaultInfo"] = defaultInfoBuiltin
 	env["Label"] = starlark.NewBuiltin("Label", p.labelValue)
 	env["cc_common"] = starlarkstruct.FromStringDict(starlark.String("cc_common"), nil)
 	env["platform_common"] = platformCommon

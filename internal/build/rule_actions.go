@@ -35,6 +35,8 @@ func (f *ruleFile) Attr(name string) (starlark.Value, error) {
 	return nil, nil
 }
 
+var defaultInfoBuiltin = starlark.NewBuiltin("DefaultInfo", defaultInfo)
+
 func defaultInfo(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 	var files *fileSet
 	if err := starlark.UnpackArgs("DefaultInfo", args, kwargs, "files", &files); err != nil {

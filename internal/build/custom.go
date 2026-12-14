@@ -34,6 +34,17 @@ func (labelValue) Type() string            { return "Label" }
 func (labelValue) Freeze()                 {}
 func (labelValue) Truth() starlark.Bool    { return true }
 func (v labelValue) Hash() (uint32, error) { return starlark.String(v.String()).Hash() }
+func (labelValue) AttrNames() []string     { return []string{"name", "package"} }
+func (v labelValue) Attr(name string) (starlark.Value, error) {
+	switch name {
+	case "name":
+		return starlark.String(v.name), nil
+	case "package":
+		_, pkg := splitRepository(v.pkg)
+		return starlark.String(pkg), nil
+	}
+	return nil, nil
+}
 
 func (p *loader) labelValue(thread *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 	var text string
@@ -145,6 +156,9 @@ func (p *loader) defineRule(_ *starlark.Thread, _ *starlark.Builtin, args starla
 		f := field{name: name, kind: string(kind.(starlark.String)), exec: bool(exec.Truth())}
 		if providers, _ := attr.Attr("providers"); providers != nil {
 			for item := range providers.(*starlark.List).Elements() {
+				if item == defaultInfoBuiltin {
+					continue // all configured targets supply DefaultInfo
+				}
 				provider, ok := item.(*provider)
 				if !ok {
 					return nil, fmt.Errorf("expected a list of providers on %s", name)
@@ -392,11 +406,10 @@ func (a *analyzer) resolveCustom(l label, r *rule) (target, error) {
 	if err != nil {
 		return target{}, err
 	}
-	_, pkg := splitRepository(l.pkg)
 	ctx := record("ctx", starlark.StringDict{
 		"attr": record("attr", c.values), "file": record("file", inputs), "outputs": record("outputs", outputs),
 		"files": &filesByAttr, "executable": record("executable", executables),
-		"label":      record("Label", starlark.StringDict{"name": starlark.String(l.name), "package": starlark.String(pkg)}),
+		"label":      labelValue{l},
 		"toolchains": toolchains,
 		"actions":    actions.builtins(),
 	})
