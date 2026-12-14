@@ -42,6 +42,10 @@ var registryProject = project{"RE2 2023-09-01 + Abseil + GoogleTest", "MODULE_RE
 var generatorProject = project{"Bazel enum generator b3cd192", "MODULE_GENERATORS_SRC",
 	[]string{"//generating_code:all", "//generating_code/gen:enum_maker"}, 6}
 
+func (p project) usesPython() bool {
+	return p.src == generatorProject.src || p.src == "MODULE_FANOUT_SRC"
+}
+
 func (p project) buildArgs() []string {
 	if p.src == registryProject.src {
 		// Abseil 20230802.0 uses uintptr_t without including cstdint on GCC 16.
@@ -55,7 +59,7 @@ func (p project) bazelTargets() []string {
 	if p.src == "EXAMPLES_SRC" {
 		args = append(args, "--shell_executable="+os.Getenv("EXAMPLES_SHELL"))
 	}
-	if p.src == generatorProject.src {
+	if p.usesPython() {
 		// Select the pinned local interpreter instead of downloading Python.
 		args = append(args, "--extra_toolchains=@bazel_tools//tools/python:autodetecting_toolchain",
 			"--noincompatible_use_python_toolchains", "--python_path="+os.Getenv("FAZEL_PYTHON"))
@@ -103,7 +107,7 @@ func (p project) products(t testing.TB, root string) map[string]fingerprint {
 		if entry.IsDir() {
 			switch entry.Name() {
 			case "_objs":
-				if p.src != registryProject.src && p.src != generatorProject.src {
+				if p.src != registryProject.src && !p.usesPython() {
 					return fs.SkipDir
 				}
 			case "_solib_k8", "_virtual_includes":
@@ -114,7 +118,7 @@ func (p project) products(t testing.TB, root string) map[string]fingerprint {
 			}
 			return nil
 		}
-		if (p.src == registryProject.src || p.src == generatorProject.src) && strings.HasSuffix(name, ".d") {
+		if (p.src == registryProject.src || p.usesPython()) && strings.HasSuffix(name, ".d") {
 			return nil // Bazel's compiler dependency manifests
 		}
 		if strings.HasSuffix(name, ".params") || strings.HasSuffix(name, ".repo_mapping") || strings.HasSuffix(name, ".runfiles_manifest") {
@@ -382,11 +386,14 @@ func benchmarkProjects(b *testing.B, projects []project, scope string) {
 						if json.Unmarshal(log, &st) != nil || st.Hit != (tier == 1) || (st.Executed == 0) != (tier == 1) || (st.Restored > 0) != (tier == 1) {
 							b.Fatalf("unexpected Fazel action summary: %s", log)
 						}
-						if p.src == registryProject.src && st.Restored+st.Executed != p.count {
-							b.Fatalf("incomplete registry build: %s", log)
-						}
-						if p.src == generatorProject.src && st.Restored+st.Executed != 5 {
-							b.Fatalf("incomplete generator build: %s", log)
+						if p.src == registryProject.src || p.usesPython() {
+							actions := p.count
+							if p.src == generatorProject.src {
+								actions-- // both generated sources share one action
+							}
+							if st.Restored+st.Executed != actions {
+								b.Fatalf("incomplete %s build: %s", p.name, log)
+							}
 						}
 						row.faz = append(row.faz, elapsed)
 						row.analysis = append(row.analysis, time.Duration(st.Analysis)*time.Microsecond)
@@ -405,16 +412,21 @@ func benchmarkProjects(b *testing.B, projects []project, scope string) {
 		}
 	}
 	var report strings.Builder
-	fmt.Fprintf(&report, `# Upstream Bazel target benchmarks
+	title, inputs := "Upstream Bazel target benchmarks", "Both tools use the upstream BUILD files and macros."
+	if len(projects) == 1 && projects[0].src == "MODULE_FANOUT_SRC" {
+		title = "Generated header scaling benchmark"
+		inputs = "Both tools build the same synthetic library with the upstream enum generator."
+	}
+	fmt.Fprintf(&report, `# %s
 
 %s UTC. Median seconds over %d runs per tool and cache state. Each CLI invocation
 uses a fresh workspace from the sources pinned in [flake.lock](flake.lock).
-Both tools use the upstream BUILD files and macros. The harness checks regular
+%s The harness checks regular
 file type, relative path, SHA-256 and executable bits after every build.
 
 | Package | Products | Cache | Fazel (s) | Bazel (s) | Bazel / Fazel |
 | --- | ---: | --- | ---: | ---: | ---: |
-`, time.Now().UTC().Format("2006-01-02 15:04"), len(results[0][0].faz))
+`, title, time.Now().UTC().Format("2006-01-02 15:04"), len(results[0][0].faz), inputs)
 	median := func(v []time.Duration) float64 {
 		slices.Sort(v)
 		return (v[(len(v)-1)/2] + v[len(v)/2]).Seconds() / 2

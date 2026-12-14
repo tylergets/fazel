@@ -13,11 +13,12 @@ import (
 // compiler, argv, source and *all* declared paths (including potential new
 // includes). Object records also bind the mask and contents of each file
 // GCC read. A concurrent checkout replacing the hint can only cause a miss.
-func (e *executor) objectKey(manifest string, inputs []string, mask []byte) string {
-	parts := []any{manifest, mask}
-	for i, name := range inputs {
-		if mask[i] != 0 {
-			in := e.files[name]
+func (e *executor) objectKey(manifest string, a *action, mask []byte) string {
+	src := e.files[a.Inputs[0]]
+	parts := []any{manifest, mask, src.digest, src.mode}
+	for i, used := range mask[1:] {
+		if used != 0 {
+			in := e.files[a.headers.names[i]]
 			parts = append(parts, in.digest, in.mode)
 		}
 	}
@@ -42,8 +43,8 @@ func (a *action) dependencies(dir string) ([]byte, error) {
 			used[name] = true
 		}
 	}
-	mask := make([]byte, len(a.Inputs))
-	for i, name := range a.Inputs {
+	mask := make([]byte, 1+len(a.headers.names))
+	for i, name := range a.inputs {
 		if used[name] {
 			mask[i] = 1
 			delete(used, name)

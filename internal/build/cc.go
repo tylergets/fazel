@@ -7,8 +7,36 @@ import (
 	"slices"
 	"strings"
 
+	"fazel/internal/cache"
 	"go.starlark.net/starlark"
 )
+
+// A C++ target can have thousands of headers and hundreds of sources. Keep
+// the ordered list and its action-key digest once per target. The digest
+// identifies paths only; dependency masks still select content per object.
+type compileHeaders struct {
+	names  []string
+	digest string
+}
+
+func newCompileHeaders(names []string) *compileHeaders {
+	return &compileHeaders{names: names, digest: cache.Key("header-paths", names)}
+}
+
+func (a *action) inputs(yield func(int, string) bool) {
+	for i, name := range a.Inputs {
+		if !yield(i, name) {
+			return
+		}
+	}
+	if a.headers != nil {
+		for i, name := range a.headers.names {
+			if !yield(len(a.Inputs)+i, name) {
+				return
+			}
+		}
+	}
+}
 
 type compileTask struct {
 	task   *task
@@ -24,7 +52,7 @@ func (e *executor) compileWeight(a *action) int {
 	if src.data == nil {
 		size = 1 << 20 // streamed sources exceed the small-input budget
 	}
-	return size + 256*(len(a.Inputs)-1)
+	return size + 256*len(a.headers.names)
 }
 
 func queueCompiles(ready chan<- *task, compiles []compileTask, jobs int) {
@@ -141,6 +169,7 @@ func (a *analyzer) compile(l label, r *rule, srcs, hdrs, runtimeFiles []string) 
 		}
 	}
 	info.headers = unique(info.headers)
+	var headers *compileHeaders
 	compileObject := func(i int, src string, pic bool) action {
 		stem := strings.TrimSuffix(path.Base(src), path.Ext(src))
 		if count[stem] > 1 {
@@ -175,12 +204,21 @@ func (a *analyzer) compile(l label, r *rule, srcs, hdrs, runtimeFiles []string) 
 		args = append(args, opts.copts...)
 		var depfile string
 		if len(info.headers) > 0 && path.Ext(src) != ".s" && path.Ext(src) != ".S" {
+			if headers == nil {
+				headers = newCompileHeaders(info.headers)
+			}
 			depfile = strings.TrimSuffix(obj, ".o") + ".d"
 			// -MD includes project headers under -isystem, unlike -MMD.
 			args = append(args, "-MD", "-MF", depfile)
 		}
 		args = append(args, "-fno-canonical-system-headers", "-Wno-builtin-macro-redefined", `-D__DATE__="redacted"`, `-D__TIMESTAMP__="redacted"`, `-D__TIME__="redacted"`, "-c", src, "-o", obj)
-		return action{Inputs: append([]string{src}, info.headers...), Outputs: []string{obj}, Args: args, Depfile: depfile}
+		act := action{Inputs: []string{src}, Outputs: []string{obj}, Args: args, Depfile: depfile}
+		if depfile != "" {
+			act.headers = headers
+		} else {
+			act.Inputs = append(act.Inputs, info.headers...)
+		}
+		return act
 	}
 	for i, src := range sources {
 		build := compileObject(i, src, a.opts.Mode != "opt")

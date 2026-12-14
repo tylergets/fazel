@@ -19,12 +19,13 @@ func (opts Options) binPrefix() string {
 
 type action struct {
 	Inputs, Outputs []string
-	Command         string      `json:",omitempty"`
-	Script          string      `json:",omitempty"`
-	Args            []string    `json:",omitempty"`
-	Depfile         string      `json:",omitempty"`
-	Text            *textAction `json:",omitempty"`
-	Run             *runAction  `json:",omitempty"`
+	headers         *compileHeaders // shared across translation units; encoded by graphRecord
+	Command         string          `json:",omitempty"`
+	Script          string          `json:",omitempty"`
+	Args            []string        `json:",omitempty"`
+	Depfile         string          `json:",omitempty"`
+	Text            *textAction     `json:",omitempty"`
+	Run             *runAction      `json:",omitempty"`
 }
 
 type graph struct {
@@ -245,7 +246,7 @@ func analyze(targets []string, store cache.Store, stats *Stats, opts Options) (g
 	if err != nil {
 		return graph{}, err
 	}
-	keyParts := []string{"graph-v13", opts.Mode, opts.Command, os.Getenv("FAZEL_SCRIPT_SHELL")}
+	keyParts := []string{"graph-v14", opts.Mode, opts.Command, os.Getenv("FAZEL_SCRIPT_SHELL")}
 	if len(opts.Cxxopts) > 0 {
 		keyParts = append(keyParts, cache.Key("cxxopt", opts.Cxxopts))
 	}

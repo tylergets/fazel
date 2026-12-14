@@ -81,9 +81,9 @@ func (e *executor) execute(ctx context.Context, a *action) (bool, error) {
 	var key, manifest string
 	if e.platform != "" {
 		if a.Depfile != "" {
-			manifest = cache.Key("includes", []any{e.platform, a, e.files[a.Inputs[0]].digest})
-			if mask, ok := e.store.Get(manifest); ok && len(mask) == len(a.Inputs) && mask[0] == 1 {
-				key = e.objectKey(manifest, a.Inputs, mask)
+			manifest = cache.Key("includes", []any{e.platform, a, a.headers.digest, e.files[a.Inputs[0]].digest})
+			if mask, ok := e.store.Get(manifest); ok && len(mask) == 1+len(a.headers.names) && mask[0] == 1 {
+				key = e.objectKey(manifest, a, mask)
 			}
 		} else {
 			parts := make([]any, 0, 2+2*len(a.Inputs))
@@ -129,7 +129,7 @@ func (e *executor) execute(ctx context.Context, a *action) (bool, error) {
 		}
 		defer os.RemoveAll(dir)
 	}
-	for _, name := range a.Inputs {
+	for _, name := range a.inputs {
 		in := e.files[name]
 		if e.local && in.producer != nil && !in.producer.hit {
 			continue // the prerequisite already wrote its output in this tree
@@ -191,7 +191,7 @@ func (e *executor) execute(ctx context.Context, a *action) (bool, error) {
 		if err != nil {
 			return false, err
 		}
-		key = e.objectKey(manifest, a.Inputs, mask)
+		key = e.objectKey(manifest, a, mask)
 		e.store.Put(manifest, mask)
 	}
 	if key != "" {

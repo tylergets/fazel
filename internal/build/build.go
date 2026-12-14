@@ -141,6 +141,9 @@ func (e *executor) schedule(actions []action, jobs int, stats *Stats) error {
 	tasks := make([]task, len(actions))
 	ready := make(chan *task, len(actions))
 	var compiles []compileTask
+	// Resolve the generated header producers once per shared include set.
+	// Source headers have already been read and require no scheduler edges.
+	var headerDeps map[*compileHeaders][]*task
 	for i := range actions {
 		t := &tasks[i]
 		t.a = &actions[i]
@@ -150,6 +153,28 @@ func (e *executor) schedule(actions []action, jobs int, stats *Stats) error {
 				return fmt.Errorf("unknown input %s", name)
 			}
 			if p := in.producer; p != nil {
+				p.children = append(p.children, t)
+				t.pending.Add(1)
+			}
+		}
+		if h := t.a.headers; h != nil {
+			deps, seen := headerDeps[h]
+			if !seen {
+				if headerDeps == nil {
+					headerDeps = make(map[*compileHeaders][]*task)
+				}
+				for _, name := range h.names {
+					in := e.files[name]
+					if in == nil {
+						return fmt.Errorf("unknown input %s", name)
+					}
+					if in.producer != nil {
+						deps = append(deps, in.producer)
+					}
+				}
+				headerDeps[h] = deps
+			}
+			for _, p := range deps {
 				p.children = append(p.children, t)
 				t.pending.Add(1)
 			}
