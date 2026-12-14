@@ -218,6 +218,7 @@ func defineProvider(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple
 type dependency struct {
 	labelValue
 	files     *fileSet
+	fileTool  *ruleFile
 	providers starlark.StringDict
 	runtime   *dependencyRuntime
 }
@@ -268,6 +269,9 @@ func (d *dependency) defaultInfo() starlark.Value {
 	files := d.defaultRunfiles()
 	data := files
 	var executable starlark.Value = starlark.None
+	if d.fileTool != nil {
+		executable = d.fileTool
+	}
 	if r := d.runtime; r != nil {
 		if r.program != "" {
 			executable = r.file(r.program)

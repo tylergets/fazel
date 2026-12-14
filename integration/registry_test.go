@@ -274,18 +274,29 @@ bazel_dep(name = "aspect_tools_telemetry", version = "0.5.2")
 ts = use_extension("@aspect_rules_ts//ts:extensions.bzl", "ext", dev_dependency = True)
 ts.deps(ts_version_from = "//:ts-version.json")
 use_repo(ts, "npm_typescript")`,
+			"formatter.bzl": `def _tool(ctx):
+    tool = ctx.attr.tool
+    info = tool[DefaultInfo]
+    exe = info.files_to_run.executable
+    if not exe:
+        fail("formatter tool %s has no executable" % tool.label)
+    return [DefaultInfo(files = depset([exe]), runfiles = info.default_runfiles)]
+
+formatter_tool = rule(implementation = _tool, attrs = {"tool": attr.label(allow_files = True, cfg = "exec")})`,
 			"BUILD": `load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
+load(":formatter.bzl", "formatter_tool")
 load("@npm//:defs.bzl", "npm_link_all_packages")
 load("@aspect_rules_ts//ts:defs.bzl", "ts_project")
 exports_files(["bash.patch", "tf.patch", "multitool.lock.json", "pnpm-lock.yaml", "pnpm-workspace.yaml", "package.json"])
 npm_link_all_packages()
 ts_project(name = "compile", srcs = ["src/add.ts"], tsconfig = "tsconfig.json", transpiler = "tsc")
+formatter_tool(name = "tofu", tool = "@tf_toolchains//:tofu")
 sh_binary(
     name = "format",
     srcs = ["format.sh"],
     deps = ["@bazel_tools//tools/bash/runfiles"],
-    args = ["$(rlocationpath @multitool//tools/gofumpt)", "$(rlocationpath @multitool//tools/ruff)", "$(rlocationpath @tf_toolchains//:tofu)"],
-    data = ["@multitool//tools/gofumpt", "@multitool//tools/ruff", "@tf_toolchains//:tofu"],
+    args = ["$(rlocationpath @multitool//tools/gofumpt)", "$(rlocationpath @multitool//tools/ruff)", "$(rlocationpath :tofu)"],
+    data = ["@multitool//tools/gofumpt", "@multitool//tools/ruff", ":tofu"],
 )`,
 			"multitool.lock.json": `{"gofumpt":{"binaries":[
   {"kind":"file","os":"linux","cpu":"x86_64","url":"https://github.com/mvdan/gofumpt/releases/download/v0.12.0/gofumpt_v0.12.0_linux_amd64","sha256":"3bc4fcad497439918f5f56d4987de4709a99da0a355e6bec13a7278532b01d38"}

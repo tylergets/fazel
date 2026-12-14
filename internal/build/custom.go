@@ -878,6 +878,15 @@ func (a *analyzer) resolveCustom(l label, r *rule) (target, error) {
 						}
 					}
 					d := &dependency{labelValue: labelValue{dep}, files: set, providers: child.providers}
+					// File targets (including aliases) and singleton filegroups
+					// expose their File without adding it to default_runfiles
+					// or making it a top-level test program.
+					if len(set.direct) == 1 && child.defaults == nil {
+						switch child.class {
+						case "source file", "generated file", "filegroup":
+							d.fileTool = set.direct[0].(*ruleFile)
+						}
+					}
 					if len(child.programs) == 1 || len(child.runfiles)+len(child.roots) != 0 || child.defaultSet != nil || child.dataSet != nil {
 						d.runtime = &dependencyRuntime{bin: cfg.binPrefix(), native: child.runfiles, roots: child.roots, defaults: child.defaultSet, data: child.dataSet}
 						if len(child.programs) == 1 {
@@ -902,7 +911,7 @@ func (a *analyzer) resolveCustom(l label, r *rule) (target, error) {
 							return target{}, fmt.Errorf("%s requires a file matching %v, got %s", key, in.extensions, f)
 						}
 						if in.kind == "executable" {
-							if strings.HasPrefix(f.name, "bazel-out/") && (len(child.programs) != 1 || child.programs[0] != f.name) {
+							if d.fileTool == nil && (len(child.programs) != 1 || child.programs[0] != f.name) {
 								return target{}, fmt.Errorf("%s requires an executable: %s", key, dep)
 							}
 							executables[key] = f

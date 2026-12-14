@@ -499,7 +499,7 @@ func analyze(targets []string, store cache.Store, stats *Stats, opts Options) (g
 	if err != nil {
 		return graph{}, err
 	}
-	keyParts := []string{"graph-v62", runtime.GOOS, runtime.GOARCH, version, opts.Mode, opts.Command, os.Getenv("FAZEL_SCRIPT_SHELL"), ignoreDigest}
+	keyParts := []string{"graph-v63", runtime.GOOS, runtime.GOARCH, version, opts.Mode, opts.Command, os.Getenv("FAZEL_SCRIPT_SHELL"), ignoreDigest}
 	// Worktrees often build identical labels with different SDK versions.
 	// Keep their analysis records side by side rather than overwriting the
 	// last graph whenever a checkout changes the root module.
@@ -731,7 +731,7 @@ func (a *analyzer) resolve(l label, from string) (target, error) {
 		if err != nil {
 			return target{}, err
 		}
-		return target{files: []string{a.binPrefix() + path.Join(l.pkg, l.name)}}, nil
+		return target{class: "generated file", files: []string{a.binPrefix() + path.Join(l.pkg, l.name)}}, nil
 	}
 	return a.resolveConfigured(l, r)
 }
@@ -756,6 +756,7 @@ func (a *analyzer) resolveConfigured(l label, r *rule) (target, error) {
 			return target{}, fmt.Errorf("reserved source path %s", src)
 		}
 		a.graph.Sources = append(a.graph.Sources, src)
+		t.class = "source file"
 		t.files = []string{src}
 	} else {
 		t, err = a.resolveRule(l, r)

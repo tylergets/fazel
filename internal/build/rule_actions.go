@@ -580,8 +580,9 @@ func (s *ruleActions) addTool(act *action, item starlark.Value) (string, error) 
 	case *ruleFile:
 		f, files = tool, s.toolFiles[tool]
 	case *filesToRun:
-		if r := tool.runtime; r != nil && r.program != "" {
-			f = r.file(r.program)
+		executable, _ := tool.Attr("executable")
+		f, _ = executable.(*ruleFile)
+		if r := tool.runtime; r != nil {
 			files = runfileManifest{Files: r.native, Roots: r.roots}
 		}
 	}
