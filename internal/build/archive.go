@@ -149,8 +149,8 @@ func (r *resolver) moduleSource(name, version string) (*archiveSource, error) {
 func (r *repository) materializeArchive(cacheDir string) error {
 	src := r.Archive
 	base := path.Join(cacheDir, "repositories")
-	r.archiveRoot = path.Join(base, cache.Key("archive-v1", src))
-	if info, err := os.Stat(r.archiveRoot); err == nil && info.IsDir() {
+	r.localRoot = path.Join(base, cache.Key("archive-v1", src))
+	if info, err := os.Stat(r.localRoot); err == nil && info.IsDir() {
 		return nil
 	}
 	dist := os.Getenv("BAZEL_DISTDIR")
@@ -190,12 +190,7 @@ func (r *repository) materializeArchive(cacheDir string) error {
 			return fmt.Errorf("patch %s: %w: %s", src.File, err, log)
 		}
 	}
-	if err := os.Rename(temp, r.archiveRoot); err != nil {
-		if info, statErr := os.Stat(r.archiveRoot); statErr != nil || !info.IsDir() {
-			return err
-		}
-	}
-	return nil
+	return r.publish(temp)
 }
 
 func (s *archiveSource) extract(stream io.Reader, dir string) error {

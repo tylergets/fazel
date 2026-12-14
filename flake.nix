@@ -86,6 +86,8 @@
         MODULE_RE2_SRC = "${re2Modules}";
         MODULE_GENERATORS_SRC = "${generators}/rules";
         MODULE_LOGGING_SRC = "${generators}/bzlmod/01-depend_on_bazel_module";
+        MODULE_BOOKS_SRC = "${generators}/bzlmod/05-integrate_third_party_package_manager";
+        MODULE_DEV_SRC = "${generators}/bzlmod/06-specify_dev_dependency";
         BROTLI_SRC = "${brotli}";
         FLATBUFFERS_SRC = packageTree "flatbuffers-generator" flatbuffers [ "BUILD" "build_defs.bzl" "include" "src" "tests" "grpc" ];
         SKYLIB_SRC = packageTree "skylib-template" skylib [ "lib" "rules" "tests/expand_template" ];
@@ -102,7 +104,7 @@
         pname = "fazel";
         version = "0.1.0";
         src = ./.;
-        vendorHash = "sha256-nyHyR8Z6MoK4jVuK8JRGJd8Jz1FKkXzcf089yp1vbHo=";
+        vendorHash = "sha256-Qe9+2zXiJwq+gksr0OINCBZJ/nXygv7nsPFdMQrJAPU=";
         inherit env;
         subPackages = [ "cmd/fazel" ];
         nativeBuildInputs = [ pkgs.makeWrapper ];
@@ -110,6 +112,14 @@
         checkPhase = ''
           runHook preCheck
           export HOME="$TMPDIR"
+          # The build sandbox lacks /usr/bin/env. Pin the interpreter for
+          # both tools without changing the Python body or Starlark rules.
+          if [ ! -x /usr/bin/env ]; then
+            export LIBRARIAN_SRC="$TMPDIR/librarian"
+            cp -R ${generators}/bzlmod/utils/librarian "$LIBRARIAN_SRC"
+            chmod -R u+w "$LIBRARIAN_SRC"
+            patchShebangs "$LIBRARIAN_SRC/librarian.py"
+          fi
           go test -count=1 -v ./...
           runHook postCheck
         '';

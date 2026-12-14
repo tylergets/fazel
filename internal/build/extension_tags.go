@@ -1,0 +1,133 @@
+package build
+
+import (
+	"fmt"
+	"path"
+	"strings"
+
+	"go.starlark.net/starlark"
+	"go.starlark.net/starlarkstruct"
+)
+
+func tagClass(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+	attrs := starlark.NewDict(0)
+	var doc string
+	if err := starlark.UnpackArgs("tag_class", args, kwargs, "attrs?", &attrs, "doc?", &doc); err != nil {
+		return nil, err
+	}
+	return record("tag_class", starlark.StringDict{"attrs": attrs}), nil
+}
+
+// Match apparent names through each module's own repo mapping. Do not
+// fetch any other extensions (or the archives containing their .bzl files).
+func (m *module) usesFile(repo, file string, want label) bool {
+	if raw, ok := strings.CutPrefix(file, "@"); ok {
+		alias, rest, ok := strings.Cut(raw, "//")
+		imp, found := m.imports[alias]
+		if !ok || !found || imp.ext != nil {
+			return false
+		}
+		repo, file = imp.name, "//"+rest
+	}
+	l, err := parseLabel("", file)
+	if repo != "" {
+		l.pkg = path.Join("external", repo, l.pkg)
+	}
+	return err == nil && l == want
+}
+
+func (r *resolver) extensionModules(file label, symbol string, classes *starlark.Dict) (*starlark.List, error) {
+	schemas := map[string]*starlark.Dict{}
+	for _, pair := range classes.Items() {
+		name, ok := starlark.AsString(pair[0])
+		class, valid := pair[1].(*starlarkstruct.Struct)
+		if !ok || !valid || class.Constructor() != starlark.String("tag_class") {
+			return nil, fmt.Errorf("invalid tag class %s", pair[0])
+		}
+		attrs, _ := class.Attr("attrs")
+		schemas[name] = attrs.(*starlark.Dict)
+	}
+	var modules []starlark.Value
+	for i, m := range r.modules {
+		repo := ""
+		if i != 0 {
+			repo = m.name + "~"
+		}
+		var tags starlark.StringDict
+		for _, use := range m.uses {
+			if use.symbol != symbol || !m.usesFile(repo, use.file, file) {
+				continue
+			}
+			if tags == nil {
+				tags = starlark.StringDict{}
+				for k := range schemas {
+					tags[k] = starlark.NewList(nil)
+				}
+			}
+			for _, tag := range use.tags {
+				if schemas[tag.name] == nil {
+					return nil, fmt.Errorf("%s: unknown tag %s.%s", m.name, symbol, tag.name)
+				}
+				values, err := repoAttributes(tag.name, schemas[tag.name], tag.args, tag.kwargs, false)
+				if err != nil {
+					return nil, fmt.Errorf("%s: %w", m.name, err)
+				}
+				if err := tags[tag.name].(*starlark.List).Append(record(tag.name, values)); err != nil {
+					return nil, err
+				}
+			}
+		}
+		if tags != nil {
+			modules = append(modules, record("bazel_module", starlark.StringDict{
+				"name": starlark.String(m.name), "version": starlark.String(m.version),
+				"is_root": starlark.Bool(i == 0), "tags": record("tags", tags),
+			}))
+		}
+	}
+	list := starlark.NewList(modules)
+	list.Freeze()
+	return list, nil
+}
+
+func repoAttributes(fn string, schema *starlark.Dict, args starlark.Tuple, kwargs []starlark.Tuple, repository bool) (starlark.StringDict, error) {
+	if len(args) != 0 {
+		return nil, fmt.Errorf("%s requires named arguments", fn)
+	}
+	values := starlark.StringDict{}
+	for _, pair := range kwargs {
+		k, _ := starlark.AsString(pair[0])
+		if _, found, _ := schema.Get(pair[0]); !found && !(repository && k == "name") {
+			return nil, fmt.Errorf("%s: unknown attribute %s", fn, k)
+		}
+		values[k] = pair[1]
+	}
+	for _, pair := range schema.Items() {
+		k, ok := starlark.AsString(pair[0])
+		attr, valid := pair[1].(*starlarkstruct.Struct)
+		if !ok || !valid || attr.Constructor() != starlark.String("attribute") {
+			return nil, fmt.Errorf("%s: invalid attribute %s", fn, pair[0])
+		}
+		if values[k] == nil || values[k] == starlark.None {
+			required, _ := attr.Attr("mandatory")
+			if required.Truth() {
+				return nil, fmt.Errorf("%s: missing attribute %s", fn, k)
+			}
+			values[k], _ = attr.Attr("default")
+		}
+		kind, _ := attr.Attr("kind")
+		switch kind {
+		case starlark.String("string"), starlark.String("int"), starlark.String("bool"):
+			if values[k].Type() != string(kind.(starlark.String)) {
+				return nil, fmt.Errorf("%s: expected %s for %s", fn, kind, k)
+			}
+		case starlark.String("string_list"):
+			var list stringList
+			if err := list.Unpack(values[k]); err != nil {
+				return nil, fmt.Errorf("%s: %s: %w", fn, k, err)
+			}
+		default:
+			return nil, fmt.Errorf("%s: unsupported repository attribute type %s", fn, kind)
+		}
+	}
+	return values, nil
+}

@@ -1,0 +1,283 @@
+package build
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"io/fs"
+	"os"
+	"os/exec"
+	"path"
+	"path/filepath"
+	"runtime"
+	"time"
+
+	"fazel/internal/cache"
+	"go.starlark.net/starlark"
+)
+
+// Each extension and repository implementation has a private working
+// directory. Extensions that only declare repositories never need one.
+type repoWork struct {
+	*resolver
+	environ stringList
+	root    *os.Root
+	build   map[string]string
+}
+
+func (w *repoWork) open() error {
+	if w.root != nil {
+		return nil
+	}
+	dir, err := os.MkdirTemp("", "fazel-repo-*")
+	if err != nil {
+		return err
+	}
+	w.root, err = os.OpenRoot(dir)
+	if err != nil {
+		os.RemoveAll(dir)
+		return err
+	}
+	for name, content := range w.build {
+		if err := w.root.WriteFile(name, []byte(content), 0755); err != nil {
+			return err
+		}
+	}
+	w.build = nil
+	return nil
+}
+
+func (w *repoWork) close() {
+	if w.root != nil {
+		dir := w.root.Name()
+		w.root.Close()
+		os.RemoveAll(dir)
+	}
+}
+
+func (w *repoWork) context(kind string, fields starlark.StringDict) starlark.Value {
+	env := starlark.NewDict(len(w.environ))
+	for _, key := range w.environ {
+		w.a.graph.RepoEnv[key] = environmentKey(key)
+		if value, ok := os.LookupEnv(key); ok {
+			env.SetKey(starlark.String(key), starlark.String(value))
+		}
+	}
+	env.Freeze()
+	fields["os"] = record("os", starlark.StringDict{"name": starlark.String(runtime.GOOS), "environ": env})
+	fields["path"] = starlark.NewBuiltin("path", w.toolPath)
+	fields["execute"] = starlark.NewBuiltin("execute", w.execute)
+	fields["read"] = starlark.NewBuiltin("read", w.read)
+	return record(kind, fields)
+}
+
+func (w *repoWork) file(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+	var name, content string
+	executable := true
+	if err := starlark.UnpackArgs("file", args, kwargs, "path", &name, "content?", &content, "executable?", &executable); err != nil {
+		return nil, err
+	}
+	if !validPath(name) {
+		return nil, fmt.Errorf("invalid repository file %q", name)
+	}
+	// A common local configuration rule only emits a BUILD file. Keep it
+	// in memory unless the implementation later needs a real filesystem.
+	if w.root == nil && executable && (name == "BUILD" || name == "BUILD.bazel") {
+		if w.build == nil {
+			w.build = map[string]string{}
+		}
+		w.build[name] = content
+		return starlark.None, nil
+	}
+	if err := w.open(); err != nil {
+		return nil, err
+	}
+	if err := w.root.MkdirAll(path.Dir(name), 0755); err != nil {
+		return nil, err
+	}
+	mode := os.FileMode(0644)
+	if executable {
+		mode = 0755
+	}
+	return starlark.None, w.root.WriteFile(name, []byte(content), mode)
+}
+
+func (w *repoWork) read(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+	var name string
+	if err := starlark.UnpackArgs("read", args, kwargs, "path", &name); err != nil {
+		return nil, err
+	}
+	if err := w.open(); err != nil {
+		return nil, err
+	}
+	data, err := w.root.ReadFile(name)
+	return starlark.String(data), err
+}
+
+type repoTool string
+
+func (t repoTool) Type() string          { return "path" }
+func (t repoTool) String() string        { return string(t) }
+func (t repoTool) Freeze()               {}
+func (t repoTool) Truth() starlark.Bool  { return true }
+func (t repoTool) Hash() (uint32, error) { return starlark.String(t).Hash() }
+
+func repoToolDigest(filename string) (string, error) {
+	info, err := os.Stat(filename)
+	if err != nil {
+		return "", err
+	}
+	if !info.Mode().IsRegular() || info.Mode()&0111 == 0 {
+		return "", fmt.Errorf("expected executable repository tool: %s", filename)
+	}
+	return streamDigest(filename, nil)
+}
+
+func (w *repoWork) toolPath(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+	var value starlark.Value
+	if err := starlark.UnpackArgs("path", args, kwargs, "path", &value); err != nil {
+		return nil, err
+	}
+	l, ok := value.(labelValue)
+	if !ok {
+		return nil, fmt.Errorf("path requires a tool Label")
+	}
+	if err := w.a.checkBoundary(l.label); err != nil {
+		return nil, err
+	}
+	name := path.Join(l.pkg, l.name)
+	filename, err := filepath.Abs(w.a.graph.Repositories.sourcePath(name))
+	if err != nil {
+		return nil, err
+	}
+	if w.a.graph.RepoTools == nil {
+		w.a.graph.RepoTools = map[string]string{}
+	}
+	if _, seen := w.a.graph.RepoTools[name]; !seen {
+		digest, err := repoToolDigest(filename)
+		if err != nil {
+			return nil, err
+		}
+		w.a.graph.RepoTools[name] = digest
+	}
+	return repoTool(filename), nil
+}
+
+func (w *repoWork) execute(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+	var arguments *starlark.List
+	timeout := 600
+	if err := starlark.UnpackArgs("execute", args, kwargs, "arguments", &arguments, "timeout?", &timeout); err != nil {
+		return nil, err
+	}
+	if arguments.Len() == 0 || timeout <= 0 {
+		return nil, fmt.Errorf("execute requires a command and positive timeout")
+	}
+	tool, ok := arguments.Index(0).(repoTool)
+	if !ok {
+		return nil, fmt.Errorf("execute requires a tool resolved by path(Label(...))")
+	}
+	var argv []string
+	for i := 1; i < arguments.Len(); i++ {
+		arg, ok := starlark.AsString(arguments.Index(i))
+		if !ok {
+			return nil, fmt.Errorf("execute argument %d must be a string", i)
+		}
+		argv = append(argv, arg)
+	}
+	if err := w.open(); err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(timeout)*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, string(tool), argv...)
+	cmd.Dir = w.root.Name()
+	key := "FAZEL_TOOL_PATH"
+	w.a.graph.RepoEnv[key] = environmentKey(key)
+	if os.Getenv(key) == "" {
+		key = "PATH"
+		w.a.graph.RepoEnv[key] = environmentKey(key)
+	}
+	cmd.Env = []string{"PATH=" + os.Getenv(key)}
+	for _, key := range w.environ {
+		if value, ok := os.LookupEnv(key); ok {
+			cmd.Env = append(cmd.Env, key+"="+value)
+		}
+	}
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	if err := cmd.Run(); err != nil && (cmd.ProcessState == nil || !cmd.ProcessState.Exited()) {
+		return nil, err
+	}
+	return record("exec_result", starlark.StringDict{
+		"return_code": starlark.MakeInt(cmd.ProcessState.ExitCode()),
+		"stdout":      starlark.String(stdout.String()), "stderr": starlark.String(stderr.String()),
+	}), nil
+}
+
+// Capture small generated repositories with the analysis graph, including
+// executable bits. A remote hit can reconstruct them without rerunning tools.
+type repoFile struct {
+	Data []byte
+	Exec os.FileMode `json:",omitempty"`
+}
+
+func (w *repoWork) finish() (*repository, error) {
+	if w.build != nil {
+		return &repository{Build: w.build}, nil
+	}
+	if w.root == nil {
+		return nil, fmt.Errorf("repository rule created no files")
+	}
+	repo := &repository{Generated: map[string]repoFile{}}
+	err := fs.WalkDir(w.root.FS(), ".", func(name string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+		if !info.Mode().IsRegular() || !validPath(name) {
+			return fmt.Errorf("unsupported repository entry %s", name)
+		}
+		data, err := w.root.ReadFile(name)
+		if err != nil {
+			return err
+		}
+		repo.Generated[name] = repoFile{data, info.Mode() & 0111}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return repo, repo.materializeGenerated(w.a.cacheDir)
+}
+
+func (r *repository) materializeGenerated(cacheDir string) error {
+	base := path.Join(cacheDir, "repositories")
+	r.localRoot = path.Join(base, cache.Key("generated-repo", r.Generated))
+	if info, err := os.Stat(r.localRoot); err == nil && info.IsDir() {
+		return nil
+	}
+	if err := os.MkdirAll(base, 0755); err != nil {
+		return err
+	}
+	temp, err := os.MkdirTemp(base, ".generate-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(temp)
+	for name, file := range r.Generated {
+		if !validPath(name) {
+			return fmt.Errorf("invalid generated repository path %q", name)
+		}
+		dest := path.Join(temp, name)
+		if err := os.MkdirAll(path.Dir(dest), 0755); err != nil {
+			return err
+		}
+		if err := os.WriteFile(dest, file.Data, 0444|file.Exec&0111); err != nil {
+			return err
+		}
+	}
+	return r.publish(temp)
+}

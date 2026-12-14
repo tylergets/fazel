@@ -6,7 +6,6 @@ import (
 	"net/url"
 	"os"
 	"path"
-	"runtime"
 
 	"fazel/internal/cache"
 	"go.starlark.net/starlark"
@@ -15,7 +14,7 @@ import (
 type builtinFunc = func(*starlark.Thread, *starlark.Builtin, starlark.Tuple, []starlark.Tuple) (starlark.Value, error)
 
 func (r *resolver) register(prefix, name string, repo *repository) (starlark.Value, error) {
-	if !validRepo(name) || r.a.graph.Repositories[prefix+name] != nil {
+	if !validRepo(name) || r.a.graph.Repositories[prefix+name] != nil || r.pending[prefix+name] != nil {
 		return nil, fmt.Errorf("invalid or duplicate generated repository @%s", name)
 	}
 	r.a.graph.Repositories[prefix+name] = repo
@@ -53,50 +52,53 @@ func environmentKey(name string) string {
 	return cache.Key("repository-env", []any{present, value})
 }
 
-// Configuration repositories can generate BUILD files without creating a
-// workspace-side external/ tree or writing to a shared mutable directory.
+// Record repository calls while the extension runs. Only invoke a repository
+// implementation when a target actually needs that import.
 func (r *resolver) repositoryRule(prefix string) builtinFunc {
-	return func(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+	return func(thread *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 		var impl starlark.Callable
 		var environ stringList
 		var local bool
-		if err := starlark.UnpackArgs("repository_rule", args, kwargs, "implementation", &impl, "environ?", &environ, "local?", &local); err != nil {
+		schema := starlark.NewDict(0)
+		pkg := thread.Local("package")
+		if err := starlark.UnpackArgs("repository_rule", args, kwargs, "implementation", &impl, "environ?", &environ, "local?", &local, "attrs?", &schema); err != nil {
 			return nil, err
 		}
-		return starlark.NewBuiltin(impl.Name(), func(thread *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
-			var name string
-			if err := starlark.UnpackArgs(fn.Name(), args, kwargs, "name", &name); err != nil {
+		return starlark.NewBuiltin(impl.Name(), func(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+			values, err := repoAttributes(fn.Name(), schema, args, kwargs, true)
+			if err != nil {
 				return nil, err
 			}
-			env := starlark.NewDict(len(environ))
-			for _, key := range environ {
-				r.a.graph.RepoEnv[key] = environmentKey(key)
-				if value, ok := os.LookupEnv(key); ok {
-					if err := env.SetKey(starlark.String(key), starlark.String(value)); err != nil {
-						return nil, err
-					}
-				}
+			name, _ := starlark.AsString(values["name"])
+			full := prefix + name
+			if !validRepo(name) || r.a.graph.Repositories[full] != nil || r.pending[full] != nil {
+				return nil, fmt.Errorf("invalid or duplicate generated repository @%s", name)
 			}
-			env.Freeze()
-			repo := &repository{Build: map[string]string{}}
-			file := starlark.NewBuiltin("file", func(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
-				var filename, content string
-				if err := starlark.UnpackArgs("file", args, kwargs, "path", &filename, "content", &content); err != nil {
-					return nil, err
-				}
-				if !validPath(filename) || (path.Base(filename) != "BUILD" && path.Base(filename) != "BUILD.bazel") {
-					return nil, fmt.Errorf("repository_ctx.file only supports BUILD files: %q", filename)
-				}
-				repo.Build[filename] = content
-				return starlark.None, nil
-			})
-			ctx := record("repository_ctx", starlark.StringDict{
-				"file": file, "os": record("os", starlark.StringDict{"name": starlark.String(runtime.GOOS), "environ": env}),
-			})
-			if _, err := starlark.Call(thread, impl, starlark.Tuple{ctx}, nil); err != nil {
-				return nil, err
+			values["name"] = starlark.String(full)
+			values.Freeze()
+			if r.pending == nil {
+				r.pending = map[string]func() error{}
 			}
-			return r.register(prefix, name, repo)
+			r.pending[full] = func() error {
+				thread := &starlark.Thread{Name: full}
+				thread.SetLocal("package", pkg)
+				work := repoWork{resolver: r, environ: environ}
+				defer work.close()
+				ctx := work.context("repository_ctx", starlark.StringDict{
+					"attr": record("attr", values), "name": values["name"],
+					"file": starlark.NewBuiltin("file", work.file),
+				})
+				if _, err := starlark.Call(thread, impl, starlark.Tuple{ctx}, nil); err != nil {
+					return err
+				}
+				repo, err := work.finish()
+				if err != nil {
+					return err
+				}
+				_, err = r.register(prefix, name, repo)
+				return err
+			}
+			return starlark.None, nil
 		}), nil
 	}
 }

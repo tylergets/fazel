@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"fazel/internal/cache"
+	"go.starlark.net/lib/json"
 	"go.starlark.net/starlark"
 	"go.starlark.net/starlarkstruct"
 )
@@ -16,11 +17,12 @@ import (
 type repositories map[string]*repository
 
 type repository struct {
-	Root             string            `json:",omitempty"`
-	Archive          *archiveSource    `json:",omitempty"`
-	archiveRoot      string            // local to this cache, never serialized
-	Build            map[string]string `json:",omitempty"`
-	Download, SHA256 string            `json:",omitempty"`
+	Root             string              `json:",omitempty"`
+	Archive          *archiveSource      `json:",omitempty"`
+	Generated        map[string]repoFile `json:",omitempty"`
+	localRoot        string              // local to this cache, never serialized
+	Build            map[string]string   `json:",omitempty"`
+	Download, SHA256 string              `json:",omitempty"`
 }
 
 func splitRepository(name string) (string, string) {
@@ -51,8 +53,8 @@ func (repos repositories) sourcePath(name string) string {
 	if repo == "bazel_tools" {
 		return path.Join(os.Getenv("FAZEL_BAZEL_TOOLS"), rel)
 	}
-	if r.Archive != nil {
-		return path.Join(r.archiveRoot, rel)
+	if r.Archive != nil || r.Generated != nil {
+		return path.Join(r.localRoot, rel)
 	}
 	if r.Download != "" && rel == "file/downloaded" {
 		if dist := os.Getenv("BAZEL_DISTDIR"); dist != "" {
@@ -64,6 +66,17 @@ func (repos repositories) sourcePath(name string) string {
 		return ""
 	}
 	return path.Join(r.Root, rel)
+}
+
+// Concurrent worktrees may finish the same repository independently.
+// A complete directory from another writer is equally valid.
+func (r *repository) publish(temp string) error {
+	if err := os.Rename(temp, r.localRoot); err != nil {
+		if info, statErr := os.Stat(r.localRoot); statErr != nil || !info.IsDir() {
+			return err
+		}
+	}
+	return nil
 }
 
 func (repos repositories) readFile(name string) ([]byte, error) {
@@ -134,16 +147,25 @@ func (a *analyzer) parseLabel(pkg, text string) (label, error) {
 // use_extension and use_repo may precede bazel_dep and local_path_override.
 type extension struct {
 	*starlarkstruct.Struct
-	file, symbol    string
-	resolving       bool
-	tagged, ignored bool
+	file, symbol string
+	resolving    bool
+	ignored      bool
+	tags         []extensionTag
 }
 
-// An extension's tags do not affect version selection. Keep unused language
-// extensions lazy, but reject tagged extensions if their repositories are used.
+type extensionTag struct {
+	name   string
+	args   starlark.Tuple
+	kwargs []starlark.Tuple
+}
+
+// Keep unused extensions lazy. Their tag schemas are only available after
+// version selection and loading the defining .bzl file.
 func (e *extension) Attr(name string) (starlark.Value, error) {
-	return starlark.NewBuiltin(name, func(_ *starlark.Thread, _ *starlark.Builtin, _ starlark.Tuple, _ []starlark.Tuple) (starlark.Value, error) {
-		e.tagged = true
+	return starlark.NewBuiltin(name, func(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+		if !e.ignored {
+			e.tags = append(e.tags, extensionTag{name, args, kwargs})
+		}
 		return starlark.None, nil
 	}), nil
 }
@@ -155,6 +177,8 @@ type repoImport struct {
 
 type resolver struct {
 	a          *analyzer
+	modules    []*module
+	pending    map[string]func() error
 	imports    map[string]map[string]repoImport
 	overrides  map[string]string
 	extensions map[string]bool
@@ -261,6 +285,9 @@ func (r *resolver) declarations(m *module, repo, filename string, data []byte) e
 				return nil, err
 			}
 			ext.ignored = repo != "" && dev
+			if !ext.ignored {
+				m.uses = append(m.uses, ext)
+			}
 			return ext, nil
 		case "use_repo":
 			var ext *extension
@@ -383,9 +410,6 @@ func (r *resolver) extend(from string, imp repoImport) (string, error) {
 		parent = "external/" + from
 	}
 	ext := imp.ext
-	if ext.tagged {
-		return "", fmt.Errorf("unsupported tags for extension %s", ext.symbol)
-	}
 	if ext.resolving {
 		return "", fmt.Errorf("repository cycle loading %s", ext.file)
 	}
@@ -404,6 +428,8 @@ func (r *resolver) extend(from string, imp repoImport) (string, error) {
 	if !r.extensions[prefix] {
 		r.extensions[prefix] = true
 		p := r.a.newLoader(parent)
+		p.env["json"] = json.Module
+		p.env["tag_class"] = starlark.NewBuiltin("tag_class", tagClass)
 		p.env["module_extension"] = starlark.NewBuiltin("module_extension", moduleExtension)
 		p.env["repository_rule"] = starlark.NewBuiltin("repository_rule", r.repositoryRule(prefix))
 		p.httpFile = starlark.NewBuiltin("http_file", r.httpFile(prefix))
@@ -416,8 +442,22 @@ func (r *resolver) extend(from string, imp repoImport) (string, error) {
 			return "", fmt.Errorf("unknown extension %s", ext.symbol)
 		}
 		impl, _ := def.Attr("implementation")
-		if _, err := starlark.Call(&starlark.Thread{Name: ext.symbol}, impl.(starlark.Callable), starlark.Tuple{record("module_ctx", nil)}, nil); err != nil {
+		classes, _ := def.Attr("tag_classes")
+		modules, err := r.extensionModules(l, ext.symbol, classes.(*starlark.Dict))
+		if err != nil {
 			return "", err
+		}
+		work := repoWork{resolver: r}
+		defer work.close()
+		ctx := work.context("module_ctx", starlark.StringDict{"modules": modules})
+		if _, err := starlark.Call(p.thread(ext.symbol, l.pkg), impl.(starlark.Callable), starlark.Tuple{ctx}, nil); err != nil {
+			return "", err
+		}
+	}
+	if generate := r.pending[name]; generate != nil {
+		delete(r.pending, name)
+		if err := generate(); err != nil {
+			return "", fmt.Errorf("@%s: %w", imp.name, err)
 		}
 	}
 	if r.a.graph.Repositories[name] == nil {
@@ -428,8 +468,10 @@ func (r *resolver) extend(from string, imp repoImport) (string, error) {
 
 func moduleExtension(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 	var impl starlark.Callable
-	if err := starlark.UnpackArgs("module_extension", args, kwargs, "implementation", &impl); err != nil {
+	classes := starlark.NewDict(0)
+	var doc string
+	if err := starlark.UnpackArgs("module_extension", args, kwargs, "implementation", &impl, "tag_classes?", &classes, "doc?", &doc); err != nil {
 		return nil, err
 	}
-	return record("module_extension", starlark.StringDict{"implementation": impl}), nil
+	return record("module_extension", starlark.StringDict{"implementation": impl, "tag_classes": classes}), nil
 }

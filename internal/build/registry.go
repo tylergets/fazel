@@ -18,6 +18,7 @@ type module struct {
 	level         int
 	deps          []moduleID
 	imports       map[string]repoImport
+	uses          []*extension
 }
 
 func registryFile(name string) ([]byte, error) {
@@ -118,6 +119,18 @@ func (r *resolver) discover(root *module) error {
 		for alias, imp := range m.imports {
 			if imp.name == root.name+"~" && imp.ext == nil {
 				m.imports[alias] = repoImport{}
+			}
+		}
+	}
+	// Extension tags follow breadth-first module order, excluding versions
+	// and entire subtrees that disappeared during version selection.
+	r.modules = []*module{root}
+	visited := map[string]bool{root.name: true}
+	for i := 0; i < len(r.modules); i++ {
+		for _, dep := range r.modules[i].deps {
+			if !visited[dep.name] {
+				visited[dep.name] = true
+				r.modules = append(r.modules, winners[dep.name+"~"])
 			}
 		}
 	}

@@ -70,6 +70,7 @@ type graph struct {
 	Workspace    string            `json:",omitempty"`
 	Repositories repositories      `json:",omitempty"`
 	RepoEnv      map[string]string `json:",omitempty"`
+	RepoTools    map[string]string `json:",omitempty"`
 	Registry     map[string]string `json:",omitempty"`
 	Packages     map[string]string // empty digest means a checked non-package directory
 	Modules      map[string]string
@@ -234,6 +235,15 @@ func (a *analyzer) matches(g graph) bool {
 				if err := repo.materializeArchive(a.cacheDir); err != nil {
 					return false
 				}
+			} else if repo.Generated != nil {
+				if err := repo.materializeGenerated(a.cacheDir); err != nil {
+					return false
+				}
+			}
+		}
+		for name, digest := range g.RepoTools {
+			if got, err := repoToolDigest(g.Repositories.sourcePath(name)); err != nil || got != digest {
+				return false
 			}
 		}
 		// Check the old mappings independently. A changed override must not
@@ -338,7 +348,7 @@ func analyze(targets []string, store cache.Store, stats *Stats, opts Options) (g
 	if err != nil {
 		return graph{}, err
 	}
-	keyParts := []string{"graph-v20", opts.Mode, opts.Command, os.Getenv("FAZEL_SCRIPT_SHELL")}
+	keyParts := []string{"graph-v21", opts.Mode, opts.Command, os.Getenv("FAZEL_SCRIPT_SHELL")}
 	if len(opts.Cxxopts) > 0 {
 		keyParts = append(keyParts, cache.Key("cxxopt", opts.Cxxopts))
 	}

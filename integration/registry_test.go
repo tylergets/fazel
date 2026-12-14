@@ -129,3 +129,41 @@ bazel_dep(name="bridge", version="1")`,
 	addModule("common", "1.10", commonDeps, map[string]string{"BUILD": `exports_files(["text"])`, "text": "replacement\n"})
 	build(local, false, "replacement\n")
 }
+
+// A remote graph hit must reconstruct the generated sources for hashing.
+// Both transitive module tags and the generator are analysis inputs.
+func TestExtensionCache(t *testing.T) {
+	s := setup(t)
+	p := extensionProjects[0]
+	remote := httptest.NewServer(cache.Store{Dir: t.TempDir()}.Handler())
+	defer remote.Close()
+	build := func(dir, local string, warm bool, edition, heading string) {
+		t.Helper()
+		st := s.build(t, dir, local, "--remote-cache="+remote.URL, "--remote-upload", "//:all")
+		want := heading + ": hamlet\nEdition: 2005.1\n" + heading + ": the_great_gatsby\nEdition: " + edition + "\n"
+		got, err := os.ReadFile(filepath.Join(dir, "fazel-bin/books"))
+		if err != nil || string(got) != want || st.Hit != warm || st.Executed+st.Restored != 1 || (st.Restored == 1) != warm {
+			t.Fatalf("want %q, warm=%v; got %q: %+v %v", want, warm, got, st, err)
+		}
+	}
+	dir := p.checkout(t)
+	build(dir, t.TempDir(), false, "2020.5", "Book Name")
+	local := t.TempDir()
+	dir = p.checkout(t)
+	build(dir, local, true, "2020.5", "Book Name")
+	replace := func(name, before, after string) {
+		t.Helper()
+		filename := filepath.Join(dir, name)
+		data, err := os.ReadFile(filename)
+		if err != nil || !bytes.Contains(data, []byte(before)) {
+			t.Fatalf("missing %q in %s: %v", before, filename, err)
+		}
+		if err := os.WriteFile(filename, bytes.ReplaceAll(data, []byte(before), []byte(after)), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	replace("lib_b/MODULE.bazel", "2020.5", "2025.1")
+	build(dir, local, false, "2025.1", "Book Name")
+	replace("../utils/librarian/librarian.py", "Book Name:", "Title:")
+	build(dir, local, false, "2025.1", "Title")
+}

@@ -44,6 +44,11 @@ var registryProject = project{"RE2 2023-09-01 + Abseil + GoogleTest + Google Ben
 
 var loggingProject = project{"Bzlmod glog + gflags b3cd192", "MODULE_LOGGING_SRC", []string{"//:main"}, 21}
 
+var extensionProjects = []project{
+	{"Bzlmod package manager b3cd192", "MODULE_BOOKS_SRC", []string{"//:all"}, 1},
+	{"Bzlmod development dependencies b3cd192", "MODULE_DEV_SRC", []string{"//:all"}, 1},
+}
+
 var generatorProject = project{"Bazel enum generator b3cd192", "MODULE_GENERATORS_SRC",
 	[]string{"//generating_code:all", "//generating_code/gen:enum_maker"}, 7}
 
@@ -107,6 +112,17 @@ func moduleFlags() []string {
 func (p project) checkout(t testing.TB) string {
 	t.Helper()
 	dir := t.TempDir()
+	if p.src == "MODULE_BOOKS_SRC" || p.src == "MODULE_DEV_SRC" {
+		// Preserve the sibling local_path_override used by both root modules.
+		tools := os.Getenv("LIBRARIAN_SRC")
+		if tools == "" {
+			tools = filepath.Join(filepath.Dir(os.Getenv(p.src)), "utils/librarian")
+		}
+		if err := os.CopyFS(filepath.Join(dir, "utils/librarian"), os.DirFS(tools)); err != nil {
+			t.Fatal(err)
+		}
+		dir = filepath.Join(dir, "workspace")
+	}
 	if err := os.CopyFS(dir, os.DirFS(os.Getenv(p.src))); err != nil {
 		t.Fatalf("copy %s (run inside nix develop): %v", p.src, err)
 	}
@@ -228,7 +244,8 @@ func TestUpstream(t *testing.T) {
 	s := setup(t)
 	t.Setenv("USE_BAZEL_VERSION", "7.6.0")
 	t.Setenv("MY_SHELL_BIN_PATH", os.Getenv("BAZEL_SH"))
-	for _, p := range append(slices.Clone(upstreamProjects), registryProject, generatorProject, providersProject, loggingProject, runtimeProject) {
+	projects := append(slices.Clone(upstreamProjects), registryProject, generatorProject, providersProject, loggingProject, runtimeProject)
+	for _, p := range append(projects, extensionProjects...) {
 		t.Run(p.name, func(t *testing.T) {
 			ref := s.bazel(t, p.checkout(t), p.bazelTargets()...)
 			want := p.products(t, ref)
@@ -390,6 +407,16 @@ func BenchmarkLogging(b *testing.B) {
 	benchmarkProjects(b, []project{loggingProject}, loggingScope)
 }
 
+func BenchmarkExtensions(b *testing.B) {
+	benchmarkProjects(b, extensionProjects, `- Both upstream MODULE.bazel files reference the original sibling librarian
+  module. Its Starlark extension runs librarian.py to select editions across
+  modules and its repository rule runs the same Python tool to fetch each book.
+- The development dependency case excludes a transitive dev-only tag. Each
+  project's genrule assembles the two books into a single artifact. Warm Fazel
+  builds reuse the generated repositories and restore the genrule output.
+`)
+}
+
 func BenchmarkRuntime(b *testing.B) {
 	benchmarkProjects(b, []project{runtimeProject}, `- The original bazelbuild/examples rules workspace at b3cd192 generates a
   fortune script and its data, a line-length test, two shell executables and
@@ -438,13 +465,16 @@ func benchmarkProjects(b *testing.B, projects []project, scope string) {
 					}
 					cmd := exec.CommandContext(b.Context(), program, args...)
 					cmd.Dir = dir
+					var stderr bytes.Buffer
+					cmd.Stderr = &stderr
 					start := time.Now()
-					log, err := cmd.CombinedOutput()
+					log, err := cmd.Output()
 					elapsed := time.Since(start)
 					if err != nil {
-						b.Fatalf("%s: %v\n%s", cmd, err, log)
+						b.Fatalf("%s: %v\n%s%s", cmd, err, log, &stderr)
 					}
 					if tool == "bazel" {
+						log = append(log, stderr.Bytes()...)
 						disk := bytes.Contains(log, []byte("disk cache hit"))
 						local := bytes.Contains(log, []byte(" local."))
 						// Bazel runs FileWrite internally, outside its disk action cache.

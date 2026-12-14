@@ -63,7 +63,7 @@ func record(kind string, fields starlark.StringDict) *starlarkstruct.Struct {
 
 var attributes = func() starlark.Value {
 	fields := starlark.StringDict{}
-	for _, kind := range []string{"label", "label_list", "string", "string_dict", "int", "output", "output_list"} {
+	for _, kind := range []string{"label", "label_list", "string", "string_dict", "string_list", "int", "bool", "output", "output_list"} {
 		fields[kind] = starlark.NewBuiltin(kind, func(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 			var doc string
 			var mandatory, single, executable bool
@@ -98,13 +98,15 @@ var attributes = func() starlark.Value {
 			}
 			if def == nil {
 				switch kind {
+				case "bool":
+					def = starlark.False
 				case "int":
 					def = starlark.MakeInt(0)
 				case "string":
 					def = starlark.String("")
 				case "string_dict":
 					def = starlark.NewDict(0)
-				case "output_list", "label_list":
+				case "output_list", "label_list", "string_list":
 					def = starlark.NewList(nil)
 				default:
 					def = starlark.None
@@ -261,6 +263,15 @@ func (p *loader) defineRule(_ *starlark.Thread, _ *starlark.Builtin, args starla
 				continue
 			}
 			switch f.kind {
+			case "bool":
+				if _, ok := val.(starlark.Bool); !ok {
+					return nil, fmt.Errorf("%s must be a bool", name)
+				}
+			case "string_list":
+				var list stringList
+				if err := list.Unpack(val); err != nil {
+					return nil, fmt.Errorf("%s: %w", name, err)
+				}
 			case "int":
 				var n int32
 				if err := starlark.AsInt(val, &n); err != nil {
