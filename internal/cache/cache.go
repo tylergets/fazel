@@ -68,13 +68,19 @@ var client = func() *http.Client {
 }()
 
 const (
-	streamThreshold = 1 << 20
+	StreamThreshold = 1 << 20
 	maxRecordSize   = 4 << 30
 )
 
 func (s Store) Get(key string) ([]byte, bool) {
-	if data, err := os.ReadFile(s.path(key)); err == nil && valid(key, data) {
-		return data[sha256.Size:], true
+	return s.GetOutput(key, nil)
+}
+
+// GetOutput returns the payload like Get, except a large single output is
+// streamed directly to dest. In that case the result is (nil, true).
+func (s Store) GetOutput(key string, dest *Output) ([]byte, bool) {
+	if data, ok := s.local(key, dest); ok {
+		return data, true
 	}
 	if s.Remote == "" {
 		return nil, false
@@ -90,11 +96,11 @@ func (s Store) Get(key string) ([]byte, bool) {
 	if resp.ContentLength > maxRecordSize {
 		return nil, false
 	}
-	if resp.ContentLength > streamThreshold || resp.ContentLength < 0 {
+	if resp.ContentLength > StreamThreshold || resp.ContentLength < 0 {
 		if err := s.receive(key, resp.Body); err != nil {
 			return nil, false
 		}
-		return (Store{Dir: s.Dir}).Get(key)
+		return s.local(key, dest)
 	}
 	data := make([]byte, resp.ContentLength)
 	_, err = io.ReadFull(resp.Body, data)

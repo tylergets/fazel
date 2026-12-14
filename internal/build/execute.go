@@ -100,7 +100,19 @@ func (e *executor) execute(ctx context.Context, a *action) (bool, error) {
 		}
 	}
 	if key != "" {
-		if data, ok := e.store.Get(key); ok {
+		var dest *cache.Output
+		if e.local && len(a.Outputs) == 1 {
+			name := a.Outputs[0]
+			out := e.files[name]
+			dest = &cache.Output{Path: outputPath(name), Mode: out.mode}
+			if len(out.producer.children) != 0 {
+				dest.Digest = &out.digest
+			}
+		}
+		if data, ok := e.store.GetOutput(key, dest); ok {
+			if data == nil {
+				return true, nil // streamed directly to the output path
+			}
 			if files := decodeOutputs(data, len(a.Outputs)); files != nil {
 				return true, e.publish(a, files, "")
 			}
@@ -148,6 +160,14 @@ func (e *executor) execute(ctx context.Context, a *action) (bool, error) {
 	if err := e.runAction(ctx, a, dir); err != nil {
 		return false, err
 	}
+	if manifest != "" {
+		mask, err := a.dependencies(dir)
+		if err != nil {
+			return false, err
+		}
+		key = e.objectKey(manifest, a, mask)
+		e.store.Put(manifest, mask)
+	}
 	files := make([][]byte, len(a.Outputs))
 	for i, name := range a.Outputs {
 		p := filepath.Join(dir, name)
@@ -161,18 +181,22 @@ func (e *executor) execute(ctx context.Context, a *action) (bool, error) {
 		if err := os.Chmod(p, 0555); err != nil {
 			return false, err
 		}
+		if key != "" && e.local && len(a.Outputs) == 1 && info.Size() >= cache.StreamThreshold {
+			out := e.files[name]
+			var digest *string
+			if len(out.producer.children) != 0 {
+				digest = &out.digest
+			}
+			// The shared execution tree already contains the result. On a
+			// cache write error, fall back to the normal publication path.
+			if err := e.store.PutFile(key, p, digest); err == nil {
+				return false, cache.PublishFile(p, outputPath(name), out.mode)
+			}
+		}
 		files[i], err = os.ReadFile(p)
 		if err != nil {
 			return false, err
 		}
-	}
-	if manifest != "" {
-		mask, err := a.dependencies(dir)
-		if err != nil {
-			return false, err
-		}
-		key = e.objectKey(manifest, a, mask)
-		e.store.Put(manifest, mask)
 	}
 	if key != "" {
 		e.store.Put(key, encodeOutputs(files))

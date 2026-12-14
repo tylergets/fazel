@@ -46,7 +46,23 @@ genrule(name="check", srcs=[":data"], outs=["digest"], cmd="sha256sum $< > $@")`
 	}
 	compareProducts(t, want, p.products(t, filepath.Join(dir, "fazel-bin")))
 	reader.Close()
-	dir = checkout()
+	// Size, mode and path still match. Check the bytes before reusing a
+	// previously published file, including when the consumer is a hit.
+	blob := filepath.Join(dir, "fazel-bin/blob")
+	if err := os.Chmod(blob, 0755); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.OpenFile(blob, os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = f.WriteAt([]byte("bad"), 1<<25)
+	if closeErr := f.Close(); err != nil || closeErr != nil {
+		t.Fatal(err, closeErr)
+	}
+	if err := os.Chmod(blob, 0555); err != nil {
+		t.Fatal(err)
+	}
 	st = s.build(t, dir, local, "//:check")
 	if !st.Hit || st.Restored != 2 || st.Executed != 0 {
 		t.Fatalf("expected complete local reuse: %+v", st)
@@ -100,26 +116,44 @@ func benchmarkFootprint(b *testing.B, label string, count int, populate func(str
 	p := project{name: b.Name(), count: count}
 	want := p.products(b, filepath.Join(ref, "bazel-bin"))
 	samples := map[string][]int64{}
-	for b.Loop() {
+	type tool struct{ binary, prefix string }
+	tools := []tool{{s.binary, ""}}
+	if baseline := os.Getenv("FAZEL_BENCHMARK_BASELINE"); baseline != "" {
+		tools = append(tools, tool{baseline, "baseline-"})
+	}
+	measure := func(tool tool) {
+		b.Helper()
 		dir, disk := b.TempDir(), b.TempDir()
 		populate(dir)
-		for _, tier := range []string{"cold", "warm"} {
-			cmd := exec.CommandContext(b.Context(), s.binary, "build", "--stats", "--cache-dir="+disk, "--jobs=8", label)
-			cmd.Dir = dir
+		for _, tier := range []string{"cold", "warm", "fresh"} {
+			workspace := dir
+			if tier == "fresh" {
+				workspace = b.TempDir()
+				populate(workspace)
+			}
+			cmd := exec.CommandContext(b.Context(), tool.binary, "build", "--stats", "--cache-dir="+disk, "--jobs=8", label)
+			cmd.Dir = workspace
 			start := time.Now()
 			log, err := cmd.CombinedOutput()
 			elapsed := time.Since(start)
 			var st stats
-			if err != nil || json.Unmarshal(log, &st) != nil || (tier == "cold" && (st.Hit || st.Executed != count || st.Restored != 0)) || (tier == "warm" && (!st.Hit || st.Restored != count || st.Executed != 0)) {
+			if err != nil || json.Unmarshal(log, &st) != nil || (tier == "cold" && (st.Hit || st.Executed != count || st.Restored != 0)) || (tier != "cold" && (!st.Hit || st.Restored != count || st.Executed != 0)) {
 				b.Fatalf("%s: %v: %s", tier, err, log)
 			}
+			tier = tool.prefix + tier
 			rss := cmd.ProcessState.SysUsage().(*syscall.Rusage).Maxrss
 			samples[tier+"-MiB"] = append(samples[tier+"-MiB"], rss)
 			samples[tier+"-input-ms"] = append(samples[tier+"-input-ms"], st.Inputs)
 			samples[tier+"-wall-ms"] = append(samples[tier+"-wall-ms"], elapsed.Microseconds())
-			compareProducts(b, want, p.products(b, filepath.Join(dir, "fazel-bin")))
+			compareProducts(b, want, p.products(b, filepath.Join(workspace, "fazel-bin")))
 			b.Logf("%s: %.1f MiB peak RSS in %s", tier, float64(rss)/1024, elapsed)
 		}
+	}
+	for b.Loop() {
+		for _, tool := range tools {
+			measure(tool)
+		}
+		slices.Reverse(tools)
 	}
 	for metric, values := range samples {
 		slices.Sort(values)
