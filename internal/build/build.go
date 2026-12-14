@@ -140,6 +140,7 @@ func (e *executor) schedule(actions []action, jobs int, stats *Stats) error {
 	}
 	tasks := make([]task, len(actions))
 	ready := make(chan *task, len(actions))
+	var compiles []compileTask
 	for i := range actions {
 		t := &tasks[i]
 		t.a = &actions[i]
@@ -161,9 +162,14 @@ func (e *executor) schedule(actions []action, jobs int, stats *Stats) error {
 			e.files[name] = &artifact{producer: t, mode: 0555}
 		}
 		if t.pending.Load() == 0 {
+			if t.a.Depfile != "" && jobs > 1 && jobs < len(actions) {
+				compiles = append(compiles, compileTask{t, e.compileWeight(t.a)})
+				continue
+			}
 			ready <- t
 		}
 	}
+	queueCompiles(ready, compiles, jobs)
 	ctx, cancel := context.WithCancelCause(context.Background())
 	defer cancel(nil)
 	var remaining atomic.Int64

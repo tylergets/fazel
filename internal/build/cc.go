@@ -1,6 +1,7 @@
 package build
 
 import (
+	"cmp"
 	"fmt"
 	"path"
 	"slices"
@@ -8,6 +9,34 @@ import (
 
 	"go.starlark.net/starlark"
 )
+
+type compileTask struct {
+	task   *task
+	weight int
+}
+
+// Start expensive independent translation units early so smaller compiles
+// can fill idle slots toward the end of a build. Use information already
+// collected by the input phase, without stat calls or header scans.
+func (e *executor) compileWeight(a *action) int {
+	src := e.files[a.Inputs[0]]
+	size := len(src.data)
+	if src.data == nil {
+		size = 1 << 20 // streamed sources exceed the small-input budget
+	}
+	return size + 256*(len(a.Inputs)-1)
+}
+
+func queueCompiles(ready chan<- *task, compiles []compileTask, jobs int) {
+	if len(compiles) > jobs {
+		slices.SortStableFunc(compiles, func(a, b compileTask) int {
+			return cmp.Compare(b.weight, a.weight)
+		})
+	}
+	for _, c := range compiles {
+		ready <- c.task
+	}
+}
 
 type ccAttrs struct {
 	textual                                                      stringList
