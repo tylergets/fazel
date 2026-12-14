@@ -89,6 +89,18 @@ chmod u+w "$demo/re2-modules"
 Both tools use `-include cstdint` because this Abseil release uses `uintptr_t`
 without including its header under GCC 16. The checkout stays unmodified.
 
+The [enum generator](https://github.com/bazelbuild/examples/tree/b3cd1925b9623075a53a45cb82fc4df045d64275/rules/generating_code)
+uses `ctx.actions.run` to execute a Python tool. One action writes `values.h`
+and `values.py`. The upstream C++ and Python programs consume those files:
+
+```sh
+cp -R "$MODULE_GENERATORS_SRC" "$demo/generator"
+chmod u+w "$demo/generator"
+(cd "$demo/generator" && "$fazel" build --stats //generating_code:all //generating_code/gen:enum_maker)
+(cd "$demo/generator" && "$fazel" run //generating_code:p_maybe)
+(cd "$demo/generator" && "$fazel" run //generating_code:c_maybe)
+```
+
 Two unmodified [Bzlmod examples](https://github.com/bazelbuild/examples/tree/c511c5d8659148c4d6ef715f24864c90cc25a6ab/bzlmod)
 use their own `MODULE.bazel` files. One imports two checksummed CSV files
 through module extensions, a local module and a repository alias. The other
@@ -112,6 +124,12 @@ four packages of Bazel rule examples, and a small `rules_nodejs` fixture
 genrule. The fixture measures startup and caching, not a Node.js build.
 
 ## Performance
+
+The [enum generator benchmark](GENERATOR_BENCHMARKS.md) took **283 ms cold
+and 5 ms warm** with Fazel, versus **3.346 s and 3.069 s** with Bazel 7.6.0
+in batch mode. These are three-run medians at `dc157c2`. Both Python launchers,
+both generated sources, the C++ object and the executable matched on every
+build. Reproduce with `./scripts/benchmark.sh --generator 3`.
 
 On [RE2 with Abseil and GoogleTest](REGISTRY_BENCHMARKS.md), Fazel took
 **9.806 s cold and 40 ms warm**, versus Bazel’s **14.874 s and 3.323 s**.
@@ -200,8 +218,9 @@ With this file in `docs/BUILD`, `fazel build //docs:manual` writes
 | `.bzl` macros, `native`, `glob`, `package`, `exports_files`, `alias`, `local_repository`, offline WORKSPACE `http_archive` | General WORKSPACE macros and network fetches |
 | `bazel_dep`, local registry version selection, `local_path_override`, `use_extension`, `use_repo` and offline `http_file` | Multiple compatibility levels, version overrides and extension tags |
 | Explicit `register_toolchains` labels, Linux x86-64 constraints, `ToolchainInfo` and `ctx.toolchains` | Toolchain patterns and cross-compilation |
-| Custom `rule` implementations with single-file inputs, `attr.output`, `attr.output_list`, `DefaultInfo(files=…)` and direct file depsets | Custom providers, aspects and transitive depsets |
-| `ctx.actions.write`, `expand_template`, `declare_file`, `run_shell`, `args().add` | `ctx.actions.run` and full action APIs |
+| Custom `rule` implementations with `attr.label`, `attr.label_list`, `attr.output`, `attr.output_list`, `DefaultInfo(files=…)` and direct file depsets | Custom providers, aspects and transitive depsets |
+| `ctx.actions.write`, `expand_template`, `declare_file`, `run_shell`, `run`, `args().add` and `add_all` | Parameter files, tree artifacts and full action APIs |
+| Native `py_binary`, `py_library` and `py_test` with local Python 3 and Bazel 7's launcher | Python toolchain downloads, zip launchers and full `rules_python` support |
 | `cc_library`, `cc_binary`, `cc_test` with Nix GCC; `--cxxopt`, `-c fastbuild`, `-c opt`, `-c dbg` | Custom C++ toolchains and full C++ rule attributes |
 | `filegroup`, multi-output `genrule`, `tools`, `cmd_bash`, `$(location)`, `$(execpath)`, `$(rootpath)`, `$(rlocationpath)` | Complete Make variable expansion |
 | Shell rules, `test_suite`, cross-package `config_setting` and `select` | Transitions, package groups and other language rulesets |
@@ -213,6 +232,12 @@ Tests start in its workspace directory with `TEST_SRCDIR`, `TEST_WORKSPACE`
 and `TEST_TMPDIR` set. Declare runtime files with `data` and shell libraries
 with `deps`. Fazel uses `_main` for projects with `MODULE.bazel` and reads
 literal `workspace(name = "...")` declarations in legacy projects.
+
+`ctx.actions.run` passes arguments directly to the executable. File tools
+from `ctx.executable` bring their runfiles into the action cache key and get
+a runfiles tree on a cache miss. Fazel uses the local target configuration
+for `cfg = "exec"`. The Nix package and shell set `FAZEL_PYTHON` to the
+interpreter used in Python launchers.
 
 Set `BAZEL_REGISTRY` to a local Bazel registry directory and `BAZEL_DISTDIR`
 to the directory containing downloads under their URL basenames. The Nix shell
