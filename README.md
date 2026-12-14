@@ -81,16 +81,21 @@ genrule. The fixture measures startup and caching, not a Node.js build.
 
 ## Performance
 
-These are medians of three builds per compiler workload in fresh checkouts
+These are medians of three builds per compiler workload in fresh workspaces
 on a Ryzen 9 7940HS. Bazel starts a fresh JVM in batch mode; the warm numbers
 include startup, analysis and restoring the requested outputs.
 
-| Unmodified project | Cache | Fazel | Bazel 7.6.0 |
+| Upstream targets | Cache | Fazel | Bazel 7.6.0 |
 | --- | --- | ---: | ---: |
-| RE2 | Cold | 4.181 s | 8.016 s |
-| RE2 | Warm disk | 0.035 s | 3.072 s |
-| Brotli | Cold | 1.300 s | 4.290 s |
-| Brotli | Warm disk | 0.049 s | 2.994 s |
+| RE2 | Cold | 4.066 s | 7.980 s |
+| RE2 | Warm disk | 0.043 s | 3.074 s |
+| Brotli | Cold | 1.263 s | 4.280 s |
+| Brotli | Warm disk | 0.034 s | 3.019 s |
+| FlatBuffers compiler + headers | Cold | 5.364 s | 20.388 s |
+| FlatBuffers compiler + headers | Warm disk | 0.041 s | 3.171 s |
+
+For FlatBuffers, Bazel builds separate host and target compilers. Fazel
+reuses the same local `flatc` for generation and as a requested output.
 
 Run `./scripts/benchmark.sh --upstream 3` to regenerate the
 [upstream target report](UPSTREAM_BENCHMARKS.md). [BENCHMARKS.md](BENCHMARKS.md)
@@ -113,6 +118,12 @@ and feeds them into a final action. Across three runs with eight workers,
 Fazel’s median peak RSS was **75.2 MiB** cold and **65.3 MiB** on an unchanged
 rebuild. This measures the Fazel process alone. The benchmark checks all
 129 files against Bazel after each build.
+
+With 256 MiB of **source inputs** instead, parallel hashing and bounded
+buffering reduced median cold time from 519 ms to 265 ms and unchanged
+rebuild time from 276 ms to 29 ms. Warm peak RSS fell from 266 MiB to
+11 MiB. These are five-run medians at `7d916ec` and `a65e839` with eight
+workers. `BenchmarkSources` compares all 128 checksum files against Bazel.
 
 ## Bazel compatibility
 
@@ -168,6 +179,10 @@ action's expanded command, input paths, bytes, executable bits, platform and
 tool paths before reusing its output. The Nix package and dev shell set
 `FAZEL_TOOL_PATH`. Without it, Fazel uses `PATH` and disables action caching.
 
+Up to eight workers hash sources, respecting `--jobs`. Fazel retains up to
+32 MiB of small source files for staging. Larger files are streamed and
+checked again when an action needs a staged copy.
+
 For C and C++, Fazel uses GCC dependency files to track the headers read by
 each translation unit. Editing an unused header can reuse the object. Changing
 the set of declared paths forces a fresh check because a new header can change
@@ -211,6 +226,7 @@ nix develop -c go test -count=1 -v ./...          # Run tests with verbose outpu
 ./scripts/benchmark.sh 20                         # Regenerate BENCHMARKS.md
 ./scripts/benchmark.sh --upstream 3               # Upstream projects and generators
 nix develop -c go test -run '^$' -bench '^BenchmarkMemory$' -benchtime=3x ./integration
+nix develop -c go test -run '^$' -bench '^BenchmarkSources$' -benchtime=5x ./integration
 ```
 
 The regular suite uses a two-department catalog with 201 rules. The benchmark
