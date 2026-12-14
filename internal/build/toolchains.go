@@ -55,7 +55,16 @@ func (types *toolchainRequirements) Unpack(v starlark.Value) error {
 	return nil
 }
 
+var noToolchains = func() *starlark.Dict {
+	empty := starlark.NewDict(0)
+	empty.Freeze()
+	return empty
+}()
+
 func (a *analyzer) resolveToolchains(pkg string, types toolchainRequirements) (*starlark.Dict, error) {
+	if len(types) == 0 {
+		return noToolchains, nil
+	}
 	result := starlark.NewDict(len(types))
 	for _, req := range types {
 		text := req.name

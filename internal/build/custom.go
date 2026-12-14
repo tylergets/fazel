@@ -192,13 +192,14 @@ func (p *loader) defineRule(_ *starlark.Thread, _ *starlark.Builtin, args starla
 		if len(fragments) > 0 {
 			return nil, fmt.Errorf("unsupported rule fragments %v", fragments)
 		}
-		c := &customRule{impl: impl, toolchains: toolchains, provides: provides, values: starlark.StringDict{}, inputs: map[string]inputAttr{}, outputs: map[string][]string{}}
+		c := &customRule{impl: impl, toolchains: toolchains, provides: provides, values: starlark.StringDict{}, inputs: map[string]inputAttr{}}
 		r := &rule{kind: "custom", custom: c, visibility: p.visibility, executable: executable || test}
 		if test {
 			r.kind = "custom_test"
 		}
 		var testonly starlark.Value
-		params := []any{"name", &r.name, "visibility??", &r.visibility, "tags?", &r.tags, "testonly?", &testonly}
+		params := make([]any, 0, 8+2*len(fields))
+		params = append(params, "name", &r.name, "visibility??", &r.visibility, "tags?", &r.tags, "testonly?", &testonly)
 		values := make([]starlark.Value, len(fields))
 		for i, f := range fields {
 			values[i] = f.def
@@ -291,6 +292,9 @@ func (p *loader) defineRule(_ *starlark.Thread, _ *starlark.Builtin, args starla
 				} else if err := names.Unpack(val); err != nil {
 					return nil, err
 				}
+				if c.outputs == nil {
+					c.outputs = make(map[string][]string)
+				}
 				c.outputs[name] = make([]string, 0, len(names))
 				for _, text := range names {
 					out, err := p.a.parseLabel(p.pkg, text)
@@ -323,7 +327,7 @@ func (a *analyzer) resolveCustom(l label, r *rule) (target, error) {
 	c := r.custom
 	inputs, outputs := starlark.StringDict{}, starlark.StringDict{}
 	filesByAttr, executables := fileAttributes{}, starlark.StringDict{}
-	actions := ruleActions{analyzer: a, owner: l, producers: map[string]*action{}, toolFiles: map[*ruleFile][]string{}}
+	actions := ruleActions{analyzer: a, owner: l}
 	var t target
 	for _, key := range c.values.Keys() {
 		if in, ok := c.inputs[key]; ok {
@@ -335,8 +339,8 @@ func (a *analyzer) resolveCustom(l label, r *rule) (target, error) {
 					return target{}, err
 				}
 			}
-			var deps []starlark.Value
-			filesByAttr[key] = nil
+			deps := make([]starlark.Value, 0, len(in.labels))
+			filesByAttr[key] = make([]*fileSet, 0, len(in.labels))
 			if in.kind == "label" {
 				inputs[key] = starlark.None
 			}
@@ -378,6 +382,9 @@ func (a *analyzer) resolveCustom(l label, r *rule) (target, error) {
 							return target{}, fmt.Errorf("%s requires an executable: %s", key, dep)
 						}
 						executables[key] = f
+						if actions.toolFiles == nil {
+							actions.toolFiles = make(map[*ruleFile][]string)
+						}
 						actions.toolFiles[f] = child.runfiles
 					}
 				}
@@ -421,15 +428,10 @@ func (a *analyzer) resolveCustom(l label, r *rule) (target, error) {
 	if r.executable {
 		out.actions = &actions
 	}
-	ctx := record("ctx", starlark.StringDict{
-		"attr": record("attr", c.values), "file": record("file", inputs), "outputs": out,
-		"files": &filesByAttr, "executable": record("executable", executables),
-		"label":           labelValue{l},
-		"toolchains":      toolchains,
-		"actions":         actions.builtins(),
-		"runfiles":        starlark.NewBuiltin("runfiles", makeRunfiles),
-		"expand_location": starlark.NewBuiltin("expand_location", actions.expandLocation),
-	})
+	ctx := &ruleContext{
+		actions: &actions, outputs: out, files: filesByAttr, toolchains: toolchains,
+		attr: record("attr", c.values), file: record("file", inputs), executable: record("executable", executables),
+	}
 	result, err := starlark.Call(&starlark.Thread{Name: l.String()}, c.impl, starlark.Tuple{ctx}, nil)
 	if err != nil {
 		return target{}, err

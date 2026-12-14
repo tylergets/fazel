@@ -87,6 +87,9 @@ func (s *ruleActions) declare(name string) (*ruleFile, error) {
 	if _, ok := s.producers[full]; ok {
 		return nil, fmt.Errorf("duplicate output %s", full)
 	}
+	if s.producers == nil {
+		s.producers = make(map[string]*action)
+	}
 	s.producers[full] = nil
 	return &ruleFile{full, shortPath(short)}, nil
 }

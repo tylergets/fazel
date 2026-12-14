@@ -10,6 +10,60 @@ import (
 	"go.starlark.net/starlarkstruct"
 )
 
+// Provider-only libraries usually access just ctx.attr and ctx.files. Bind
+// the action methods only when an implementation actually uses ctx.actions.
+type ruleContext struct {
+	actions                *ruleActions
+	methods                starlark.Value
+	attr, file, executable *starlarkstruct.Struct
+	outputs                *ruleOutputs
+	files                  fileAttributes
+	toolchains             *starlark.Dict
+}
+
+func (*ruleContext) Type() string          { return "ctx" }
+func (*ruleContext) String() string        { return "<ctx>" }
+func (*ruleContext) Freeze()               {}
+func (*ruleContext) Truth() starlark.Bool  { return true }
+func (*ruleContext) Hash() (uint32, error) { return 0, fmt.Errorf("unhashable: ctx") }
+func (*ruleContext) AttrNames() []string {
+	return []string{"actions", "attr", "executable", "expand_location", "file", "files", "label", "outputs", "runfiles", "toolchains", "workspace_name"}
+}
+
+var runfilesBuiltin = starlark.NewBuiltin("runfiles", makeRunfiles)
+
+func (c *ruleContext) Attr(name string) (starlark.Value, error) {
+	switch name {
+	case "attr":
+		return c.attr, nil
+	case "files":
+		return &c.files, nil
+	case "file":
+		return c.file, nil
+	case "outputs":
+		return c.outputs, nil
+	case "executable":
+		return c.executable, nil
+	case "label":
+		return labelValue{c.actions.owner}, nil
+	case "toolchains":
+		return c.toolchains, nil
+	case "actions":
+		if c.methods == nil {
+			c.methods = c.actions.builtins()
+		}
+		return c.methods, nil
+	case "runfiles":
+		return runfilesBuiltin, nil
+	case "expand_location":
+		return starlark.NewBuiltin(name, c.actions.expandLocation), nil
+	case "workspace_name":
+		ws, err := c.actions.analyzer.graph.workspace()
+		return starlark.String(ws), err
+	}
+	return nil, nil
+}
+
 // Bazel only predeclares the legacy executable if the implementation
 // accesses ctx.outputs.executable. Other rules can choose their own name.
 type ruleOutputs struct {
