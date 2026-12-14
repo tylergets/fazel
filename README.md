@@ -604,7 +604,7 @@ With this file in `docs/BUILD`, `fazel build //docs:manual` writes
 | --- | --- |
 | `build`, `run`, `test`, `//:all`, `//...`, `--jobs` | Query commands, test sharding and runfiles manifests |
 | `.bzl` macros, `native`, `glob`, `package`, `exports_files`, `alias`, `local_repository`, offline WORKSPACE `http_archive` | General WORKSPACE macros and network fetches |
-| `bazel_dep`, local registry version selection, `local_path_override`, `single_version_override`, `use_extension`, `use_repo`, `use_repo_rule`, offline `http_file` and `http_archive` | Multiple compatibility levels, `multiple_version_override` and network registries |
+| `bazel_dep`, local registry selection with `max_compatibility_level`, `local_path_override`, `single_version_override`, `use_extension`, `use_repo`, `use_repo_rule`, offline `http_file` and `http_archive` | Simultaneous versions of a module, root archive and Git overrides, network registries |
 | `tag_class`, `module_ctx.modules`, dev dependencies, `repository_rule` attributes, `path(Label(...))`, `execute`, `read` and generated files | Label-valued tags, arbitrary host commands and generated symlinks |
 | Explicit `register_toolchains` labels, Linux x86-64 constraints, `ToolchainInfo` and `ctx.toolchains` | Toolchain patterns and cross-compilation |
 | `toolchains` with `TemplateVariableInfo` in genrules and C++ `copts`, `ctx.var` for `COMPILATION_MODE`, `TARGET_CPU`, `BINDIR` and `GENDIR` | Full Make variable expansion |
@@ -655,6 +655,9 @@ when a label needs them.
 With `bazel_dep(repo_name = None, ...)`, a version participates in selection
 only when another dependency brings that module into the graph. The declaration
 doesn't introduce a repository name.
+When consumers permit a range of compatibility levels, Fazel tries the lowest
+level that satisfies the selected graph. Dependencies can declare `flag_alias`;
+Fazel doesn't accept Starlark flags on the command line yet.
 
 Only the root module's overrides apply. Dependencies such as Protobuf 36.2
 can declare `archive_override` for their own development tools without

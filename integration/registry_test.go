@@ -222,6 +222,45 @@ diff --git a/js/defs.bzl b/js/defs.bzl
 	}
 }
 
+func TestCompatibilityLevels(t *testing.T) {
+	s := setup(t)
+	registry, dist := t.TempDir(), t.TempDir()
+	add := registryWriter(t, registry, dist)
+	// Like swift_argument_parser, the first consumer allows an upgrade
+	// across a compatibility boundary. Only the other consumer requires it.
+	add("common", "1.0", "", nil)
+	add("common", "2.0", "", map[string]string{
+		"BUILD": `exports_files(["text"])`, "text": "selected\n",
+	})
+	add("bridge", "1.0", `bazel_dep(name="common",version="2.0")`, map[string]string{"BUILD": ""})
+	writeWorkspace(t, registry, map[string]string{
+		"modules/common/2.0/MODULE.bazel": `module(name="common",version="2.0",compatibility_level=1)`,
+	})
+	checkout := func(maxLevel int) string {
+		dir := t.TempDir()
+		writeWorkspace(t, dir, map[string]string{
+			"MODULE.bazel": fmt.Sprintf(`module(name="demo")
+bazel_dep(name="common", version="1.0", max_compatibility_level=%d)
+bazel_dep(name="bridge", version="1.0")`, maxLevel),
+			"BUILD": `genrule(name="copy", srcs=["@common//:text"], outs=["out"], cmd="cat $< > $@")`,
+		})
+		return dir
+	}
+	p := project{"Compatibility levels", "MODULE_LEVELS", []string{"//:copy"}, 1}
+	ref := s.bazel(t, checkout(1), append([]string{"--registry=file://" + registry, "--distdir=" + dist}, p.bazelTargets()...)...)
+	t.Setenv("BAZEL_REGISTRY", registry)
+	t.Setenv("BAZEL_DISTDIR", dist)
+	t.Setenv("FAZEL_BAZEL_TOOLS", "")
+	dir, local := checkout(1), t.TempDir()
+	s.build(t, dir, local, "//:copy")
+	compareProducts(t, p.products(t, ref), p.products(t, filepath.Join(dir, "fazel-bin")))
+	cmd := exec.CommandContext(t.Context(), s.binary, "build", "--cache-dir="+local, "//:copy")
+	cmd.Dir = checkout(0)
+	if log, err := cmd.CombinedOutput(); err == nil || !bytes.Contains(log, []byte("compatibility level")) {
+		t.Fatalf("expected incompatible versions: %v %s", err, log)
+	}
+}
+
 func TestRegistrySelection(t *testing.T) {
 	s := setup(t)
 	registry, dist := t.TempDir(), t.TempDir()
@@ -232,7 +271,11 @@ func TestRegistrySelection(t *testing.T) {
 	defer remote.Close()
 	addModule := registryWriter(t, registry, dist)
 	addModule("common", "1.2", "", nil)
-	const commonDeps = `bazel_dep(name="unused",version="1",dev_dependency=True)`
+	// rules_python 2.5.2 declares these CLI aliases. Discovery must not load
+	// the flag package, which isn't present in this archive.
+	const commonDeps = `bazel_dep(name="unused",version="1",dev_dependency=True)
+flag_alias(name="python_path", starlark_flag="//python/config_settings:python_path")
+flag_alias(name="build_python_zip", starlark_flag="//python/config_settings:build_python_zip")`
 	addModule("common", "1.10", commonDeps, map[string]string{
 		"BUILD": `exports_files(["text"])`, "text": "v1.10\n",
 	})

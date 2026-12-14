@@ -21,9 +21,16 @@ var config = func() starlark.Value {
 	fields := starlark.StringDict{}
 	for _, kind := range []string{"string", "int", "bool", "string_list"} {
 		fields[kind] = starlark.NewBuiltin(kind, func(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
-			var flag bool
-			if err := starlark.UnpackArgs("config."+kind, args, kwargs, "flag?", &flag); err != nil {
+			var flag, repeatable bool
+			params := []any{"flag?", &flag}
+			if kind == "string_list" {
+				params = append(params, "repeatable?", &repeatable)
+			}
+			if err := starlark.UnpackArgs("config."+kind, args, kwargs, params...); err != nil {
 				return nil, err
+			}
+			if repeatable && !flag {
+				return nil, fmt.Errorf("repeatable string_list requires flag=True")
 			}
 			return &settingType{record("build_setting", nil), kind}, nil
 		})

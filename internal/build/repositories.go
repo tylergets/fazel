@@ -265,7 +265,8 @@ func (r *resolver) declarations(m *module, repo, filename string, data []byte) e
 			imports[alias] = repoImport{name: repo}
 		case "bazel_dep":
 			var repoName starlark.Value = starlark.String("")
-			if err := unpack("name", &name, "version?", &version, "repo_name?", &repoName, "dev_dependency?", &dev); err != nil {
+			maxLevel := -1
+			if err := unpack("name", &name, "version?", &version, "repo_name?", &repoName, "dev_dependency?", &dev, "max_compatibility_level?", &maxLevel); err != nil {
 				return nil, err
 			}
 			if dev && repo != "" {
@@ -282,7 +283,7 @@ func (r *resolver) declarations(m *module, repo, filename string, data []byte) e
 			if !ok {
 				return nil, fmt.Errorf("bazel_dep: expected a string or None for repo_name, got %s", repoName.Type())
 			}
-			m.deps = append(m.deps, moduleID{name, version})
+			m.deps = append(m.deps, moduleDep{moduleID{name, version}, maxLevel})
 			if alias == "" {
 				alias = name
 			}
@@ -368,6 +369,16 @@ func (r *resolver) declarations(m *module, repo, filename string, data []byte) e
 					return nil, err
 				}
 			}
+		case "flag_alias":
+			// Aliases affect command-line option parsing, not dependency
+			// selection. Don't resolve or materialize the flag's repository.
+			var flag string
+			if err := unpack("name", &name, "starlark_flag", &flag); err != nil {
+				return nil, err
+			}
+			if name == "" || flag == "" {
+				return nil, fmt.Errorf("flag_alias requires a name and a Starlark flag label")
+			}
 		case "register_toolchains":
 			if repo != "" {
 				return starlark.None, nil
@@ -392,7 +403,7 @@ func (r *resolver) declarations(m *module, repo, filename string, data []byte) e
 	env := starlark.StringDict{}
 	names := []string{"workspace", "local_repository", "register_toolchains"}
 	if path.Base(filename) == "MODULE.bazel" {
-		names = []string{"module", "bazel_dep", "use_extension", "use_repo", "use_repo_rule", "register_toolchains"}
+		names = []string{"module", "bazel_dep", "use_extension", "use_repo", "use_repo_rule", "register_toolchains", "flag_alias"}
 		// Dependency MODULE files can override their own dev checkouts,
 		// archives and extension imports. Only the root's overrides apply.
 		override := call
