@@ -72,6 +72,7 @@ func queueCompiles(ready chan<- *task, compiles []compileTask, jobs int) {
 }
 
 type ccAttrs struct {
+	noDefaultLibs                                                bool
 	textual                                                      stringList
 	alwayslink                                                   starlark.Value
 	hdrs, deps, copts, linkopts, includes, defines, localDefines stringList
@@ -89,7 +90,7 @@ func (c *ccAttrs) params() []any {
 // Keep the dependency DAG rather than copying the full link closure into
 // every library. Consumers propagate only compilation inputs, not sources.
 type ccInfo struct {
-	alwayslink                        bool
+	alwayslink, noDefaultLibs         bool
 	virtual                           map[string]string
 	headers, flags, objects, linkopts []string
 	srcHeaders, exportFlags           []string
@@ -156,7 +157,7 @@ func (c *ccInfo) linkOrder() []*ccInfo {
 func (a *analyzer) compile(l label, r *rule, srcs, hdrs, runtimeFiles []string) (target, error) {
 	binPrefix := a.binPrefix()
 	opts := r.cc
-	info := &ccInfo{headers: hdrs, linkopts: opts.linkopts}
+	info := &ccInfo{headers: hdrs, linkopts: opts.linkopts, noDefaultLibs: opts.noDefaultLibs}
 	info.alwayslink = opts.alwayslink != nil && bool(opts.alwayslink.Truth())
 	repo, _ := splitRepository(l.pkg)
 	if repo != "" {
@@ -337,6 +338,8 @@ func (a *analyzer) link(bin string, info *ccInfo, shared bool) action {
 	for _, dep := range order {
 		args = append(args, dep.linkopts...)
 	}
-	args = append(args, "-Wl,--push-state,-as-needed", "-lstdc++", "-Wl,--pop-state", "-Wl,--push-state,-as-needed", "-lm", "-Wl,--pop-state")
+	if !info.noDefaultLibs {
+		args = append(args, "-Wl,--push-state,-as-needed", "-lstdc++", "-Wl,--pop-state", "-Wl,--push-state,-as-needed", "-lm", "-Wl,--pop-state")
+	}
 	return action{Inputs: objects, Outputs: []string{bin}, Args: args}
 }

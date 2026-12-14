@@ -2,6 +2,7 @@ package build
 
 import (
 	"archive/tar"
+	"archive/zip"
 	"bytes"
 	"compress/gzip"
 	"crypto/sha256"
@@ -24,7 +25,8 @@ import (
 type archiveSource struct {
 	File, SHA256, Prefix string
 	PatchStrip           int
-	Patches              [][]byte `json:",omitempty"`
+	Patches              [][]byte          `json:",omitempty"`
+	Overlay              map[string][]byte `json:",omitempty"`
 }
 
 func integritySHA256(s string) (string, error) {
@@ -84,6 +86,24 @@ func (r *resolver) httpArchive(_ *starlark.Thread, _ *starlark.Builtin, args sta
 	return starlark.None, nil
 }
 
+func (r *resolver) registryInput(dir, filename, integrity string) ([]byte, error) {
+	if !fs.ValidPath(filename) || filename == "." {
+		return nil, fmt.Errorf("%s: invalid registry path %q", dir, filename)
+	}
+	want, err := integritySHA256(integrity)
+	if err != nil {
+		return nil, err
+	}
+	data, err := r.metadata(path.Join(dir, filename))
+	if err != nil {
+		return nil, err
+	}
+	if cache.Digest(data) != want {
+		return nil, fmt.Errorf("%s: SHA-256 mismatch for %s", dir, filename)
+	}
+	return data, nil
+}
+
 func (r *resolver) moduleSource(name, version string) (*archiveSource, error) {
 	dir := path.Join(name, version)
 	data, err := r.metadata(dir + "/source.json")
@@ -100,16 +120,29 @@ func (r *resolver) moduleSource(name, version string) (*archiveSource, error) {
 	if err := json.Unmarshal(data, &src); err != nil {
 		return nil, err
 	}
-	if src.Type != "" && src.Type != "archive" || len(src.Overlay) != 0 {
-		return nil, fmt.Errorf("%s: unsupported registry source or overlay", dir)
+	if src.Type != "" && src.Type != "archive" {
+		return nil, fmt.Errorf("%s: unsupported registry source %q", dir, src.Type)
 	}
 	digest, err := integritySHA256(src.Integrity)
 	if err != nil {
 		return nil, err
 	}
 	source, err := archiveFromURL(src.URL, digest, src.StripPrefix)
-	if err != nil || len(src.Patches) == 0 {
-		return source, err
+	if err != nil {
+		return nil, err
+	}
+	if len(src.Overlay) != 0 {
+		source.Overlay = make(map[string][]byte, len(src.Overlay))
+		for filename, integrity := range src.Overlay {
+			data, err := r.registryInput(dir+"/overlay", filename, integrity)
+			if err != nil {
+				return nil, err
+			}
+			source.Overlay[filename] = data
+		}
+	}
+	if len(src.Patches) == 0 {
+		return source, nil
 	}
 	source.PatchStrip = src.PatchStrip
 	// Patches are applied in declaration order, not sorted by filename.
@@ -120,23 +153,16 @@ func (r *resolver) moduleSource(name, version string) (*archiveSource, error) {
 	for d.More() {
 		key, err := d.Token()
 		filename, ok := key.(string)
-		if err != nil || !ok || !fs.ValidPath(filename) {
+		if err != nil || !ok {
 			return nil, fmt.Errorf("%s: invalid patch filename", dir)
 		}
 		var integrity string
 		if err := d.Decode(&integrity); err != nil {
 			return nil, err
 		}
-		want, err := integritySHA256(integrity)
+		patch, err := r.registryInput(dir+"/patches", filename, integrity)
 		if err != nil {
 			return nil, err
-		}
-		patch, err := r.metadata(path.Join(dir, "patches", filename))
-		if err != nil {
-			return nil, err
-		}
-		if cache.Digest(patch) != want {
-			return nil, fmt.Errorf("%s: SHA-256 mismatch for patch %s", dir, filename)
 		}
 		source.Patches = append(source.Patches, patch)
 	}
@@ -172,7 +198,12 @@ func (r *repository) materializeArchive(cacheDir string) error {
 	defer os.RemoveAll(temp)
 	sum := sha256.New()
 	stream := io.TeeReader(f, sum)
-	extractErr := src.extract(stream, temp)
+	var extractErr error
+	if strings.HasSuffix(src.File, ".zip") {
+		extractErr = src.extractZip(stream, temp)
+	} else {
+		extractErr = src.extract(stream, temp)
+	}
 	if _, err := io.Copy(io.Discard, stream); err != nil {
 		return err
 	}
@@ -181,6 +212,22 @@ func (r *repository) materializeArchive(cacheDir string) error {
 	}
 	if extractErr != nil {
 		return extractErr
+	}
+	// Bazel's http_archive downloads the registry overlays before patching.
+	if len(src.Overlay) != 0 {
+		root, err := os.OpenRoot(temp)
+		if err != nil {
+			return err
+		}
+		defer root.Close()
+		for name, data := range src.Overlay {
+			if err := root.MkdirAll(path.Dir(name), 0755); err != nil {
+				return err
+			}
+			if err := root.WriteFile(name, data, 0644); err != nil {
+				return err
+			}
+		}
 	}
 	for _, patch := range src.Patches {
 		cmd := exec.Command("patch", "--batch", "--forward", "--fuzz=0", fmt.Sprintf("-p%d", src.PatchStrip))
@@ -191,6 +238,100 @@ func (r *repository) materializeArchive(cacheDir string) error {
 		}
 	}
 	return r.publish(temp)
+}
+
+func (s *archiveSource) member(raw string) (string, error) {
+	name := strings.TrimSuffix(strings.TrimPrefix(raw, "./"), "/")
+	if name == "" && raw == "./" {
+		return "", nil
+	}
+	if !fs.ValidPath(name) {
+		return "", fmt.Errorf("invalid archive member %q", raw)
+	}
+	if s.Prefix != "" {
+		var ok bool
+		name, ok = strings.CutPrefix(name, s.Prefix+"/")
+		if !ok {
+			return "", nil
+		}
+	}
+	return name, nil
+}
+
+// ZIP needs random access to the exact bytes being hashed. Spool a private
+// snapshot rather than retaining a potentially large archive in memory.
+func (s *archiveSource) extractZip(stream io.Reader, dir string) error {
+	tmp, err := os.CreateTemp(path.Dir(dir), ".zip-")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	defer tmp.Close()
+	size, err := io.Copy(tmp, stream)
+	if err != nil {
+		return err
+	}
+	z, err := zip.NewReader(tmp, size)
+	if err != nil {
+		return err
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	buf := make([]byte, 64<<10)
+	files := 0
+	for _, entry := range z.File {
+		name, err := s.member(entry.Name)
+		if err != nil {
+			return err
+		}
+		if name == "" {
+			continue
+		}
+		mode := entry.Mode()
+		if mode.IsDir() {
+			if err := root.MkdirAll(name, 0755); err != nil {
+				return err
+			}
+			continue
+		}
+		if !mode.IsRegular() {
+			return fmt.Errorf("unsupported archive member %q (%s)", name, mode)
+		}
+		if err := root.MkdirAll(path.Dir(name), 0755); err != nil {
+			return err
+		}
+		in, err := entry.Open()
+		if err != nil {
+			return err
+		}
+		err = writeMember(root, name, mode, in, buf)
+		in.Close()
+		if err != nil {
+			return err
+		}
+		files++
+	}
+	if files == 0 {
+		return fmt.Errorf("%s: no files for strip_prefix %q", s.File, s.Prefix)
+	}
+	return nil
+}
+
+func writeMember(parent *os.Root, name string, mode os.FileMode, src io.Reader, buf []byte) error {
+	f, err := parent.OpenFile(name, os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0644|mode&0111)
+	if err != nil {
+		return err
+	}
+	// Hide File.ReadFrom so CopyBuffer uses the shared buffer.
+	_, copyErr := io.CopyBuffer(struct{ io.Writer }{f}, src, buf)
+	err = f.Close()
+	if copyErr != nil {
+		return copyErr
+	}
+	return err
 }
 
 func (s *archiveSource) extract(stream io.Reader, dir string) error {
@@ -231,19 +372,12 @@ func (s *archiveSource) extract(stream io.Reader, dir string) error {
 		if err != nil {
 			return err
 		}
-		name := strings.TrimSuffix(strings.TrimPrefix(h.Name, "./"), "/")
-		if name == "" && h.Name == "./" {
+		name, err := s.member(h.Name)
+		if err != nil {
+			return err
+		}
+		if name == "" {
 			continue
-		}
-		if !fs.ValidPath(name) {
-			return fmt.Errorf("invalid archive member %q", h.Name)
-		}
-		if s.Prefix != "" {
-			var ok bool
-			name, ok = strings.CutPrefix(name, s.Prefix+"/")
-			if !ok {
-				continue
-			}
 		}
 		switch h.Typeflag {
 		case tar.TypeDir:
@@ -267,17 +401,7 @@ func (s *archiveSource) extract(stream io.Reader, dir string) error {
 					parent = sub
 				}
 			}
-			f, err := parent.OpenFile(path.Base(name), os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0644|os.FileMode(h.Mode&0111))
-			if err != nil {
-				return err
-			}
-			// Hide File.ReadFrom so CopyBuffer uses the shared buffer.
-			_, copyErr := io.CopyBuffer(struct{ io.Writer }{f}, tr, buf)
-			err = f.Close()
-			if copyErr != nil {
-				return copyErr
-			}
-			if err != nil {
+			if err := writeMember(parent, path.Base(name), os.FileMode(h.Mode), tr, buf); err != nil {
 				return err
 			}
 			files++

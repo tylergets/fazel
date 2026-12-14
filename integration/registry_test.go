@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"net/http/httptest"
 	"os"
@@ -108,7 +109,7 @@ func TestRegistrySelection(t *testing.T) {
 	addModule("bridge", "1", `bazel_dep(name="common",version="1.10",repo_name="shared")`, map[string]string{
 		"BUILD": `alias(name="via",actual="@shared//:text",visibility=["//visibility:public"])`,
 	})
-	build := func(local string, warm bool, want string) {
+	checkout := func() string {
 		t.Helper()
 		dir := t.TempDir()
 		writeWorkspace(t, dir, map[string]string{
@@ -117,6 +118,11 @@ bazel_dep(name="common", version="1.2")
 bazel_dep(name="bridge", version="1")`,
 			"BUILD": `genrule(name="copy",srcs=["@common//:text","@bridge//:via"],outs=["out"],cmd="cat $(SRCS) > $@")`,
 		})
+		return dir
+	}
+	build := func(local string, warm bool, want string) {
+		t.Helper()
+		dir := checkout()
 		st := s.build(t, dir, local, "--remote-cache="+remote.URL, "--remote-upload", "//:copy")
 		data, err := os.ReadFile(filepath.Join(dir, "fazel-bin", "out"))
 		if err != nil || string(data) != want || st.Hit != warm || (st.Executed == 0) != warm {
@@ -128,6 +134,36 @@ bazel_dep(name="bridge", version="1")`,
 	build(local, true, "v1.10\n")
 	addModule("common", "1.10", commonDeps, map[string]string{"BUILD": `exports_files(["text"])`, "text": "replacement\n"})
 	build(local, false, "replacement\n")
+	// An overlay can replace an existing member without changing the tarball.
+	// A worker with only the remote graph still needs the overlay's bytes.
+	const dir = "modules/common/1.10/"
+	src, err := os.ReadFile(filepath.Join(registry, dir, "source.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const text = "overlaid\n"
+	digest := sha256.Sum256([]byte(text))
+	var metadata map[string]any
+	if err := json.Unmarshal(src, &metadata); err != nil {
+		t.Fatal(err)
+	}
+	metadata["overlay"] = map[string]string{"text": "sha256-" + base64.StdEncoding.EncodeToString(digest[:])}
+	src, err = json.Marshal(metadata)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeWorkspace(t, registry, map[string]string{
+		dir + "overlay/text": text,
+		dir + "source.json":  string(src),
+	})
+	build(local, false, text)
+	build(t.TempDir(), true, text)
+	writeWorkspace(t, registry, map[string]string{dir + "overlay/text": "corrupted\n"})
+	cmd := exec.CommandContext(t.Context(), s.binary, "build", "--cache-dir="+local, "//:copy")
+	cmd.Dir = checkout()
+	if log, err := cmd.CombinedOutput(); err == nil || !bytes.Contains(log, []byte("SHA-256 mismatch")) {
+		t.Fatalf("expected corrupt overlay rejection: %v %s", err, log)
+	}
 }
 
 // A remote graph hit must reconstruct the generated sources for hashing.

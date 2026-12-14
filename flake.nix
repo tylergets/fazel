@@ -52,6 +52,7 @@
         "abseil-cpp/20230802.0" "googletest/1.14.0" "rules_python/0.25.0"
         "rules_foreign_cc/0.9.0" "google_benchmark/1.8.2"
         "bazel_skylib/1.7.1" "platforms/0.0.10" "glog/0.5.0" "gflags/2.2.2"
+        "platforms/0.0.11" "sqlite3/3.49.1"
       ]);
       bazelTools = pkgs.runCommand "fazel-bazel-tools" {} ''
         mkdir -p "$out/tools"
@@ -97,6 +98,10 @@
         MODULE_RE2_SRC = "${re2Modules}";
         MODULE_GENERATORS_SRC = "${generators}/rules";
         MODULE_LOGGING_SRC = "${generators}/bzlmod/01-depend_on_bazel_module";
+        # Run the three targets in SQLite's upstream BCR presubmit as a consumer.
+        MODULE_SQLITE_SRC = pkgs.writeTextDir "MODULE.bazel" ''
+          bazel_dep(name = "sqlite3", version = "3.49.1")
+        '';
         MODULE_BOOKS_SRC = "${generators}/bzlmod/05-integrate_third_party_package_manager";
         MODULE_DEV_SRC = "${generators}/bzlmod/06-specify_dev_dependency";
         VARIABLES_SRC = "${generators}/make-variables";

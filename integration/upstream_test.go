@@ -45,6 +45,9 @@ var registryProject = project{"RE2 2023-09-01 + Abseil + GoogleTest + Google Ben
 
 var loggingProject = project{"Bzlmod glog + gflags b3cd192", "MODULE_LOGGING_SRC", []string{"//:main"}, 21}
 
+var sqliteProject = project{"SQLite 3.49.1", "MODULE_SQLITE_SRC",
+	[]string{"@sqlite3//:sqlite3", "@sqlite3//:shell", "@sqlite3//:sqlite3ext"}, 5}
+
 var extensionProjects = []project{
 	{"Bzlmod package manager b3cd192", "MODULE_BOOKS_SRC", []string{"//:all"}, 1},
 	{"Bzlmod development dependencies b3cd192", "MODULE_DEV_SRC", []string{"//:all"}, 1},
@@ -114,6 +117,9 @@ func (p project) bazelTargets() []string {
 	}
 	if strings.HasPrefix(p.src, "MODULE_") {
 		args = append(args, moduleFlags()...)
+	}
+	if p.src == sqliteProject.src {
+		args = append(args, "--distdir="+filepath.Join(os.Getenv("BAZEL_REGISTRY"), "modules/sqlite3/3.49.1/overlay"))
 	}
 	return append(args, p.buildArgs()...)
 }
@@ -298,7 +304,7 @@ func TestUpstream(t *testing.T) {
 	s := setup(t)
 	t.Setenv("USE_BAZEL_VERSION", "7.6.0")
 	t.Setenv("MY_SHELL_BIN_PATH", os.Getenv("BAZEL_SH"))
-	projects := append(slices.Clone(upstreamProjects), registryProject, generatorProject, providersProject, loggingProject, runtimeProject, variablesProject, filtersProject, wrappersProject)
+	projects := append(slices.Clone(upstreamProjects), registryProject, generatorProject, providersProject, loggingProject, runtimeProject, variablesProject, filtersProject, wrappersProject, sqliteProject)
 	for _, p := range append(projects, extensionProjects...) {
 		t.Run(p.name, func(t *testing.T) {
 			oracle := p.checkout(t)
@@ -337,6 +343,12 @@ func TestUpstream(t *testing.T) {
 					compareProducts(t, want, p.products(t, filepath.Join(dir, "fazel-bin")))
 				case "MODULE_LOGGING_SRC":
 					run(t, dir, filepath.Join(dir, "fazel-bin", "main"))
+				case "MODULE_SQLITE_SRC":
+					const query = "CREATE TABLE t(x); INSERT INTO t VALUES(17),(25); SELECT sum(x) FROM t;"
+					got := run(t, dir, s.binary, "run", "--cache-dir", cacheDir, "@sqlite3//:shell", "--", ":memory:", query)
+					if string(got) != "42\n" {
+						t.Fatalf("unexpected SQLite result: %q", got)
+					}
 				case "MODULE_GENERATORS_SRC":
 					if p.name == runtimeProject.name {
 						s.checkRulePrograms(t, dir, ref, cacheDir)
@@ -485,6 +497,16 @@ func BenchmarkRegistry(b *testing.B) {
 
 func BenchmarkLogging(b *testing.B) {
 	benchmarkProjects(b, []project{loggingProject}, loggingScope)
+}
+
+func BenchmarkSQLite(b *testing.B) {
+	benchmarkProjects(b, []project{sqliteProject}, `- A one-line consumer MODULE.bazel requests sqlite3 3.49.1. Both tools
+  build all three targets listed in the Bazel Central Registry presubmit
+  using the original SQLite amalgamation ZIP and registry BUILD.bazel and
+  MODULE.bazel overlays. Nix pins the registry, archive and toolchains.
+- Compare both PIC objects, the static and shared libraries and the SQLite
+  shell. All five Fazel actions must restore on a fresh warm build.
+`)
 }
 
 func BenchmarkExtensions(b *testing.B) {

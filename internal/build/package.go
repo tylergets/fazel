@@ -309,7 +309,7 @@ func (p *loader) declare(_ *starlark.Thread, fn *starlark.Builtin, args starlark
 	if err := starlark.UnpackArgs(fn.Name(), args, kwargs, params...); err != nil {
 		return nil, err
 	}
-	if err := checkFeatures(features); err != nil {
+	if err := checkFeatures(features, r.cc); err != nil {
 		return nil, err
 	}
 	if r.visibility == nil {
@@ -334,8 +334,12 @@ func (p *loader) declare(_ *starlark.Thread, fn *starlark.Builtin, args starlark
 	return starlark.None, nil
 }
 
-func checkFeatures(features []string) error {
+func checkFeatures(features []string, cc *ccAttrs) error {
 	for _, feature := range features {
+		if cc != nil && feature == "-default_link_libs" {
+			cc.noDefaultLibs = true
+			continue
+		}
 		if feature != "-layering_check" && feature != "-parse_headers" && feature != "parse_headers" {
 			return fmt.Errorf("unsupported feature %q", feature)
 		}
@@ -432,7 +436,7 @@ func (p *loader) builtin(thread *starlark.Thread, fn *starlark.Builtin, args sta
 		if err := unpack("default_visibility?", &p.visibility, "default_testonly?", &testonly, "default_applicable_licenses?", &licenses, "features?", &features); err != nil {
 			return nil, err
 		}
-		return starlark.None, checkFeatures(features)
+		return starlark.None, checkFeatures(features, nil)
 	case "package_name":
 		_, pkg := splitRepository(p.pkg)
 		return starlark.String(pkg), unpack()
