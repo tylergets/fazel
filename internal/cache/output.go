@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"sync"
 )
 
 // Output describes one raw (unframed) action output. When needed, Digest
@@ -27,7 +28,9 @@ func (s Store) local(key string, dest *Output) ([]byte, bool) {
 	if err != nil || info.Size() < sha256.Size || !info.Mode().IsRegular() {
 		return nil, false
 	}
-	if dest != nil && info.Size()-sha256.Size >= StreamThreshold {
+	// Even medium-sized objects benefit from computing the intermediate
+	// digest and record checksum together when restoring a local build.
+	if dest != nil && info.Size()-sha256.Size >= 64<<10 {
 		return nil, dest.restore(f, key, info.Size()-sha256.Size)
 	}
 	data := make([]byte, info.Size())
@@ -36,6 +39,10 @@ func (s Store) local(key string, dest *Output) ([]byte, bool) {
 	}
 	return data[sha256.Size:], true
 }
+
+const transferSize = 128 << 10
+
+var transferBuffers = sync.Pool{New: func() any { return new([transferSize]byte) }}
 
 // Compute the key-bound checksum and, for intermediates only, the content
 // digest in a single streaming pass. No output-sized allocations.
@@ -46,7 +53,10 @@ func transfer(src *os.File, dst io.Writer, key string, digest *string) ([]byte, 
 	} else {
 		dst = io.MultiWriter(h, dst)
 	}
-	if _, err := io.Copy(dst, src); err != nil {
+	buf := transferBuffers.Get().(*[transferSize]byte)
+	defer transferBuffers.Put(buf)
+	// Hide File.WriteTo so CopyBuffer can reuse the worker's buffer.
+	if _, err := io.CopyBuffer(dst, struct{ io.Reader }{src}, buf[:]); err != nil {
 		return nil, err
 	}
 	if digest != nil {

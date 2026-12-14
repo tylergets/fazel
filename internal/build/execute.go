@@ -77,7 +77,7 @@ func (e *executor) executable(tool string) (string, error) {
 	return "", fmt.Errorf("tool %s not in action PATH", tool)
 }
 
-func (e *executor) execute(ctx context.Context, a *action) (bool, error) {
+func (e *executor) execute(ctx context.Context, a *action, stageJobs int) (bool, error) {
 	if a.Link == executableLink && e.files[a.Inputs[0]].mode&0111 == 0 {
 		return false, fmt.Errorf("symlink target %s is not executable", a.Inputs[0])
 	}
@@ -160,11 +160,11 @@ func (e *executor) execute(ctx context.Context, a *action) (bool, error) {
 		}
 		defer os.RemoveAll(dir)
 	}
-	if err := e.stageInputs(dir, a.Inputs); err != nil {
+	if err := e.stageInputs(dir, a.Inputs, stageJobs); err != nil {
 		return false, err
 	}
 	if a.headers != nil {
-		if err := e.stageInputs(dir, a.headers.names); err != nil {
+		if err := e.stageInputs(dir, a.headers.names, stageJobs); err != nil {
 			return false, err
 		}
 		if err := e.stageVirtualHeaders(dir, a.headers.virtual); err != nil {
@@ -276,9 +276,9 @@ func (e *executor) publishLink(a *action, key string) (bool, error) {
 	return hit, os.Rename(link, dest)
 }
 
-func (e *executor) stageInputs(dir string, names []string) error {
-	if e.local && e.stageJobs > 1 && len(names) >= 128 {
-		return parallelInputs(len(names), e.stageJobs, func(i int) error {
+func (e *executor) stageInputs(dir string, names []string, jobs int) error {
+	if e.local && jobs > 1 && len(names) >= 128 {
+		return parallelInputs(len(names), jobs, func(i int) error {
 			return e.stageInput(dir, names[i], nil)
 		})
 	}

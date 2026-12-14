@@ -60,7 +60,6 @@ type executor struct {
 	existing  bool
 	openRoot  func() (*os.File, error)
 	staged    atomic.Int64
-	stageJobs int
 }
 
 // Run builds targets relative to the current workspace.
@@ -89,8 +88,6 @@ func Run(targets []string, store cache.Store, opts Options) (Stats, error) {
 	start = time.Now()
 	e := executor{store: store, local: opts.Strategy == "local", binPrefix: opts.binPrefix(), files: make(map[string]*artifact, len(g.Sources)+len(g.Actions))}
 	e.prepareExecution()
-	// Share spare workers among wide actions without exceeding --jobs.
-	e.stageJobs = min(8, opts.Jobs/max(1, len(g.Actions)))
 	e.repos = g.Repositories
 	// Don't allocate an execution tree at all for a fully warm build.
 	var lease *os.File
@@ -216,6 +213,8 @@ func (e *executor) schedule(actions []action, jobs int, stats *Stats) error {
 	defer cancel(nil)
 	var remaining atomic.Int64
 	remaining.Store(int64(len(tasks)))
+	// Split spare staging slots across all potentially concurrent actions.
+	stageJobs := min(8, jobs/len(actions))
 	var workers sync.WaitGroup
 	for range min(jobs, len(tasks)) {
 		workers.Go(func() {
@@ -248,19 +247,27 @@ func (e *executor) schedule(actions []action, jobs int, stats *Stats) error {
 				if t == nil {
 					return
 				}
-				hit, err := e.execute(ctx, t.a)
+				// A final link can have hundreds of restored objects. Once
+				// the other actions finish, reuse idle slots to verify and
+				// stage those files without exceeding the job limit.
+				slots := stageJobs
+				if len(t.a.Inputs) >= 128 && remaining.Load() == 1 {
+					slots = min(8, jobs)
+				}
+				hit, err := e.execute(ctx, t.a, slots)
 				if err != nil {
 					cancel(fmt.Errorf("%s: %w", t.a.Outputs[0], err))
 					return
 				}
 				t.hit = hit
+				if remaining.Add(-1) == 0 {
+					close(ready)
+					return
+				}
 				for _, child := range t.children {
 					if child.pending.Add(-1) == 0 {
 						ready <- child
 					}
-				}
-				if remaining.Add(-1) == 0 {
-					close(ready)
 				}
 			}
 		})
