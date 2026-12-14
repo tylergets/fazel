@@ -355,7 +355,9 @@ func (act *action) requirements(req *starlark.Dict) error {
 			act.NoCache = true
 		case "no-remote", "no-remote-cache", "local":
 			act.NoRemote = true
-		case "no-remote-exec", "no-sandbox":
+		case "no-sandbox":
+			act.NoSandbox = true
+		case "no-remote-exec":
 			// Already executed locally.
 		case "supports-path-mapping":
 			// Optional capability; the executor uses unmapped paths.

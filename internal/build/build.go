@@ -182,12 +182,23 @@ func (e *executor) schedule(actions []action, jobs int, stats *Stats) error {
 	ready := make(chan *task, len(actions))
 	var compiles []compileTask
 	hasTrees := false
+	var toolTrees map[string]*runAction
 	// Resolve the generated header producers once per shared include set.
 	// Source headers have already been read and require no scheduler edges.
 	var headerDeps map[*compileHeaders][]*task
 	for i := range actions {
 		t := &tasks[i]
 		t.a = &actions[i]
+		if t.a.NoSandbox && t.a.Run != nil {
+			for program := range t.a.Run.Runfiles {
+				if in := e.files[program]; in != nil && in.producer != nil {
+					if toolTrees == nil {
+						toolTrees = make(map[string]*runAction)
+					}
+					toolTrees[program+".runfiles"] = t.a.Run
+				}
+			}
+		}
 		hasTrees = hasTrees || t.a.Directory || len(t.a.Trees) != 0 || t.a.LinkTarget != ""
 		for _, name := range t.a.Inputs {
 			in := e.files[name]
@@ -236,12 +247,18 @@ func (e *executor) schedule(actions []action, jobs int, stats *Stats) error {
 			ready <- t
 		}
 	}
-	if hasTrees {
+	if hasTrees || len(toolTrees) != 0 {
 		// A tree or unresolved link owns its entire subtree. Check after
 		// indexing all outputs so the result is independent of task order.
 		for i := range actions {
 			for _, name := range actions[i].Outputs {
+				if toolTrees[name] != nil {
+					return fmt.Errorf("output %s conflicts with tool runfiles", name)
+				}
 				for parent := filepath.Dir(name); parent != "."; parent = filepath.Dir(parent) {
+					if toolTrees[parent] != nil {
+						return fmt.Errorf("output %s nested under tool runfiles %s", name, parent)
+					}
 					if in := e.files[parent]; in != nil && in.producer != nil {
 						return fmt.Errorf("output %s nested under output %s", name, parent)
 					}
@@ -329,6 +346,12 @@ func (e *executor) schedule(actions []action, jobs int, stats *Stats) error {
 	workers.Wait()
 	if err := context.Cause(ctx); err != nil {
 		return err
+	}
+	for tree, run := range toolTrees {
+		program := strings.TrimSuffix(tree, ".runfiles")
+		if err := e.publishRunfiles(program, run.Workspace, run.Runfiles[program]); err != nil {
+			return fmt.Errorf("%s: %w", tree, err)
+		}
 	}
 	for i := range tasks {
 		if tasks[i].hit {

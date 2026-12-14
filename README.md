@@ -835,7 +835,8 @@ its own runfiles and temporary directory. For multiple tests, Fazel buffers
 logs on disk and prints them in target order, including failures.
 
 `run` and `test` start programs in the workspace directory of a temporary
-runfiles tree. Pass absolute paths for files outside the tree. External sources and
+runfiles tree. `run` also exposes sibling default outputs beside the launcher.
+Pass absolute paths for files outside the tree. External sources and
 generated files appear next to the main repository under their canonical
 repository names. Use `$(rlocationpath …)` for paths relative to `RUNFILES_DIR`.
 Tests have `TEST_SRCDIR`, `TEST_WORKSPACE`
@@ -858,7 +859,9 @@ only targets Linux x86-64.
 `ctx.actions.run` passes arguments directly to the executable. Tool runfiles
 participate in the action cache key and are staged on a cache miss. Both
 `run` and `run_shell` honor `no-cache`, `no-remote` and `no-remote-cache`
-execution requirements. Links to sources and generated files are recreated
+execution requirements. For `no-sandbox` actions, Fazel also publishes generated
+tools' runfiles beside their executables so installed launchers work after
+execution-tree cleanup. Links to sources and generated files are recreated
 in each checkout using their logical targets. The Nix
 package and shell set `FAZEL_PYTHON` to the interpreter used in Python launchers.
 

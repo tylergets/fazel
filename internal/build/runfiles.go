@@ -196,8 +196,46 @@ func (g *graph) runPrograms(e *executor, opts Options) error {
 	return errors.Join(results...)
 }
 
-// Materialize runfiles only when launching a program. Keep absolute
-// symlink destinations out of the worktree-independent analysis cache.
+// Unsandboxed actions can intentionally install executable tools for use
+// after the build. Their runfiles must survive cleanup of the execution
+// tree, including on fresh workers. Publish only complete link trees.
+func (e *executor) publishRunfiles(program, name string, files runfileManifest) error {
+	dest := e.outputPath(program) + ".runfiles"
+	tmp, err := newTree(dest)
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(tmp)
+	if !slices.Contains(files.Files, program) {
+		files.Files = append(slices.Clip(files.Files), program)
+	}
+	if err := e.checkoutRunfiles(tmp, name, files); err != nil {
+		return err
+	}
+	if err := os.Chmod(tmp, 0755); err != nil {
+		return err
+	}
+	return publishTree(tmp, dest)
+}
+
+// Keep absolute symlink destinations out of the worktree-independent graph.
+func (e *executor) checkoutRunfiles(root, name string, files runfileManifest) error {
+	workspace, err := os.Getwd()
+	if err != nil {
+		return err
+	}
+	return e.linkRunfiles(root, name, files, func(file string, generated bool) string {
+		src := e.repos.sourcePath(file)
+		if generated {
+			src = e.outputPath(file)
+		}
+		if !filepath.IsAbs(src) {
+			src = filepath.Join(workspace, src)
+		}
+		return src
+	})
+}
+
 func (g *graph) runProgram(e *executor, name, program string, opts Options, stdout, stderr *os.File) error {
 	workspace, err := os.Getwd()
 	if err != nil {
@@ -213,21 +251,20 @@ func (g *graph) runProgram(e *executor, name, program string, opts Options, stdo
 	launcher := filepath.Join(dir, program)
 	root := launcher + ".runfiles"
 	binPrefix := opts.binPrefix()
-	err = e.linkRunfiles(root, name, g.Runfiles[program], func(file string, generated bool) string {
-		src := g.Repositories.sourcePath(file)
-		if generated {
-			src = e.outputPath(file)
-		}
-		if !filepath.IsAbs(src) {
-			src = filepath.Join(workspace, src)
-		}
-		return src
-	})
-	if err != nil {
+	if err := e.checkoutRunfiles(root, name, g.Runfiles[program]); err != nil {
 		return err
 	}
-	if err := os.Symlink(filepath.Join(workspace, e.outputPath(program)), launcher); err != nil {
+	published := filepath.Join(workspace, e.outputPath(program))
+	if err := os.Symlink(published, launcher); err != nil {
 		return err
+	}
+	for _, sibling := range g.RunSiblings {
+		if !validTargetName(sibling) || filepath.Base(sibling) != sibling {
+			return fmt.Errorf("invalid sibling output %q", sibling)
+		}
+		if err := os.Symlink(filepath.Join(filepath.Dir(published), sibling), filepath.Join(filepath.Dir(launcher), sibling)); err != nil {
+			return err
+		}
 	}
 	cmd := exec.Command(launcher, append(g.ProgramArgs[program], opts.Args...)...)
 	repo := filepath.Join(root, name)
@@ -250,7 +287,7 @@ func (g *graph) runProgram(e *executor, name, program string, opts Options, stdo
 	}
 	err = cmd.Run()
 	// Bazel's shell launcher accepts executable text without a shebang.
-	// Nix build sandboxes also lack the conventional /bin/bash interpreter.
+	// Nix build sandboxes lack both /bin/bash and /usr/bin/env.
 	if errors.Is(err, syscall.ENOEXEC) || errors.Is(err, os.ErrNotExist) {
 		f, openErr := os.Open(cmd.Path)
 		if openErr != nil {
@@ -260,7 +297,8 @@ func (g *graph) runProgram(e *executor, name, program string, opts Options, stdo
 		n, _ := f.Read(buf[:])
 		f.Close()
 		header := string(buf[:n])
-		if strings.ContainsRune(header, 0) || (errors.Is(err, os.ErrNotExist) && !strings.HasPrefix(header, "#!/bin/bash\n")) {
+		bash := strings.HasPrefix(header, "#!/bin/bash\n") || strings.HasPrefix(header, "#!/usr/bin/env bash\n")
+		if strings.ContainsRune(header, 0) || (errors.Is(err, os.ErrNotExist) && !bash) {
 			return err
 		}
 		shell := os.Getenv("FAZEL_SCRIPT_SHELL")
@@ -313,7 +351,7 @@ func (e *executor) linkRunfiles(root, name string, manifest runfileManifest, sou
 				if err := os.MkdirAll(legacy, 0755); err != nil {
 					return err
 				}
-				if err := os.Symlink(filepath.Join(root, external), filepath.Join(legacy, external)); err != nil {
+				if err := os.Symlink(filepath.Join("..", "..", external), filepath.Join(legacy, external)); err != nil {
 					return err
 				}
 				linked[external] = true

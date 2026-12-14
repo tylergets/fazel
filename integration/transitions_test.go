@@ -30,7 +30,10 @@ register_toolchains("@rules_coreutils//coreutils/toolchain/sha256sum:coreutils-a
                     "@rules_coreutils//coreutils/toolchain/chmod:coreutils-amd64-linux-musl")`,
 			"format.bzl": `def _formatter(ctx):
     out = ctx.actions.declare_file("format.sh")
-    ctx.actions.write(out, "#!/bin/sh\necho " + ctx.var["COMPILATION_MODE"] + "\n", is_executable = True)
+    ctx.actions.write(out, "#!/bin/sh\nset -eu\necho " + ctx.var["COMPILATION_MODE"] + """
+cat "$RUNFILES_DIR/_main/version"
+printf '<%s>\\n' "$@"
+""", is_executable = True)
     return [DefaultInfo(executable = out, runfiles = ctx.runfiles(files = ctx.files.data))]
 formatter = rule(implementation = _formatter, executable = True, attrs = {"data": attr.label_list(allow_files = True)})`,
 			"BUILD": `load("@bazel_env.bzl//:bazel_env.bzl", "bazel_env")
@@ -82,6 +85,21 @@ genrule(
 	if data, err := os.ReadFile(filepath.Join(out, "k8-fastbuild/bin/resolved")); err != nil || string(data) != "type\nlocal SDK\n" {
 		t.Fatalf("Bazel selection: %q: %v", data, err)
 	}
+	// Install the upstream trampoline and invoke it after the build and
+	// status script have both exited. Its tool needs its own runfiles.
+	tool := func(dir string) string {
+		if _, err := os.Stat("/usr/bin/env"); os.IsNotExist(err) {
+			// In the Nix sandbox run the trampoline's destination with
+			// Bash explicitly. Neither upstream shebang can find env.
+			return string(run(t, dir, "bash", filepath.Join(dir, ".dev/tools/format"), "user input"))
+		}
+		return string(run(t, dir, filepath.Join(dir, ".dev/bin/format"), "user input"))
+	}
+	run(t, ref, "env", "BUILD_WORKSPACE_DIRECTORY="+ref, "bash", filepath.Join(out, "bazel_env-opt/bin/dev.sh"), "update-symlink")
+	wantOutput := tool(ref)
+	if !strings.Contains(wantOutput, "opt\nlocal SDK\n<--mode=opt>") || !strings.HasSuffix(wantOutput, "<user input>\n") {
+		t.Fatalf("unexpected Bazel tool output: %q", wantOutput)
+	}
 	remote := httptest.NewServer(cache.Store{Dir: t.TempDir()}.Handler())
 	defer remote.Close()
 	for _, warm := range []bool{false, true} {
@@ -93,6 +111,20 @@ genrule(
 		}
 		compareProducts(t, want, products(dir, "fazel", filepath.Join(local, "repositories")))
 		t.Logf("nine products match Bazel: %+v", st)
+		// Delete the installed tool's runfiles to exercise replacement from
+		// the run graph, including a separate worker with immediate cleanup.
+		if err := os.Remove(filepath.Join(dir, "fazel-out/bazel_env-opt/bin/dev/tools/format.runfiles/_main/format.sh")); err != nil {
+			t.Fatal(err)
+		}
+		got := run(t, dir, s.binary, "run", "--cache-dir="+local, "--remote-cache="+remote.URL, "--remote-upload",
+			"--cleanup=immediate", "--repository_disable_download", "//:dev", "--", "print-path")
+		if strings.TrimSpace(string(got)) != filepath.Join(dir, ".dev/bin") {
+			t.Fatalf("unexpected tool directory: %q", got)
+		}
+		if actual := tool(dir); actual != wantOutput {
+			t.Fatalf("installed tool: got %q, Bazel %q", actual, wantOutput)
+		}
+		t.Logf("installed tool matches Bazel: %q", wantOutput)
 	}
 }
 

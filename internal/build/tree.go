@@ -410,6 +410,10 @@ func (e *executor) commitTree(t *pendingTree) error {
 			cache.Store{Dir: e.store.Dir}.Put(stamp, []byte(out.digest))
 		}
 	}
+	return publishTree(tmp, dest)
+}
+
+func publishTree(tmp, dest string) error {
 	if err := os.Rename(tmp, dest); err != nil {
 		if _, statErr := os.Lstat(dest); statErr != nil {
 			return err

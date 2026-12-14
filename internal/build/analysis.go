@@ -75,6 +75,7 @@ type action struct {
 	Trees           []string        `json:",omitempty"` // tree paths in a multi-output action
 	NoCache         bool            `json:",omitempty"`
 	NoRemote        bool            `json:",omitempty"`
+	NoSandbox       bool            `json:",omitempty"`
 	emitted         bool            // only on deferred actions during analysis
 	Args            []string        `json:",omitempty"`
 	Depfile         string          `json:",omitempty"`
@@ -107,6 +108,7 @@ type graph struct {
 	Actions           []action          // topological order
 	Messages          map[string]string `json:",omitempty"` // primary output -> progress text, outside action keys
 	Programs          []string
+	RunSiblings       []string                   `json:",omitempty"`
 	ProgramArgs       map[string][]string        `json:",omitempty"`
 	Runfiles          map[string]runfileManifest `json:",omitempty"`
 }
@@ -517,7 +519,7 @@ func analyze(targets []string, store cache.Store, stats *Stats, opts Options) (g
 	if err != nil {
 		return graph{}, err
 	}
-	keyParts := []string{"graph-v70", runtime.GOOS, runtime.GOARCH, version, opts.Mode, opts.Command, os.Getenv("FAZEL_SCRIPT_SHELL"), ignoreDigest}
+	keyParts := []string{"graph-v71", runtime.GOOS, runtime.GOARCH, version, opts.Mode, opts.Command, os.Getenv("FAZEL_SCRIPT_SHELL"), ignoreDigest}
 	// Worktrees often build identical labels with different SDK versions.
 	// Keep their analysis records side by side rather than overwriting the
 	// last graph whenever a checkout changes the root module.
@@ -571,6 +573,19 @@ func analyze(targets []string, store cache.Store, stats *Stats, opts Options) (g
 				return graph{}, fmt.Errorf("%s: %w", l, err)
 			}
 			files := a.materialize(t)
+			if opts.Command == "run" && len(t.programs) == 1 {
+				// A launcher can locate the rule's other default outputs
+				// relative to $0, independently of its runfiles manifest.
+				program := t.programs[0]
+				parent := path.Dir(program) + "/"
+				for _, file := range files {
+					if rel, ok := strings.CutPrefix(file, parent); ok && file != program {
+						sibling, _, _ := strings.Cut(rel, "/")
+						a.graph.RunSiblings = append(a.graph.RunSiblings, sibling)
+					}
+				}
+				a.graph.RunSiblings = unique(a.graph.RunSiblings)
+			}
 			if len(a.graph.Repositories) != 0 {
 				requested = append(requested, files...)
 			}
