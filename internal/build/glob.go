@@ -26,13 +26,27 @@ func match(pattern, name string) bool {
 	return ok && more == deep && (!more || match(rest, tail))
 }
 
-func (g globRecord) files() ([]string, error) {
-	var found []string
-	dir := g.Pkg
-	if dir == "" {
-		dir = "."
+// A prefix can only contribute files if at least one pattern has a
+// remaining segment. Stop at ** because it can consume arbitrary depth.
+func canDescend(pattern, dir string) bool {
+	for {
+		part, rest, more := strings.Cut(pattern, "/")
+		if part == "**" {
+			return true
+		}
+		first, tail, deep := strings.Cut(dir, "/")
+		if ok, _ := path.Match(part, first); !more || !ok {
+			return false
+		}
+		if !deep {
+			return true
+		}
+		pattern, dir = rest, tail
 	}
-	root := os.DirFS(dir)
+}
+
+func (a *analyzer) glob(g globRecord) ([]string, error) {
+	var found []string
 	for _, patterns := range []stringList{g.Include, g.Exclude} {
 		for _, pattern := range patterns {
 			if !fs.ValidPath(pattern) {
@@ -45,42 +59,47 @@ func (g globRecord) files() ([]string, error) {
 			}
 		}
 	}
-	err := fs.WalkDir(root, ".", func(name string, d fs.DirEntry, err error) error {
-		if err != nil || name == "." {
-			return err
-		}
-		if d.IsDir() {
-			if workspaceOutput(d.Name()) {
-				return fs.SkipDir
+	var walk func(string) error
+	walk = func(dir string) error {
+		full := path.Join(g.Pkg, dir)
+		entries, ok := a.listings[full]
+		if !ok {
+			var err error
+			entries, err = os.ReadDir(full)
+			if err != nil {
+				return err
 			}
-			// Do not descend into a nested package, even for **.
-			for _, base := range []string{"BUILD.bazel", "BUILD"} {
-				if _, err := fs.Stat(root, path.Join(name, base)); err == nil {
-					return fs.SkipDir
-				} else if !os.IsNotExist(err) {
+			if a.listings == nil {
+				a.listings = make(map[string][]fs.DirEntry)
+			}
+			a.listings[full] = entries
+		}
+		for _, entry := range entries {
+			name := path.Join(dir, entry.Name())
+			if entry.IsDir() {
+				if workspaceOutput(entry.Name()) || !slices.ContainsFunc(g.Include, func(p string) bool { return canDescend(p, name) }) {
+					continue
+				}
+				// Use the same package boundary check as label resolution.
+				f, err := a.lookup(path.Join(g.Pkg, name))
+				if err != nil {
 					return err
 				}
-			}
-			for _, pattern := range g.Include {
-				if strings.Contains(pattern, "**") || strings.Count(pattern, "/") > strings.Count(name, "/") {
-					return nil
+				if f.name == "" {
+					if err := walk(name); err != nil {
+						return err
+					}
 				}
+				continue
 			}
-			return fs.SkipDir
-		}
-		for _, pattern := range g.Exclude {
-			if match(pattern, name) {
-				return nil
-			}
-		}
-		for _, pattern := range g.Include {
-			if match(pattern, name) {
+			matches := func(p string) bool { return match(p, name) }
+			if slices.ContainsFunc(g.Include, matches) && !slices.ContainsFunc(g.Exclude, matches) {
 				found = append(found, name)
-				break
 			}
 		}
 		return nil
-	})
+	}
+	err := walk(".")
 	slices.Sort(found)
 	return found, err
 }

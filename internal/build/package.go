@@ -102,18 +102,21 @@ func (a *analyzer) evaluate(pkg, filename string, data []byte) (map[string]*rule
 	env["struct"] = starlark.NewBuiltin("struct", starlarkstruct.Make)
 	env["cc_common"] = starlarkstruct.FromStringDict(starlark.String("cc_common"), nil)
 	p.env = env
-	thread := &starlark.Thread{Name: filename, Load: p.load}
+	thread := p.thread(filename, pkg)
 	if _, err := starlark.ExecFile(thread, filename, data, env); err != nil {
 		return nil, fmt.Errorf("%s: %w", filename, err)
 	}
 	return p.rules, nil
 }
 
-func (p *loader) load(thread *starlark.Thread, text string) (starlark.StringDict, error) {
-	parent := path.Dir(thread.Name)
-	if parent == "." {
-		parent = ""
-	}
+func (p *loader) thread(filename, pkg string) *starlark.Thread {
+	// A module under //pkg:sub/file.bzl still resolves :other.bzl in //pkg.
+	return &starlark.Thread{Name: filename, Load: func(_ *starlark.Thread, text string) (starlark.StringDict, error) {
+		return p.load(pkg, text)
+	}}
+}
+
+func (p *loader) load(parent, text string) (starlark.StringDict, error) {
 	l, err := parseLabel(parent, text)
 	if err != nil {
 		return nil, err
@@ -139,16 +142,30 @@ func (p *loader) load(thread *starlark.Thread, text string) (starlark.StringDict
 		return nil, fmt.Errorf("module outside package: %s", name)
 	}
 	p.a.graph.Packages[l.pkg] = f.digest
-	data, err := os.ReadFile(name)
-	if err != nil {
-		return nil, err
+	// Compile a shared macro once, then bind native functions to each
+	// consuming BUILD package independently.
+	program := p.a.modules[name]
+	if program == nil {
+		data, err := os.ReadFile(name)
+		if err != nil {
+			return nil, err
+		}
+		p.a.graph.Modules[name] = cache.Digest(data)
+		_, program, err = starlark.SourceProgram(name, data, p.env.Has)
+		if err != nil {
+			return nil, err
+		}
+		if p.a.modules == nil {
+			p.a.modules = make(map[string]*starlark.Program)
+		}
+		p.a.modules[name] = program
 	}
-	p.a.graph.Modules[name] = cache.Digest(data)
 	p.modules[name] = nil
-	globals, err := starlark.ExecFile(&starlark.Thread{Name: name, Load: p.load}, name, data, p.env)
+	globals, err := program.Init(p.thread(name, l.pkg), p.env)
 	if err != nil {
 		return nil, err
 	}
+	globals.Freeze()
 	p.modules[name] = globals
 	return globals, nil
 }
@@ -318,7 +335,7 @@ func (p *loader) builtin(_ *starlark.Thread, fn *starlark.Builtin, args starlark
 		if excludeDirs != 1 {
 			return nil, fmt.Errorf("directory globs are unsupported")
 		}
-		files, err := g.files()
+		files, err := p.a.glob(g)
 		if err != nil {
 			return nil, err
 		}

@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"fazel/internal/cache"
+	"go.starlark.net/starlark"
 )
 
 const binPrefix = "bazel-out/k8-fastbuild/bin/"
@@ -43,11 +44,13 @@ type target struct {
 }
 
 type analyzer struct {
-	files  map[string]*packageFile
-	done   map[label]target
-	active map[label]bool
-	graph  graph
-	opts   Options
+	files    map[string]*packageFile
+	listings map[string][]fs.DirEntry
+	modules  map[string]*starlark.Program
+	done     map[label]target
+	active   map[label]bool
+	graph    graph
+	opts     Options
 }
 
 func (a *analyzer) lookup(pkg string) (*packageFile, error) {
@@ -85,7 +88,7 @@ func (a *analyzer) matches(g graph) bool {
 		}
 	}
 	for _, pattern := range g.Globs {
-		matches, err := pattern.files()
+		matches, err := a.glob(pattern)
 		if err != nil || cache.Key("glob", matches) != pattern.Digest {
 			return false
 		}
@@ -159,7 +162,7 @@ func analyze(targets []string, store cache.Store, stats *Stats, opts Options) (g
 	if err != nil {
 		return graph{}, err
 	}
-	keyParts := []string{"graph-v3", opts.Mode, opts.Command}
+	keyParts := []string{"graph-v4", opts.Mode, opts.Command}
 	for _, l := range roots {
 		f, err := a.lookup(l.pkg)
 		if err != nil {
