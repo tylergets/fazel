@@ -93,6 +93,13 @@
         # Default Linux SDK selected by rules_nodejs 6.7.7.
         (download "https://nodejs.org/dist/v22.23.4/node-v22.23.4-linux-x64.tar.xz"
           "sha256-GAW8015oFVWb0uuX20ONP9sOs6XmqXe3wbrcp2M36c4=")
+        # Newer than the release table shipped in rules_nodejs 6.7.7.
+        (let url = "https://nodejs.org/dist/v26.13.1/SHASUMS256.txt";
+         in (download url "sha256-QfTI/3wGNFWEadb2yHRM7PQX0/0K7VxXs8LFcTNaYtw=") // {
+           name = "metadata-${builtins.hashString "sha256" url}";
+         })
+        (download "https://nodejs.org/dist/v26.13.1/node-v26.13.1-linux-x64.tar.xz"
+          "sha256-XAY+Rrqw+8HBfMRF1/8SnL3NBHG+btg7arhk+BQ7yGQ=")
         # bazel_lib 3.7.0's default Linux toolchain and the benchmark edit.
         (download "https://github.com/uutils/coreutils/releases/download/0.5.0/coreutils-0.5.0-x86_64-unknown-linux-musl.tar.gz"
           "sha256-3Dztb6jqY/IGQLTLYQAXxK+o/a9jGMmYFhu69ee/yDA=")

@@ -117,6 +117,15 @@ and ten copied sources. A symbolic `macro()` in `//tools/test:defs.bzl`
 declares the eight `js_test` targets. The tests load Vitest through these
 links in runfiles.
 
+`TestNodeRelease` selects Node.js 26.13.1 through `.nvmrc` and adds a
+`js_binary` coverage helper. It compares 821 products and reconstructs the
+SDK offline in a new checkout. To exercise automatic checksum and SDK
+downloads, then run all eight tests offline in both loader modes:
+
+```sh
+nix develop -c env FAZEL_TEST_NETWORK=1 go test -count=1 -v -run '^TestNodeRelease$' ./integration
+```
+
 `TestPatchedVite` also loads `@npm//:vite/package_json.bzl` and patches
 Vite 7.3.8 through `npm_translate_lock`. The upstream `aspect_rules_ts`
 3.9.2 extension reads TypeScript 7.0.2's extracted `package.json`, adds
