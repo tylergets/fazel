@@ -736,8 +736,8 @@ func (a *analyzer) resolveRule(l label, r *rule) (target, error) {
 					continue
 				}
 				group, ok := value.(*fileSet)
-				if !ok {
-					return nil, fmt.Errorf("%s: expected depset for output group %s", dep, r.outputGroup)
+				if !ok || group.provider != "" {
+					return nil, fmt.Errorf("%s: expected file depset for output group %s", dep, r.outputGroup)
 				}
 				t = target{defaults: group}
 			}

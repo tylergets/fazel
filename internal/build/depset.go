@@ -5,6 +5,7 @@ import (
 	"slices"
 
 	"go.starlark.net/starlark"
+	"go.starlark.net/starlarkstruct"
 )
 
 // Keep transitive sets as a DAG. A library forwarding its dependencies
@@ -13,6 +14,7 @@ type fileSet struct {
 	direct     starlark.Tuple
 	transitive []*fileSet
 	flat       starlark.Tuple
+	provider   string // empty for files; empty sets may join either kind
 }
 
 func (*fileSet) Type() string           { return "depset" }
@@ -43,10 +45,29 @@ func newFileSet(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kw
 		return nil, fmt.Errorf("unsupported depset order %q", order)
 	}
 	set := new(fileSet)
+	accept := func(kind string) error {
+		if set.Truth() && set.provider != kind {
+			return fmt.Errorf("depset elements must have the same type")
+		}
+		set.provider = kind
+		return nil
+	}
 	if direct != nil {
 		for item := range starlark.Elements(direct) {
-			if _, ok := item.(*ruleFile); !ok {
-				return nil, fmt.Errorf("only file depsets are supported")
+			var kind string
+			switch v := item.(type) {
+			case *ruleFile:
+			case *starlarkstruct.Struct:
+				p, ok := v.Constructor().(*provider)
+				if !ok || p.key == "" {
+					return nil, fmt.Errorf("expected exported provider in depset")
+				}
+				kind = p.key
+			default:
+				return nil, fmt.Errorf("expected File or provider in depset, got %s", item.Type())
+			}
+			if err := accept(kind); err != nil {
+				return nil, err
 			}
 			set.direct = append(set.direct, item)
 		}
@@ -55,9 +76,12 @@ func newFileSet(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kw
 		for item := range starlark.Elements(transitive) {
 			child, ok := item.(*fileSet)
 			if !ok {
-				return nil, fmt.Errorf("expected transitive file depset")
+				return nil, fmt.Errorf("expected transitive depset")
 			}
 			if child.Truth() {
+				if err := accept(child.provider); err != nil {
+					return nil, err
+				}
 				set.transitive = append(set.transitive, child)
 			}
 		}
@@ -91,6 +115,17 @@ func (s *fileSet) flatten() starlark.Tuple {
 			visit(child)
 		}
 		for _, item := range node.direct {
+			// Provider instances may themselves contain unhashable
+			// depsets. Compare values only when to_list is requested.
+			if s.provider != "" {
+				if !slices.ContainsFunc(s.flat, func(prev starlark.Value) bool {
+					equal, _ := starlark.Equal(prev, item)
+					return equal
+				}) {
+					s.flat = append(s.flat, item)
+				}
+				continue
+			}
 			name := item.(*ruleFile).name
 			if !seen[name] {
 				s.flat = append(s.flat, item)

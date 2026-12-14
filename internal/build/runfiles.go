@@ -83,13 +83,13 @@ func (a *analyzer) programArgs(pkg, program string, args []string, locations map
 	return nil
 }
 
-func (g *graph) runPrograms(opts Options) error {
+func (g *graph) runPrograms(e *executor, opts Options) error {
 	name, err := g.workspace()
 	if err != nil {
 		return err
 	}
 	run := func(program string, stdout, stderr *os.File) error {
-		if err := g.runProgram(name, program, opts, stdout, stderr); err != nil {
+		if err := g.runProgram(e, name, program, opts, stdout, stderr); err != nil {
 			return fmt.Errorf("%s: %w", program, err)
 		}
 		return nil
@@ -148,7 +148,7 @@ func (g *graph) runPrograms(opts Options) error {
 
 // Materialize runfiles only when launching a program. Keep absolute
 // symlink destinations out of the worktree-independent analysis cache.
-func (g *graph) runProgram(name, program string, opts Options, stdout, stderr *os.File) error {
+func (g *graph) runProgram(e *executor, name, program string, opts Options, stdout, stderr *os.File) error {
 	workspace, err := os.Getwd()
 	if err != nil {
 		return err
@@ -163,7 +163,7 @@ func (g *graph) runProgram(name, program string, opts Options, stdout, stderr *o
 	launcher := filepath.Join(dir, program)
 	root := launcher + ".runfiles"
 	binPrefix := opts.binPrefix()
-	err = linkRunfiles(root, name, binPrefix, g.Runfiles[program], func(file string, generated bool) string {
+	err = e.linkRunfiles(root, name, g.Runfiles[program], func(file string, generated bool) string {
 		src := g.Repositories.sourcePath(file)
 		if generated {
 			src = outputPath(file)
@@ -242,14 +242,14 @@ func runfilePaths(files []string, binPrefix string) []string {
 	return out
 }
 
-func linkRunfiles(root, name, binPrefix string, files []string, source func(string, bool) string) error {
+func (e *executor) linkRunfiles(root, name string, files []string, source func(string, bool) string) error {
 	repo := filepath.Join(root, name)
 	if err := os.MkdirAll(repo, 0755); err != nil {
 		return err
 	}
 	linked := make(map[string]bool)
 	for _, file := range files {
-		rel, generated := relativeFile(file, binPrefix)
+		rel, generated := relativeFile(file, e.binPrefix)
 		if !validPath(rel) {
 			return fmt.Errorf("invalid runfile %q", rel)
 		}
@@ -272,7 +272,17 @@ func linkRunfiles(root, name, binPrefix string, files []string, source func(stri
 		if err := os.MkdirAll(filepath.Dir(dest), 0755); err != nil {
 			return err
 		}
-		if err := os.Symlink(source(file, generated), dest); err != nil {
+		// An unresolved symlink is itself the artifact. Reproduce its
+		// relative target inside runfiles so Node sees the package's
+		// real directory and resolves dependencies from its siblings.
+		var target string
+		if in := e.files[file]; in != nil && in.producer != nil {
+			target = in.producer.a.LinkTarget
+		}
+		if target == "" {
+			target = source(file, generated)
+		}
+		if err := os.Symlink(target, dest); err != nil {
 			return err
 		}
 	}

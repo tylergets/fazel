@@ -66,6 +66,9 @@ func defaultInfo(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, k
 	}
 	fields := starlark.StringDict{}
 	if files != nil {
+		if files.provider != "" {
+			return nil, fmt.Errorf("DefaultInfo.files requires a file depset")
+		}
 		fields["files"] = files
 	}
 	if executable != nil {

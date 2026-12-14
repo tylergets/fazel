@@ -114,6 +114,9 @@ func (p project) usesJava() bool {
 }
 
 func (p project) actions() int {
+	if p.src == vitestProject.src || p.src == vitestSDKProject.src {
+		return 149 // 52 package trees, 79 relative links, ten copies and eight launchers
+	}
 	if p.src == linkedProject.src {
 		return 20 // eight package trees, ten links, tsc and Node
 	}
@@ -617,14 +620,14 @@ func TestUpstream(t *testing.T) {
 }
 
 var vitestProject = func() project {
-	p := project{name: "rules_js 3.6.1 + Vitest 3.2.6", src: "MODULE_VITEST_SRC", count: 18}
+	p := project{name: "rules_js 3.6.1 + Vitest 3.2.6", src: "MODULE_VITEST_SRC", count: 819}
 	for i := range 8 {
 		p.targets = append(p.targets, fmt.Sprintf("//:vitest_%d", i))
 	}
 	return p
 }()
 
-var vitestSDKProject = project{"rules_js 3.6.1 + Vitest 3.2.6 + Node SDK", "MODULE_VITEST_SDK_SRC", vitestProject.targets, 18}
+var vitestSDKProject = project{"rules_js 3.6.1 + Vitest 3.2.6 + Node SDK", "MODULE_VITEST_SDK_SRC", vitestProject.targets, vitestProject.count}
 var npmProject = project{"rules_js npm_import + Vitest 3.2.6", "MODULE_NPM_SRC", []string{"//:all"}, 103}
 var pnpmProject = project{"rules_js 3.6.1 workspace lock", "MODULE_PNPM_SRC", []string{"//:all"}, 8}
 var linksProject = project{"rules_js 3.6.1 workspace link targets", "MODULE_LINKS_SRC", []string{"//:all"}, 9}
@@ -803,7 +806,7 @@ func checkRulesJS(t *testing.T, p project, command string) {
 	// Switching back must reuse the first worktree's analysis and actions.
 	other := p.checkout(t)
 	editCoreutils(t, other)
-	if st := s.build(t, other, local, p.targets...); st.Hit || st.Executed != 10 || st.Restored != 8 {
+	if st := s.build(t, other, local, p.targets...); st.Hit || st.Executed != 10 || st.Restored != p.actions()-10 {
 		t.Fatalf("changed coreutils: %+v", st)
 	}
 	compareProducts(t, want, p.products(t, filepath.Join(other, "fazel-bin")))
@@ -924,13 +927,14 @@ func BenchmarkVitest(b *testing.B) {
   The fixture patches launcher shebangs for the Nix sandbox. Bazel 9.3.3
   runs in batch mode with local execution and a fresh output base. Bazel
   itself is pre-extracted. All dependencies are available offline.
-- The products are eight launchers, eight test files, a shared entry point
-  and a shared js_library source. Runfiles trees and manifests are excluded.
-  Fazel restores 18 actions warm and 17 after one test file changes. Switching
-  coreutils to 0.1.0 from the original sources invalidates analysis and all
-  ten copies, while the eight launchers still hit. Returning to 0.5.0 must
-  reuse the original analysis and all 18 actions. Bazel expands templates
-  internally and can cache the ten file copies on disk.
+- npm_translate_lock and npm_link_all_packages generate the Vitest graph.
+  The 819 products include 52 package trees containing 722 files, 79 relative
+  links, eight launchers, eight test files, an entry point and a js_library
+  source. Runfiles trees and manifests are excluded. Bazel downloads all
+  intermediate outputs on disk hits so the same products can be compared.
+  Fazel restores 149 actions warm and 148 after one test file changes.
+  Switching coreutils to 0.1.0 invalidates analysis and ten copies. Returning
+  to 0.5.0 must reuse the original analysis and all 149 actions.
 - Each round starts with empty action and repository caches. The warm and
   edit builds reuse these caches. Tool order alternates across rounds.
   Timings exclude workspace setup, output comparison and test execution.
@@ -1160,7 +1164,7 @@ func benchmarkProjects(b *testing.B, projects []project, scope string) {
 					if tool == "bazel" {
 						program = bazel
 						if modern {
-							args = append(bazel9Args(install, "build", "--disk_cache="+bazelCache+"/actions",
+							args = append(bazel9Args(install, "build", "--remote_download_outputs=all", "--disk_cache="+bazelCache+"/actions",
 								"--repository_cache="+bazelCache+"/repos", "--profile="+profile), p.targets...)
 						} else {
 							args = append(bazelArgs(install, true, "--disk_cache="+bazelCache, "--profile="+profile), p.bazelTargets()...)
@@ -1182,8 +1186,7 @@ func benchmarkProjects(b *testing.B, projects []project, scope string) {
 						local := bytes.Contains(log, []byte(" local."))
 						// Bazel runs FileWrite internally, outside its disk action cache.
 						cacheable := p.src != "MODULE_SHELL_SRC"
-						// All ten cacheable Vitest actions depend on coreutils.
-						expectDisk := cacheable && tier != 0 && !(projects[0].src == vitestProject.src && state.reanalyze)
+						expectDisk := cacheable && tier != 0
 						if disk != expectDisk || local != (cacheable && hits < p.actions()) {
 							b.Fatalf("unexpected Bazel action summary: %s", log)
 						}
@@ -1224,7 +1227,7 @@ func benchmarkProjects(b *testing.B, projects []project, scope string) {
 	var report strings.Builder
 	title, inputs := "Upstream Bazel target benchmarks", "Both tools use the upstream BUILD files and macros."
 	if modern {
-		title, inputs = "Vitest launcher builds with Bazel 9", "Both tools use the [same fixture](../integration/js.nix)."
+		title, inputs = "Linked Vitest builds with Bazel 9", "Both tools use the [same fixture](../integration/js.nix)."
 		if projects[0].src == npmProject.src {
 			title, inputs = "npm imports, pnpm linking and TypeScript with Bazel 9", "Both tools use the [same fixtures](../integration/npm.nix)."
 		}

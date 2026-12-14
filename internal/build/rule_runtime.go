@@ -216,6 +216,9 @@ func makeRunfiles(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, 
 		}
 	}
 	if transitive != nil {
+		if transitive.provider != "" {
+			return nil, fmt.Errorf("runfiles requires a file depset")
+		}
 		set.transitive = []*fileSet{transitive}
 	}
 	return runfilesValue(set), nil

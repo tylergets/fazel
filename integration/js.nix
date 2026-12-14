@@ -1,10 +1,6 @@
 { pkgs, vitest ? false, upstreamNode ? false }:
 
 let
-  runner = pkgs.importNpmLock.buildNodeModules {
-    npmRoot = ./vitest;
-    inherit (pkgs) nodejs;
-  };
   wrapper = if vitest then "node_bin/node" else "node_wrapper.sh";
   tools = if vitest then "nix_tools" else ".";
 in
@@ -60,6 +56,7 @@ pkgs.runCommand "fazel-rules-js" {} (''
   EOF
   cat > BUILD <<'EOF'
   load("@aspect_rules_js//js:defs.bzl", "js_library", "js_test")
+  ${pkgs.lib.optionalString vitest ''load("@npm//:defs.bzl", "npm_link_all_packages")''}
   EOF
   ${pkgs.lib.optionalString (!upstreamNode) ''
   ${pkgs.lib.optionalString vitest ''
@@ -98,13 +95,35 @@ pkgs.runCommand "fazel-rules-js" {} (''
   EOF
   echo 'module.exports = (items) => items.reduce((sum, n) => sum + n, 0);' > src/total.js
 '' + (if vitest then ''
-  echo 'import "file://${runner}/node_modules/vitest/dist/cli.js";' > run.mjs
+  # The import-only benchmarks reuse this module before lock translation.
+  cp MODULE.bazel MODULE.base
+  cat >> MODULE.bazel <<'EOF'
+  npm = use_extension("@aspect_rules_js//npm:extensions.bzl", "npm")
+  npm.npm_translate_lock(name = "npm", pnpm_lock = "//:pnpm-lock.yaml")
+  use_repo(npm, "npm")
+  bazel_dep(name = "tar.bzl", version = "0.10.4")
+  tar_tools = use_extension("@tar.bzl//tar:extensions.bzl", "toolchains")
+  use_repo(tar_tools, "bsd_tar_toolchains")
+  register_toolchains("@bsd_tar_toolchains//:all")
+  EOF
+  cp ${./vitest/package.json} package.json
+  cp ${./vitest/pnpm-lock.yaml} pnpm-lock.yaml
+  # esbuild's platform package supplies its binary directly.
+  cat > pnpm-workspace.yaml <<'EOF'
+  allowBuilds:
+    esbuild: false
+  EOF
+  cat >> BUILD <<'EOF'
+  exports_files(["pnpm-lock.yaml", "pnpm-workspace.yaml", "package.json"])
+  npm_link_all_packages()
+  EOF
+  echo 'import "./node_modules/vitest/dist/cli.js";' > run.mjs
   for i in {0..7}; do
     cat >> BUILD <<EOF
   js_test(
       name = "vitest_$i",
       entry_point = "run.mjs",
-      data = [":lib", "case$i.test.js"],
+      data = [":lib", ":node_modules/vitest", "case$i.test.js"],
       args = ["run", "--globals", "--no-file-parallelism", "--maxWorkers=1", "--no-cache", "case$i.test.js"],
   )
   EOF

@@ -13,6 +13,9 @@ let
     inherit (p) resolved version integrity;
     package = lib.last (lib.splitString "node_modules/" key);
   }) selected);
+  # Bazel's default Linux platform leaves libc unconstrained. rules_js
+  # therefore links both Rollup binaries for the pnpm test workspace.
+  musl = lock.packages."node_modules/@rollup/rollup-linux-x64-musl";
   imports = lib.imap0 (i: p: p // { repo = "npm_${toString i}"; }) packages;
   # The lock also contains a second version under snapshot and utils.
   nested = lock.packages."node_modules/@vitest/snapshot/node_modules/@vitest/pretty-format";
@@ -42,6 +45,7 @@ in rec {
   # Direct and transitive packages of the selected upstream workspace
   # targets. The unmodified pnpm lock supplies the matching pins to Bazel.
   archives = map (p: download p.resolved p.integrity) packages ++ [
+    (download musl.resolved musl.integrity)
     (download "https://registry.npmjs.org/chalk/-/chalk-5.1.1.tgz"
       "sha512-OItMegkSDU3P7OJRWBbNRsQsL8SzgwlIGXSZRVfHCLBYrDgzYDuozwDMwvEDpiZdjr50tdOTbTzuubirtEozsg==")
     (download "https://registry.npmjs.org/@types/node/-/node-22.18.13.tgz"
@@ -68,7 +72,7 @@ in rec {
     cd "$out"
     tar -xzf ${rulesJS} --strip-components=1 rules_js-3.6.1/{pnpm-lock.yaml,pnpm-workspace.yaml,package.json}
     cp ${vitestSDK}/bash.patch .
-    cat ${vitestSDK}/MODULE.bazel - > MODULE.bazel <<'EOF'
+    cat ${vitestSDK}/MODULE.base - > MODULE.bazel <<'EOF'
     npm = use_extension("@aspect_rules_js//npm:extensions.bzl", "npm")
     npm.npm_translate_lock(name = "npm", pnpm_lock = "//:pnpm-lock.yaml")
     use_repo(npm, "npm")
@@ -131,13 +135,7 @@ in rec {
     mkdir "$out"
     cd "$out"
     cp ${pnpmSrc}/{bash.patch,package.json,pnpm-lock.yaml,pnpm-workspace.yaml} .
-    # Prefer the upstream tar.bzl toolchain over legacy registrations.
-    cat ${pnpmSrc}/MODULE.bazel - > MODULE.bazel <<'EOF'
-    bazel_dep(name = "tar.bzl", version = "0.10.4")
-    tar_tools = use_extension("@tar.bzl//tar:extensions.bzl", "toolchains")
-    use_repo(tar_tools, "bsd_tar_toolchains")
-    register_toolchains("@bsd_tar_toolchains//:all")
-    EOF
+    cp ${vitestSDK}/MODULE.bazel .
     cat > BUILD <<'EOF'
     load("@npm//:defs.bzl", "npm_link_all_packages")
     exports_files(["bash.patch", "pnpm-lock.yaml", "package.json", "pnpm-workspace.yaml"])
@@ -167,8 +165,8 @@ in rec {
     mkdir "$out"
     cd "$out"
     cp ${vitestSDK}/bash.patch .
-    cat ${vitestSDK}/MODULE.bazel ${module imports} > MODULE.bazel
-    cat ${vitestSDK}/MODULE.bazel ${module rollback} > MODULE.rollback
+    cat ${vitestSDK}/MODULE.base ${module imports} > MODULE.bazel
+    cat ${vitestSDK}/MODULE.base ${module rollback} > MODULE.rollback
     cat > BUILD <<'EOF'
     exports_files(["bash.patch"])
     ${build}

@@ -60,7 +60,7 @@ func TestConfiguredOutputGroup(t *testing.T) {
 	s := setup(t)
 	t.Setenv("USE_BAZEL_VERSION", "9.3.3")
 	// Use the same pinned transitive toolchains as the rules_js workspace.
-	module, err := os.ReadFile(filepath.Join(os.Getenv(vitestSDKProject.src), "MODULE.bazel"))
+	module, err := os.ReadFile(filepath.Join(os.Getenv(vitestSDKProject.src), "MODULE.base"))
 	if err != nil {
 		t.Fatal(err)
 	}

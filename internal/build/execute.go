@@ -389,7 +389,7 @@ func (e *executor) stageTool(dir, program, workspace string, files []string) err
 		if err != nil {
 			return err
 		}
-		return linkRunfiles(filepath.Join(base, program+".runfiles"), workspace, e.binPrefix, files,
+		return e.linkRunfiles(filepath.Join(base, program+".runfiles"), workspace, files,
 			func(file string, _ bool) string { return filepath.Join(base, file) })
 	}
 	if !e.local {
