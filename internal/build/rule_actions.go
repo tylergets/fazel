@@ -10,8 +10,8 @@ import (
 	"go.starlark.net/starlarkstruct"
 )
 
-// File values carry their execution and workspace paths. Only the execution
-// path enters the action graph; File identity stays local to one rule.
+// File values can travel through providers. Only the execution path enters
+// the action graph; Starlark cannot construct a File from a string.
 type ruleFile struct{ name, short string }
 
 func (*ruleFile) Type() string            { return "File" }
@@ -35,47 +35,18 @@ func (f *ruleFile) Attr(name string) (starlark.Value, error) {
 	return nil, nil
 }
 
-// Only direct file depsets are supported. Keep the first occurrence of each
-// file, in declaration order.
-func directFiles(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
-	var direct *starlark.List
-	if err := starlark.UnpackArgs("depset", args, kwargs, "direct?", &direct); err != nil {
-		return nil, err
-	}
-	var files starlark.Tuple
-	if direct != nil {
-		seen := map[string]bool{}
-		for item := range direct.Elements() {
-			f, ok := item.(*ruleFile)
-			if !ok {
-				return nil, fmt.Errorf("only file depsets are supported")
-			}
-			if !seen[f.name] {
-				files = append(files, f)
-				seen[f.name] = true
-			}
-		}
-	}
-	return record("depset", starlark.StringDict{"files": files}), nil
-}
-
 func defaultInfo(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
-	var files *starlarkstruct.Struct
+	var files *fileSet
 	if err := starlark.UnpackArgs("DefaultInfo", args, kwargs, "files", &files); err != nil {
 		return nil, err
 	}
-	if files.Constructor() != starlark.String("depset") {
-		return nil, fmt.Errorf("expected file depset")
-	}
-	items, _ := files.Attr("files")
-	return record("DefaultInfo", starlark.StringDict{"files": items}), nil
+	return record("DefaultInfo", starlark.StringDict{"files": files}), nil
 }
 
 type ruleActions struct {
 	analyzer  *analyzer
 	owner     label
 	producers map[string]*action
-	available map[*ruleFile]bool
 	toolFiles map[*ruleFile][]string
 }
 
@@ -125,7 +96,6 @@ func (s *ruleActions) register(act *action, outputs starlark.Iterable) error {
 		}
 		act.Outputs = append(act.Outputs, f.name)
 		s.producers[f.name] = act
-		s.available[f] = true
 	}
 	if len(act.Outputs) == 0 {
 		return fmt.Errorf("action requires at least one output")
@@ -137,12 +107,17 @@ func (s *ruleActions) inputPaths(inputs starlark.Iterable) ([]string, error) {
 	var names []string
 	for item := range starlark.Elements(inputs) {
 		f, ok := item.(*ruleFile)
-		if !ok || !s.available[f] {
+		if !ok || !s.available(f) {
 			return nil, fmt.Errorf("unavailable input %s", item)
 		}
 		names = append(names, f.name)
 	}
 	return unique(names), nil
+}
+
+func (s *ruleActions) available(f *ruleFile) bool {
+	producer, local := s.producers[f.name]
+	return !local || producer != nil
 }
 
 func sequence(value starlark.Value) (starlark.Iterable, error) {
@@ -151,11 +126,8 @@ func sequence(value starlark.Value) (starlark.Iterable, error) {
 		return v, nil
 	case starlark.Tuple:
 		return v, nil
-	case *starlarkstruct.Struct:
-		if v.Constructor() == starlark.String("depset") {
-			items, _ := v.Attr("files")
-			return items.(starlark.Tuple), nil
-		}
+	case *fileSet:
+		return v.flatten(), nil
 	}
 	return nil, fmt.Errorf("expected list or depset, got %s", value.Type())
 }
@@ -211,13 +183,17 @@ func newArgs(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwarg
 
 func (s *ruleActions) runShell(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 	var outputs, arguments *starlark.List
-	var inputs starlark.Iterable = starlark.Tuple{}
+	var inputs starlark.Value = starlark.Tuple{}
 	var command, progress string
 	var useEnv bool
 	if err := starlark.UnpackArgs("run_shell", args, kwargs, "outputs", &outputs, "command", &command, "inputs?", &inputs, "arguments?", &arguments, "progress_message?", &progress, "use_default_shell_env?", &useEnv); err != nil {
 		return nil, err
 	}
-	names, err := s.inputPaths(inputs)
+	files, err := sequence(inputs)
+	if err != nil {
+		return nil, err
+	}
+	names, err := s.inputPaths(files)
 	if err != nil {
 		return nil, err
 	}
@@ -311,7 +287,7 @@ func (s *ruleActions) run(_ *starlark.Thread, _ *starlark.Builtin, args starlark
 	}
 	addTool := func(value starlark.Value) error {
 		f, ok := value.(*ruleFile)
-		if !ok || !s.available[f] {
+		if !ok || !s.available(f) {
 			return fmt.Errorf("unavailable tool %s", value)
 		}
 		act.Inputs = append(act.Inputs, f.name)

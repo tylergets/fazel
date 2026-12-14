@@ -56,9 +56,7 @@
       bazelTools = pkgs.runCommand "fazel-bazel-tools" {} ''
         mkdir -p "$out/tools"
         cp ${bazelSrc}/src/MODULE.tools "$out/MODULE.bazel"
-        cp -R ${bazelSrc}/tools/sh "$out/tools/"
-        mkdir "$out/tools/python"
-        cp ${bazelSrc}/tools/python/python_bootstrap_template.txt "$out/tools/python/"
+        cp -R ${bazelSrc}/tools/{sh,python} "$out/tools/"
       '';
       # Isolate packages whose parent workspaces register unrelated SDKs.
       # Copy the upstream BUILD files, macros and sources without edits.

@@ -45,6 +45,9 @@ var registryProject = project{"RE2 2023-09-01 + Abseil + GoogleTest", "MODULE_RE
 var generatorProject = project{"Bazel enum generator b3cd192", "MODULE_GENERATORS_SRC",
 	[]string{"//generating_code:all", "//generating_code/gen:enum_maker"}, 7}
 
+var providersProject = project{"Bazel provider rules b3cd192", "MODULE_GENERATORS_SRC",
+	[]string{"//depsets:d", "//mandatory_provider:n", "//optional_provider:n"}, 4}
+
 func (p project) usesPython() bool {
 	return p.src == generatorProject.src || p.src == "MODULE_FANOUT_SRC"
 }
@@ -97,8 +100,8 @@ func (p project) checkout(t testing.TB) string {
 	return dir
 }
 
-// Compare products throughout the package tree, excluding intermediate
-// objects, virtual include trees, link parameters and workspace-specific runfiles.
+// Include compiler objects for the registry and dual-configuration workloads.
+// Exclude virtual include trees, link parameters and workspace-specific runfiles.
 type fingerprint struct {
 	hash [32]byte
 	exec os.FileMode
@@ -218,7 +221,7 @@ func TestUpstream(t *testing.T) {
 	s := setup(t)
 	t.Setenv("USE_BAZEL_VERSION", "7.6.0")
 	t.Setenv("MY_SHELL_BIN_PATH", os.Getenv("BAZEL_SH"))
-	for _, p := range append(slices.Clone(upstreamProjects), registryProject, generatorProject) {
+	for _, p := range append(slices.Clone(upstreamProjects), registryProject, generatorProject, providersProject) {
 		t.Run(p.name, func(t *testing.T) {
 			ref := s.bazel(t, p.checkout(t), p.bazelTargets()...)
 			want := p.products(t, ref)
@@ -236,6 +239,24 @@ func TestUpstream(t *testing.T) {
 				}
 				switch p.src {
 				case "MODULE_GENERATORS_SRC":
+					if p.name == providersProject.name {
+						if st.Restored != p.count {
+							t.Fatalf("unexpected provider actions: %+v", st)
+						}
+						// a_impl.foo reaches d via both b and c. A source change
+						// should invalidate only the consuming Python action.
+						other := p.checkout(t)
+						for _, ws := range []string{dir, other} {
+							writeWorkspace(t, ws, map[string]string{"depsets/a_impl.foo": "updated\n"})
+						}
+						ref := s.bazel(t, other, p.bazelTargets()...)
+						st := s.build(t, dir, cacheDir, p.targets...)
+						if !st.Hit || st.Executed != 1 || st.Restored != 3 {
+							t.Fatalf("unexpected rebuild after transitive edit: %+v", st)
+						}
+						compareProducts(t, p.products(t, ref), p.products(t, filepath.Join(dir, "fazel-bin")))
+						continue
+					}
 					for _, name := range []string{"p_maybe", "c_maybe"} {
 						want := run(t, dir, filepath.Join(ref, "generating_code", name))
 						got := run(t, dir, s.binary, "run", "--cache-dir", cacheDir, "//generating_code:"+name)
@@ -426,7 +447,7 @@ func benchmarkProjects(b *testing.B, projects []project, scope string) {
 						}
 						if p.src == registryProject.src || p.compareExec() {
 							actions := p.count
-							if p.src == generatorProject.src {
+							if p.name == generatorProject.name {
 								actions-- // both generated sources share one action
 							}
 							if st.Restored+st.Executed != actions {
@@ -454,6 +475,10 @@ func benchmarkProjects(b *testing.B, projects []project, scope string) {
 	if len(projects) == 1 && projects[0].src == "MODULE_FANOUT_SRC" {
 		title = "Generated header scaling benchmark"
 		inputs = "Both tools build the same synthetic library with the upstream enum generator."
+	}
+	if projects[0].name == providersProject.name {
+		title = "Starlark providers and transitive files"
+		inputs = "Both tools run the original provider examples and a synthetic graph using the same upstream library rule."
 	}
 	fmt.Fprintf(&report, `# %s
 

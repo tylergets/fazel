@@ -112,11 +112,21 @@ func (a *analyzer) newLoader(pkg string) *loader {
 	for _, name := range []string{"package", "licenses", "exports_files", "config_setting", "select", "glob", "package_name"} {
 		env[name] = starlark.NewBuiltin(name, p.builtin)
 	}
+	// rules_python re-exports the runtime rule and version aspect alongside
+	// py_binary. Loading their definitions does not select a Python runtime.
+	env["py_runtime"] = starlark.NewBuiltin("py_runtime", func(_ *starlark.Thread, _ *starlark.Builtin, _ starlark.Tuple, _ []starlark.Tuple) (starlark.Value, error) {
+		return nil, fmt.Errorf("custom py_runtime is unsupported")
+	})
 	env["native"] = starlarkstruct.FromStringDict(starlark.String("native"), env)
+	env["aspect"] = starlark.NewBuiltin("aspect", defineAspect)
+	for _, name := range []string{"PyInfo", "PyRuntimeInfo", "OutputGroupInfo"} {
+		env[name] = &provider{key: name}
+	}
 	env["struct"] = starlark.NewBuiltin("struct", starlarkstruct.Make)
 	env["rule"] = starlark.NewBuiltin("rule", p.defineRule)
 	env["attr"] = attributes
-	env["depset"] = starlark.NewBuiltin("depset", directFiles)
+	env["provider"] = starlark.NewBuiltin("provider", defineProvider)
+	env["depset"] = starlark.NewBuiltin("depset", newFileSet)
 	env["DefaultInfo"] = starlark.NewBuiltin("DefaultInfo", defaultInfo)
 	env["Label"] = starlark.NewBuiltin("Label", p.labelValue)
 	env["cc_common"] = starlarkstruct.FromStringDict(starlark.String("cc_common"), nil)
@@ -194,6 +204,11 @@ func (p *loader) load(parent, text string) (starlark.StringDict, error) {
 	globals, err := program.Init(p.thread(name, l.pkg), p.env)
 	if err != nil {
 		return nil, err
+	}
+	for _, symbol := range globals.Keys() {
+		if provider, ok := globals[symbol].(*provider); ok && provider.key == "" {
+			provider.key = name + "%" + symbol
+		}
 	}
 	globals.Freeze()
 	p.modules[name] = globals

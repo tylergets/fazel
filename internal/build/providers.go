@@ -1,0 +1,142 @@
+package build
+
+import (
+	"fmt"
+
+	"go.starlark.net/starlark"
+	"go.starlark.net/starlarkstruct"
+)
+
+// Aspect definitions can be loaded; applying one to a label is rejected
+// when the containing rule is instantiated.
+func defineAspect(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+	var impl starlark.Callable
+	var attrs stringList
+	var doc string
+	if err := starlark.UnpackArgs("aspect", args, kwargs, "implementation", &impl, "attr_aspects?", &attrs, "doc?", &doc); err != nil {
+		return nil, err
+	}
+	return starlarkstruct.FromKeywords(starlark.String("aspect"), kwargs), nil
+}
+
+// Each BUILD evaluation binds its own native functions. Identify providers
+// across those evaluations by their defining module and exported name.
+type provider struct {
+	key    string
+	fields map[string]bool
+}
+
+func (p *provider) String() string     { return p.key }
+func (p *provider) Name() string       { return p.key }
+func (*provider) Type() string         { return "Provider" }
+func (*provider) Freeze()              {}
+func (*provider) Truth() starlark.Bool { return true }
+func (p *provider) Hash() (uint32, error) {
+	if p.key == "" {
+		return 0, fmt.Errorf("cannot hash an unexported provider")
+	}
+	return starlark.String(p.key).Hash()
+}
+
+func (p *provider) CallInternal(_ *starlark.Thread, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+	if len(args) != 0 {
+		return nil, fmt.Errorf("provider requires named fields")
+	}
+	for _, pair := range kwargs {
+		if p.fields != nil && !p.fields[string(pair[0].(starlark.String))] {
+			return nil, fmt.Errorf("%s: unknown field %s", p, pair[0])
+		}
+	}
+	return starlarkstruct.FromKeywords(p, kwargs), nil
+}
+
+func defineProvider(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+	var doc string
+	var fields starlark.Iterable
+	if err := starlark.UnpackArgs("provider", args, kwargs, "doc?", &doc, "fields??", &fields); err != nil {
+		return nil, err
+	}
+	p := new(provider)
+	if fields != nil {
+		p.fields = make(map[string]bool)
+		for v := range starlark.Elements(fields) {
+			name, ok := starlark.AsString(v)
+			if !ok || p.fields[name] {
+				return nil, fmt.Errorf("invalid or duplicate provider field %s", v)
+			}
+			p.fields[name] = true
+		}
+	}
+	return p, nil
+}
+
+// Label-valued ctx.attr entries are configured targets, not label strings.
+type dependency struct {
+	labelValue
+	files     *fileSet
+	providers starlark.StringDict
+}
+
+func (*dependency) Type() string        { return "Target" }
+func (*dependency) AttrNames() []string { return []string{"files", "label"} }
+func (d *dependency) Attr(name string) (starlark.Value, error) {
+	switch name {
+	case "files":
+		return d.files, nil
+	case "label":
+		return d.labelValue, nil
+	}
+	return nil, nil
+}
+
+func (d *dependency) Get(key starlark.Value) (starlark.Value, bool, error) {
+	p, ok := key.(*provider)
+	if !ok {
+		return nil, false, fmt.Errorf("expected a provider, got %s", key.Type())
+	}
+	info, found := d.providers[p.key]
+	return info, found, nil
+}
+
+func (t *target) acceptProviders(result starlark.Value) error {
+	if result == starlark.None {
+		return nil
+	}
+	var items starlark.Iterable = starlark.Tuple{result}
+	if list, ok := result.(*starlark.List); ok {
+		items = list
+	}
+	for item := range starlark.Elements(items) {
+		info, ok := item.(*starlarkstruct.Struct)
+		if !ok {
+			return fmt.Errorf("expected provider instance, got %s", item.Type())
+		}
+		info.Freeze()
+		switch ctor := info.Constructor(); ctor {
+		case starlark.String("ToolchainInfo"):
+			if t.toolchain != nil {
+				return fmt.Errorf("duplicate ToolchainInfo")
+			}
+			t.toolchain = info
+		case starlark.String("DefaultInfo"):
+			if t.defaults != nil {
+				return fmt.Errorf("duplicate DefaultInfo")
+			}
+			files, _ := info.Attr("files")
+			t.defaults = files.(*fileSet)
+		default:
+			p, ok := ctor.(*provider)
+			if !ok || p.key == "" {
+				return fmt.Errorf("expected an exported provider, got %s", ctor)
+			}
+			if t.providers == nil {
+				t.providers = make(starlark.StringDict)
+			}
+			if t.providers[p.key] != nil {
+				return fmt.Errorf("duplicate provider %s", p)
+			}
+			t.providers[p.key] = info
+		}
+	}
+	return nil
+}

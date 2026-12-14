@@ -90,32 +90,40 @@ type packageFile struct {
 
 type target struct {
 	toolchain starlark.Value
+	providers starlark.StringDict
+	defaults  *fileSet
 	files     []string
 	programs  []string
 	runfiles  []string
 	cc        *ccInfo
-	producers map[string]*action
 }
 
 // Starlark rules can define separate actions for default and optional
 // outputs. Walk only the requested producers, once per action.
-func (a *analyzer) materialize(t target) {
+func (a *analyzer) materialize(t target) []string {
 	if t.cc != nil {
 		a.graph.Actions = append(a.graph.Actions, t.cc.outputs...)
 		t.cc.outputs = nil
 	}
-	if t.producers != nil {
-		a.materializeFiles(t.producers, t.files)
+	if t.defaults != nil {
+		t.files = nil
+		for _, item := range t.defaults.flatten() {
+			t.files = append(t.files, item.(*ruleFile).name)
+		}
 	}
+	if len(a.producers) != 0 {
+		a.materializeFiles(t.files)
+	}
+	return t.files
 }
 
-func (a *analyzer) materializeFiles(producers map[string]*action, files []string) {
+func (a *analyzer) materializeFiles(files []string) {
 	for _, name := range files {
-		if act := producers[name]; act != nil {
+		if act := a.producers[name]; act != nil {
 			for _, out := range act.Outputs {
-				delete(producers, out)
+				delete(a.producers, out)
 			}
-			a.materializeFiles(producers, act.Inputs)
+			a.materializeFiles(act.Inputs)
 			a.graph.Actions = append(a.graph.Actions, *act)
 		}
 	}
@@ -129,6 +137,7 @@ type analysisState struct {
 	repos             *resolver
 	listings          map[string][]fs.DirEntry
 	modules           map[string]*starlark.Program
+	producers         map[string]*action // deferred outputs, including files passed through providers
 	graph             graph
 	exec              *analyzer
 }
@@ -325,7 +334,7 @@ func analyze(targets []string, store cache.Store, stats *Stats, opts Options) (g
 	if err != nil {
 		return graph{}, err
 	}
-	keyParts := []string{"graph-v15", opts.Mode, opts.Command, os.Getenv("FAZEL_SCRIPT_SHELL")}
+	keyParts := []string{"graph-v16", opts.Mode, opts.Command, os.Getenv("FAZEL_SCRIPT_SHELL")}
 	if len(opts.Cxxopts) > 0 {
 		keyParts = append(keyParts, cache.Key("cxxopt", opts.Cxxopts))
 	}
@@ -462,11 +471,11 @@ func (a *analyzer) resolve(l label, from string) (target, error) {
 		return target{}, fmt.Errorf("%s is not visible to //%s", l, from)
 	}
 	if r != nil && r.name != l.name {
-		owner, err := a.resolve(label{l.pkg, r.name}, from)
+		_, err := a.resolve(label{l.pkg, r.name}, from)
 		if err != nil {
 			return target{}, err
 		}
-		return target{files: []string{a.binPrefix() + path.Join(l.pkg, l.name)}, producers: owner.producers}, nil
+		return target{files: []string{a.binPrefix() + path.Join(l.pkg, l.name)}}, nil
 	}
 	if t, ok := a.done[l]; ok {
 		return t, nil
@@ -520,7 +529,7 @@ func (a *analyzer) resolveRule(l label, r *rule) (target, error) {
 			if err != nil {
 				return nil, err
 			}
-			a.materialize(t)
+			t.files = a.materialize(t)
 			locations[dep] = t.files
 			files = append(files, t.files...)
 			if runtime {
@@ -602,7 +611,7 @@ func (a *analyzer) resolveRule(l label, r *rule) (target, error) {
 			if err != nil {
 				return target{}, err
 			}
-			cfg.materialize(tool)
+			tool.files = cfg.materialize(tool)
 			locations[dep] = tool.files
 			tools = append(tools, tool.files...)
 			if len(tool.programs) == 1 && len(tool.runfiles) != 0 {
