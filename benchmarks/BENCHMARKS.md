@@ -43,7 +43,7 @@ The harness also checks the reported execution or cache hits for each scenario.
 ## Environment
 
 - AMD Ryzen 9 7940HS w/ Radeon 780M Graphics (linux/amd64, 16 logical CPUs)
-- bazel 7.6.0- (@non-git); Fazel built with go1.27.4. Toolchains pinned by [flake.lock](flake.lock).
+- bazel 7.6.0- (@non-git); Fazel built with go1.27.4. Toolchains pinned by [flake.lock](../flake.lock).
 - Local genrule execution with the same Nix tool path, Bzlmod disabled.
 
 Regenerate from the repository root:
@@ -52,7 +52,7 @@ Regenerate from the repository root:
 
 ## Large project: 100,001 targets
 
-One sample per cell, in seconds. The [catalog generator](scripts/generate_catalog.py)
+One sample per cell, in seconds. The [catalog generator](../scripts/generate_catalog.py)
 creates 1,000 packages with 99 product CSV rules and one bundle rule each.
 The final `//catalog:build` rule combines all 1,000 bundles. All 100,001
 genrules are reachable and each produces one file. Every build is checked

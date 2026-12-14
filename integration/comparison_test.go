@@ -246,7 +246,7 @@ The harness also checks the reported execution or cache hits for each scenario.
 ## Environment
 
 - %s (%s/%s, %d logical CPUs)
-- %s; Fazel built with %s. Toolchains pinned by [flake.lock](flake.lock).
+- %s; Fazel built with %s. Toolchains pinned by [flake.lock](../flake.lock).
 - Local genrule execution with the same Nix tool path, Bzlmod disabled.
 
 Regenerate from the repository root:

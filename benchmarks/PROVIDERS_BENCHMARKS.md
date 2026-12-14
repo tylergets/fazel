@@ -1,7 +1,7 @@
 # Starlark providers and transitive files
 
 2026-12-14 14:07 UTC. Median seconds over 3 runs per tool and cache state. Each CLI invocation
-uses a fresh workspace from the sources pinned in [flake.lock](flake.lock).
+uses a fresh workspace from the sources pinned in [flake.lock](../flake.lock).
 Both tools run the original provider examples and a synthetic graph using the same upstream library rule. The harness checks regular
 file type, relative path, SHA-256 and executable bits after every build.
 

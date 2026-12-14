@@ -78,7 +78,7 @@ Another test links a consumer against an external RE2 checkout through
 `local_repository`, compares the executable and all 23 objects with Bazel
 and runs the program.
 
-RE2 2023-09-01 adds [registry dependencies](REGISTRY_BENCHMARKS.md). The
+RE2 2023-09-01 adds [registry dependencies](benchmarks/REGISTRY_BENCHMARKS.md). The
 original `MODULE.bazel` requests Abseil, GoogleTest and Google Benchmark. Fazel resolves their
 transitive dependencies, extracts the archives it needs and runs the upstream
 Skylib configuration macros. Build the full root package in the Nix shell:
@@ -280,7 +280,7 @@ genrule. The fixture measures startup and caching, not a Node.js build.
 
 ## Performance
 
-The [generator benchmarks](EXEC_BENCHMARKS.md) build each tool twice: once
+The [generator benchmarks](benchmarks/EXEC_BENCHMARKS.md) build each tool twice: once
 as a requested target and once in the optimized execution configuration.
 All 57 files across both configurations matched Bazel on every build.
 These are three-run medians at `2824988` in fresh workspaces, with Bazel
@@ -291,7 +291,7 @@ These are three-run medians at `2824988` in fresh workspaces, with Bazel
 | FlatBuffers | 14.893 s | 18.496 s | 26 ms | 3.353 s |
 | Python enum generator and consumers | 331 ms | 3.870 s | 5 ms | 3.613 s |
 
-The [runtime and generator benchmarks](RUNTIME_BENCHMARKS.md) compare
+The [runtime and generator benchmarks](benchmarks/RUNTIME_BENCHMARKS.md) compare
 55 products across four workloads, including links to sources and generated
 files. These are three-run medians at `5f20b54` with Bazel in batch mode. Timings
 include running the build tools and exclude running the finished programs.
@@ -304,7 +304,7 @@ Skylib disables caching for six hard copies, so its warm builds repeat those act
 | Shell generators | 13 ms | 3.353 s | 5 ms | 3.311 s |
 | Skylib native wrappers and copies | 754 ms | 3.903 s | 12 ms | 3.122 s |
 
-The [Java benchmark](JAVA_BENCHMARKS.md) compares eight files, including the
+The [Java benchmark](benchmarks/JAVA_BENCHMARKS.md) compares eight files, including the
 launcher, application JAR and 139.5 MB platform JAR. Both tools compile and
 run the upstream `DumpPlatformClassPath` generator. Three-run medians at
 `ed82c89` were **2.239 s cold and 129 ms warm** for Fazel, versus **6.670 s
@@ -318,7 +318,7 @@ cold wall time from **2.436 to 2.216 s**. Fresh warm builds fell from
 To reproduce at `ed82c89`, set `FAZEL_BENCHMARK_BASELINE` to the absolute
 path of a `0021396` binary and run `BenchmarkJavaFootprint` below.
 
-The [Starlark interpreter benchmark](STARLARK_BENCHMARKS.md) compares 124
+The [Starlark interpreter benchmark](benchmarks/STARLARK_BENCHMARKS.md) compares 124
 products. Both tools build `ijar` and its bundled zlib from the Java Tools
 13.8 BUILD files. The comparison includes the executable, 29 native objects
 and all 23 interface JARs across the target and exec configurations. These
@@ -345,7 +345,7 @@ shrank from 130,365 to 50,077 bytes. Over five alternating rounds against
 `623d48a`, cold wall time changed little (6.742 to 6.708 s). The two copies
 of the generator previously ran in parallel.
 
-The [OR-Tools protobuf benchmark](PROTO_BENCHMARKS.md) compares 292 products:
+The [OR-Tools protobuf benchmark](benchmarks/PROTO_BENCHMARKS.md) compares 292 products:
 50 descriptor sets, 48 generated header/source pairs, 49 objects, 96 libraries
 and a linked executable. These are three-run medians at `e3636ef` in fresh
 checkouts. The benchmark covers the schema targets and their C++ consumer,
@@ -361,7 +361,7 @@ Storing repeated `protoc` arguments once reduced the cached graph from
 176,764 to 133,209 bytes. Warm wall time changed little over 15 alternating
 rounds against `271a0ae` (49.68 to 49.53 ms).
 
-The [GLOP solver benchmark](GLOP_BENCHMARKS.md) compares 209 objects,
+The [GLOP solver benchmark](benchmarks/GLOP_BENCHMARKS.md) compares 209 objects,
 11 copied zlib headers, three generated C++ pairs and the executable. Changing
 the objective to `5x + y` recompiles the example and relinks. Both executables
 then report an optimum of 6. Three-run medians at `ffaca12`:
@@ -378,7 +378,7 @@ compiles and stores header path digests in the analysis cache. Against
 alternating pairs. Cold wall time varied more: the median fell from
 22.29 to 21.75 s, with two of three pairs faster.
 
-The [configuration benchmark](TRANSITIONS_BENCHMARKS.md) builds ten targets
+The [configuration benchmark](benchmarks/TRANSITIONS_BENCHMARKS.md) builds ten targets
 from six packages. All 11 products matched across four output trees, including
 the configuration hashes in the paths. Three-run medians at `00bfa43` were
 **271 ms cold and 6 ms warm**, versus **3.734 s and 3.422 s** for Bazel in
@@ -402,13 +402,13 @@ from **2.850 to 1.267 ms**, and wall time from **7.932 to 5.918 ms**.
 Cold wall time was 101.1 and 99.91 ms respectively. Use the same command
 with the `75eda46` baseline and `-benchtime=15x`.
 
-The [module extension benchmarks](EXTENSIONS_BENCHMARKS.md) include
+The [module extension benchmarks](benchmarks/EXTENSIONS_BENCHMARKS.md) include
 running the upstream Python package manager. Across three rounds at
 `fe71e74`, the two projects took **84 and 90 ms cold**, versus **2.180
 and 2.128 s** for Bazel in batch mode. Both restored in **5 ms** with
 Fazel, versus **2.112 and 2.105 s** with Bazel.
 
-The [provider benchmarks](PROVIDERS_BENCHMARKS.md) took **127 ms cold and
+The [provider benchmarks](benchmarks/PROVIDERS_BENCHMARKS.md) took **127 ms cold and
 6 ms warm** for the three upstream examples. A separate synthetic graph
 uses the same library rule across 128 packages. Fazel keeps the dependency
 graph until a consumer needs an ordered file list. For the final action,
@@ -424,7 +424,7 @@ action. Set `FAZEL_BENCHMARK_BASELINE` to the absolute path of a binary
 from `895c50b`, then run `nix develop -c go test -run '^$' -bench
 '^BenchmarkProviderAnalysis$' -benchtime=16x ./integration`.
 
-The [generated header benchmark](HEADERS_BENCHMARKS.md) adds a synthetic
+The [generated header benchmark](benchmarks/HEADERS_BENCHMARKS.md) adds a synthetic
 library with 256 C++ sources, 1,024 checked-in headers and one header from
 the same upstream generator. Sharing each ordered header list across compiler
 actions reduced median warm analysis from **36.4 ms to 3.6 ms** and warm
@@ -443,7 +443,7 @@ wall time from **316.6 to 143.6 ms**. Fresh warm builds took 10.37 and
 For the comparison, set `FAZEL_BENCHMARK_BASELINE` to an absolute path to
 a `5f20b54` binary and run `BenchmarkHeaderClosure` below.
 
-On [RE2 with Abseil, GoogleTest and Google Benchmark](REGISTRY_BENCHMARKS.md),
+On [RE2 with Abseil, GoogleTest and Google Benchmark](benchmarks/REGISTRY_BENCHMARKS.md),
 Fazel built `//:all` in **15.565 s cold and 65 ms warm**, versus Bazel’s
 **20.590 s and 4.041 s**. These are three-run medians in fresh workspaces
 at `e313b7e`, with Bazel 7.6.0 in batch mode. All 220 products matched,
@@ -456,13 +456,13 @@ graph from 966,798 to 206,906 bytes. Median warm analysis fell from
 9.75 to 7.01 ms. Each invocation restored all 220 actions in a fresh
 workspace from the same local action cache.
 
-The [SQLite benchmark](SQLITE_BENCHMARKS.md) took **3.967 s cold and 17 ms
+The [SQLite benchmark](benchmarks/SQLITE_BENCHMARKS.md) took **3.967 s cold and 17 ms
 warm** with Fazel versus **7.194 s and 3.343 s** with Bazel in batch mode.
 Both objects, the static and shared libraries and the shell matched in all
 three rounds at `09da178`. Cold analysis, including ZIP extraction and
 registry overlays, took 49 ms.
 
-The [glog and gflags benchmark](LOGGING_BENCHMARKS.md) took **1.110 s cold
+The [glog and gflags benchmark](benchmarks/LOGGING_BENCHMARKS.md) took **1.110 s cold
 and 8 ms warm** with Fazel, versus **4.363 s and 3.278 s** with Bazel in
 batch mode. All nine generated headers, eleven objects and the executable
 matched across three rounds at `bbbcde4`.
@@ -492,11 +492,11 @@ include startup, analysis and restoring the requested outputs.
 | Brotli | Cold | 1.225 s | 4.192 s |
 | Brotli | Warm disk | 0.017 s | 3.003 s |
 
-The [earlier upstream report](UPSTREAM_BENCHMARKS.md) covers nine workloads
+The [earlier upstream report](benchmarks/UPSTREAM_BENCHMARKS.md) covers nine workloads
 and 58 products. Its FlatBuffers run reused the target compiler, so use the
-[new timings](EXEC_BENCHMARKS.md#stage-medians-ms) for that workload.
+[new timings](benchmarks/EXEC_BENCHMARKS.md#stage-medians-ms) for that workload.
 Regenerate the suite with
-`./scripts/benchmark.sh --upstream 3`. [BENCHMARKS.md](BENCHMARKS.md)
+`./scripts/benchmark.sh --upstream 3`. [BENCHMARKS.md](benchmarks/BENCHMARKS.md)
 records the genrule suite and 100,001-target catalog.
 
 On that catalog, a single fresh-worktree run at `8783cee` took **26.143 s**
@@ -504,7 +504,7 @@ cold and **10.892 s** warm with Fazel, versus **104.711 s** and **21.557 s**
 with Bazel. All 100,001 artifacts matched. The report also lists the earlier
 sample, where both tools were faster on the warm build.
 
-In a separate [cold staging comparison](BENCHMARKS.md#execution-tree-staging),
+In a separate [cold staging comparison](benchmarks/BENCHMARKS.md#execution-tree-staging),
 the catalog took **110.386 s** with a private tree per action, **23.102 s**
 with a shared tree and **22.250 s** with a shared tree and deferred cleanup.
 All three produced identical files. These are single samples.
@@ -710,7 +710,7 @@ should be deterministic and use only declared inputs and pinned tools.
 ```sh
 nix flake check                                  # Build and run compatibility checks
 nix develop -c go test -count=1 -v ./...          # Run tests with verbose output
-./scripts/benchmark.sh 20                         # Regenerate BENCHMARKS.md
+./scripts/benchmark.sh 20                         # Regenerate benchmarks/BENCHMARKS.md
 ./scripts/benchmark.sh --upstream 3               # Upstream projects and generators
 ./scripts/benchmark.sh --registry 3               # RE2 and glog with transitive dependencies
 ./scripts/benchmark.sh --logging 3                # glog and gflags only

@@ -17,6 +17,7 @@ fi
 
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
+mkdir -p benchmarks
 
 run() {
     FAZEL_BENCHMARK_OUTPUT="$tmp/$1.md" nix develop -c go test \
@@ -30,15 +31,15 @@ if [[ $mode != all && $mode != upstream ]]; then
     if [[ $mode == sqlite ]]; then bench=SQLite; fi
     if [[ $mode == cpsat ]]; then bench=CPSAT; fi
     run "$bench" "$upstream"
-    cp "$tmp/$bench.md" "${mode^^}_BENCHMARKS.md"
-    cat "${mode^^}_BENCHMARKS.md"
+    cp "$tmp/$bench.md" "benchmarks/${mode^^}_BENCHMARKS.md"
+    cat "benchmarks/${mode^^}_BENCHMARKS.md"
     exit 0
 fi
 run Upstream "$upstream"
-cp "$tmp/Upstream.md" UPSTREAM_BENCHMARKS.md
-cat UPSTREAM_BENCHMARKS.md
+cp "$tmp/Upstream.md" benchmarks/UPSTREAM_BENCHMARKS.md
+cat benchmarks/UPSTREAM_BENCHMARKS.md
 if [[ $mode == upstream ]]; then exit 0; fi
 run Comparison "$samples"
 run Catalog 1
-cat "$tmp/Comparison.md" "$tmp/Catalog.md" > BENCHMARKS.md
-cat BENCHMARKS.md
+cat "$tmp/Comparison.md" "$tmp/Catalog.md" > benchmarks/BENCHMARKS.md
+cat benchmarks/BENCHMARKS.md

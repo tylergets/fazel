@@ -1,7 +1,7 @@
 # Upstream Bazel target benchmarks
 
 2026-12-14 17:04 UTC. Median seconds over 3 runs per tool and cache state. Each CLI invocation
-uses a fresh workspace from the sources pinned in [flake.lock](flake.lock).
+uses a fresh workspace from the sources pinned in [flake.lock](../flake.lock).
 Both tools use the upstream BUILD files and macros. The harness checks file type, relative path, SHA-256,
 executable bits and any symlink targets after every build.
 

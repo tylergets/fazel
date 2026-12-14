@@ -823,7 +823,7 @@ func benchmarkProjects(b *testing.B, projects []project, scope string) {
 	fmt.Fprintf(&report, `# %s
 
 %s UTC. Median seconds over %d runs per tool and cache state. Each CLI invocation
-uses a fresh workspace from the sources pinned in [flake.lock](flake.lock).
+uses a fresh workspace from the sources pinned in [flake.lock](../flake.lock).
 %s The harness checks file type, relative path, SHA-256,
 executable bits and any symlink targets after every build.
 
@@ -929,7 +929,7 @@ const upstreamScope = `- RE2: the full root package (//:all), including 20 test 
   The toolchain example generates a repository from MY_SHELL_BIN_PATH and
   writes the selected shell path. Bazel handles that write internally, so
   the warm disk cache applies only to Fazel for this workload.
-- The remaining five workloads use [isolated upstream packages](flake.nix). Nix copies
+- The remaining five workloads use [isolated upstream packages](../flake.nix). Nix copies
   the original BUILD files, macros and sources, retaining only the workspace
   name to avoid fetching unrelated development SDKs. No replacement rules.
 - FlatBuffers builds the schema compiler in both target and exec configurations

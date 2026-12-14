@@ -19,7 +19,7 @@ func BenchmarkCatalog(b *testing.B) {
 	report.WriteString(`
 ## Large project: 100,001 targets
 
-One sample per cell, in seconds. The [catalog generator](scripts/generate_catalog.py)
+One sample per cell, in seconds. The [catalog generator](../scripts/generate_catalog.py)
 creates 1,000 packages with 99 product CSV rules and one bundle rule each.
 The final ` + "`//catalog:build`" + ` rule combines all 1,000 bundles. All 100,001
 genrules are reachable and each produces one file. Every build is checked

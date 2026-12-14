@@ -1,7 +1,7 @@
 # Upstream Bazel target benchmarks
 
 2026-12-14 13:12 UTC. Median seconds over 3 runs per tool and cache state. Each CLI invocation
-uses a fresh workspace from the sources pinned in [flake.lock](flake.lock).
+uses a fresh workspace from the sources pinned in [flake.lock](../flake.lock).
 Both tools use the upstream BUILD files and macros. The harness checks regular
 file type, relative path, SHA-256 and executable bits after every build.
 
@@ -80,7 +80,7 @@ Separate medians exclude some process overhead and need not sum to wall time.
   The toolchain example generates a repository from MY_SHELL_BIN_PATH and
   writes the selected shell path. Bazel handles that write internally, so
   the warm disk cache applies only to Fazel for this workload.
-- The remaining five workloads use [isolated upstream packages](flake.nix). Nix copies
+- The remaining five workloads use [isolated upstream packages](../flake.nix). Nix copies
   the original BUILD files, macros and sources, retaining only the workspace
   name to avoid fetching unrelated development SDKs. No replacement rules.
 - FlatBuffers builds the schema compiler and uses its flatbuffer_cc_library
