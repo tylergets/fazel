@@ -19,6 +19,33 @@ func writeWorkspace(t testing.TB, dir string, files map[string]string) {
 	}
 }
 
+// A single expanded argument over Linux's exec limit must run as a script.
+// $0 makes Bazel's choice of script path visible in the declared product.
+func TestLargeGenrule(t *testing.T) {
+	s := setup(t)
+	files := map[string]string{
+		"WORKSPACE": "",
+		"bundle/BUILD": `genrule(
+    name = "build",
+    outs = ["index.txt"],
+    cmd = "echo $$0 > $@; printf %s " + ("abcdefgh" * 18000) + " >> $@",
+)`,
+	}
+	ref := t.TempDir()
+	writeWorkspace(t, ref, files)
+	want := s.bazel(t, ref, "//bundle:build")
+	cache := t.TempDir()
+	for _, warm := range []bool{false, true} {
+		dir := t.TempDir()
+		writeWorkspace(t, dir, files)
+		st := s.build(t, dir, cache, "//bundle:build")
+		if st.Hit != warm || (warm && st.Executed != 0) {
+			t.Fatalf("warm=%v: %+v", warm, st)
+		}
+		compare(t, want, dir, "bundle")
+	}
+}
+
 func TestSharedMacros(t *testing.T) {
 	s := setup(t)
 	cache := t.TempDir()

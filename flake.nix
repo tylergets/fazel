@@ -16,6 +16,10 @@
       tools = with pkgs; [ bash coreutils python3 nodejs ruby stdenv.cc binutils gnused gnugrep gawk findutils ];
       testTools = with pkgs; [ bazel git ] ++ tools;
       toolPath = pkgs.lib.makeBinPath tools;
+      # Nixpkgs rewrites the shebang in Bazel-generated shell scripts to
+      # this Bash wrapper. Depend on the wrapper, not the Bazel executable.
+      scriptBash = pkgs.lib.findSingle (x: x.name == "bash")
+        (throw "missing Bazel script shell") (throw "ambiguous Bazel script shell") pkgs.bazel.buildInputs;
       # Bazel's default WORKSPACE toolchains need these archives even for
       # dependency-free C/C++ projects. Keep Nix checks fully offline.
       archive = name: version: hash:
@@ -44,6 +48,7 @@
         BAZEL_SH = "${pkgs.bash}/bin/bash";
         BAZEL_DISTDIR = "${distdir}";
         FAZEL_TOOL_PATH = toolPath;
+        FAZEL_SCRIPT_SHELL = "${scriptBash}/bin/bash";
         RE2_SRC = "${re2}";
         BROTLI_SRC = "${brotli}";
         FLATBUFFERS_SRC = packageTree "flatbuffers-generator" flatbuffers [ "BUILD" "build_defs.bzl" "include" "src" "tests" "grpc" ];
@@ -73,7 +78,8 @@
           runHook postCheck
         '';
         postInstall = ''
-          wrapProgram "$out/bin/fazel" --set FAZEL_TOOL_PATH "${toolPath}"
+          wrapProgram "$out/bin/fazel" --set FAZEL_TOOL_PATH "${toolPath}" \
+            --set FAZEL_SCRIPT_SHELL "${env.FAZEL_SCRIPT_SHELL}"
         '';
         meta.mainProgram = "fazel";
       };

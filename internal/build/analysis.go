@@ -21,6 +21,7 @@ func (opts Options) binPrefix() string {
 type action struct {
 	Inputs, Outputs []string
 	Command         string      `json:",omitempty"`
+	Script          string      `json:",omitempty"`
 	Args            []string    `json:",omitempty"`
 	Depfile         string      `json:",omitempty"`
 	Text            *textAction `json:",omitempty"`
@@ -218,7 +219,7 @@ func analyze(targets []string, store cache.Store, stats *Stats, opts Options) (g
 	if err != nil {
 		return graph{}, err
 	}
-	keyParts := []string{"graph-v7", opts.Mode, opts.Command}
+	keyParts := []string{"graph-v8", opts.Mode, opts.Command, os.Getenv("FAZEL_SCRIPT_SHELL")}
 	for _, l := range roots {
 		f, err := a.lookup(l.pkg)
 		if err != nil {
@@ -474,7 +475,24 @@ func (a *analyzer) resolveRule(l label, r *rule) (target, error) {
 	if err != nil {
 		return target{}, err
 	}
-	a.graph.Actions = append(a.graph.Actions, action{Inputs: unique(append(srcs, tools...)), Outputs: t.files, Command: cmd})
+	act := action{Inputs: unique(append(srcs, tools...)), Outputs: t.files, Command: cmd}
+	// Bazel's Linux CommandHelper counts the setup prefix toward its 64k
+	// threshold. The generated script is itself a cached build product.
+	const setup = "source " + genruleSetup + "; "
+	if len(setup)+len(cmd) > 64000 {
+		shell := os.Getenv("FAZEL_SCRIPT_SHELL")
+		if shell == "" {
+			shell = "/bin/bash"
+		}
+		act.Script = binPrefix + path.Join(l.pkg, l.name+".genrule_script.sh")
+		act.Command = ""
+		act.Inputs = append(act.Inputs, act.Script)
+		a.graph.Actions = append(a.graph.Actions, action{
+			Outputs: []string{act.Script},
+			Text:    &textAction{Content: "#!" + shell + "\n" + setup + cmd},
+		})
+	}
+	a.graph.Actions = append(a.graph.Actions, act)
 	if r.executable {
 		t.programs = t.files
 	}

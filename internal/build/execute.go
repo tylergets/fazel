@@ -91,7 +91,11 @@ func (e *executor) execute(ctx context.Context, a *action) (bool, error) {
 				in := e.files[name]
 				parts = append(parts, in.digest, in.mode)
 			}
-			key = cache.Key("action", parts)
+			kind := "action"
+			if a.Command != "" {
+				kind = "genrule-strict"
+			}
+			key = cache.Key(kind, parts)
 		}
 	}
 	if key != "" {
@@ -195,6 +199,8 @@ func (e *executor) execute(ctx context.Context, a *action) (bool, error) {
 	return false, e.publish(a, files, dir)
 }
 
+const genruleSetup = "external/bazel_tools/tools/genrule/genrule-setup.sh"
+
 func (e *executor) runAction(ctx context.Context, a *action, dir string) error {
 	if text := a.Text; text != nil {
 		content := text.Content
@@ -211,8 +217,15 @@ func (e *executor) runAction(ctx context.Context, a *action, dir string) error {
 		return os.WriteFile(filepath.Join(dir, a.Outputs[0]), []byte(content), 0555)
 	}
 	args := a.Args
-	if len(args) == 0 {
-		args = []string{"bash", "-e", "-o", "pipefail", "-c", a.Command}
+	if a.Script != "" {
+		// Long genrules source the setup file by exec path. Publish it
+		// atomically since several scripts can share this execution tree.
+		if err := cache.WriteFile(filepath.Join(dir, genruleSetup), []byte("set -eu -o pipefail\n"), 0444); err != nil {
+			return err
+		}
+		args = []string{"bash", a.Script}
+	} else if len(args) == 0 {
+		args = []string{"bash", "-eu", "-o", "pipefail", "-c", a.Command}
 	}
 	tool, err := e.executable(args[0])
 	if err != nil {
