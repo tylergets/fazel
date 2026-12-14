@@ -122,27 +122,33 @@ func (e *executor) execute(ctx context.Context, a *action, stageJobs int) (bool,
 	}
 	var dest *cache.Output
 	if key != "" {
-		if (e.local || a.Directory) && len(a.Outputs) == 1 {
+		if e.local && !a.Directory && len(a.Outputs) == 1 {
 			name := a.Outputs[0]
 			out := e.files[name]
-			dest = &cache.Output{}
-			if !a.Directory {
-				dest.Path, dest.Mode = outputPath(name), out.mode
-			}
-			if a.Directory || len(out.producer.children) != 0 {
+			dest = &cache.Output{Path: outputPath(name), Mode: out.mode}
+			if len(out.producer.children) != 0 {
 				dest.Digest = &out.digest
 			}
 		}
 		if a.Directory {
-			if ok, err := e.restoreTree(a.Outputs[0], key, store, dest); ok || err != nil {
-				return ok, err
+			tree := pendingTree{name: a.Outputs[0]}
+			defer tree.discard()
+			if ok, err := e.restoreTree(&tree, key, store); err != nil {
+				return false, err
+			} else if ok {
+				return true, e.commitTree(&tree)
 			}
 		} else if data, ok := store.GetOutput(key, dest); ok {
 			if data == nil {
 				return true, nil // streamed directly to the output path
 			}
 			if files := decodeOutputs(data, len(a.Outputs)); files != nil {
-				return true, e.publish(a, files, "")
+				if len(a.Trees) == 0 {
+					return true, e.publish(a, files, "")
+				}
+				if hit, err := e.restoreMixed(a, files, key, store); hit || err != nil {
+					return hit, err
+				}
 			}
 		}
 		if dest != nil && dest.Digest != nil {
@@ -191,7 +197,7 @@ func (e *executor) execute(ctx context.Context, a *action, stageJobs int) (bool,
 	}
 	for _, name := range a.Outputs {
 		parent := filepath.Join(dir, name)
-		if !a.Directory {
+		if !a.isTree(name) {
 			parent = filepath.Dir(parent)
 		}
 		if err := os.MkdirAll(parent, 0755); err != nil {
@@ -202,8 +208,12 @@ func (e *executor) execute(ctx context.Context, a *action, stageJobs int) (bool,
 		return false, err
 	}
 	if a.Directory {
-		name := a.Outputs[0]
-		return false, e.captureTree(filepath.Join(dir, name), name, key, store)
+		tree := pendingTree{name: a.Outputs[0]}
+		defer tree.discard()
+		if err := e.captureTree(filepath.Join(dir, tree.name), &tree, key, store); err != nil {
+			return false, err
+		}
+		return false, e.commitTree(&tree)
 	}
 	if manifest != "" {
 		mask, err := a.dependencies(dir)
@@ -214,8 +224,22 @@ func (e *executor) execute(ctx context.Context, a *action, stageJobs int) (bool,
 		store.Put(manifest, mask)
 	}
 	files := make([][]byte, len(a.Outputs))
+	trees := make(treeBatch, len(a.Trees))
+	if len(trees) != 0 {
+		defer trees.discard()
+	}
+	next := 0
 	for i, name := range a.Outputs {
 		p := filepath.Join(dir, name)
+		if next < len(trees) && a.Trees[next] == name {
+			trees[next].name = name
+			if err := e.captureTree(p, &trees[next], treeOutputKey(key, name), store); err != nil {
+				return false, err
+			}
+			next++
+			files[i] = []byte(e.files[name].digest)
+			continue
+		}
 		info, err := os.Lstat(p)
 		if err != nil {
 			return false, err
@@ -246,7 +270,7 @@ func (e *executor) execute(ctx context.Context, a *action, stageJobs int) (bool,
 	if key != "" {
 		store.Put(key, encodeOutputs(files))
 	}
-	return false, e.publish(a, files, dir)
+	return false, e.publishMixed(a, files, trees, dir)
 }
 
 type linkKind uint8
@@ -376,7 +400,7 @@ func (e *executor) stageInput(dir, name string, seen map[string]bool) error {
 			}
 			return e.repos[repo].writeGenerated(p, rel+"/", repositoryCache{store: cache.Store{Dir: e.store.Dir}, offline: true})
 		}
-		if in.producer != nil && in.producer.a.Directory {
+		if in.producer != nil && in.mode.IsDir() {
 			if err := os.Mkdir(p, 0755); err != nil {
 				return err
 			}
@@ -545,6 +569,9 @@ func (a *action) appendCapturedLog(dir string, log []byte) []byte {
 func (e *executor) publish(a *action, files [][]byte, dir string) error {
 	for i, name := range a.Outputs {
 		out := e.files[name]
+		if out.mode.IsDir() {
+			continue // the corresponding record slot is a tree digest
+		}
 		data := files[i]
 		// Only downstream actions need an input digest. Local misses already
 		// have the file in the execution tree and never need the bytes again.

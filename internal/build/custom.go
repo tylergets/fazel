@@ -871,7 +871,7 @@ func (a *analyzer) resolveCustom(l label, r *rule) (target, error) {
 							rel, _ := relativeFile(file, cfg.binPrefix())
 							f := &ruleFile{name: file, short: shortPath(rel), owner: dep}
 							if producer := cfg.producers[file]; producer != nil {
-								f.directory = producer.Directory
+								f.directory = producer.isTree(file)
 								f.symlink = producer.LinkTarget != ""
 							}
 							set.direct = append(set.direct, f)

@@ -187,7 +187,7 @@ func (e *executor) schedule(actions []action, jobs int, stats *Stats) error {
 	for i := range actions {
 		t := &tasks[i]
 		t.a = &actions[i]
-		hasTrees = hasTrees || t.a.Directory || t.a.LinkTarget != ""
+		hasTrees = hasTrees || t.a.Directory || len(t.a.Trees) != 0 || t.a.LinkTarget != ""
 		for _, name := range t.a.Inputs {
 			in := e.files[name]
 			if in == nil {

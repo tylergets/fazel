@@ -19,9 +19,76 @@ type treeMember struct {
 	size int64 // zero denotes a directory; a file stores size+1
 }
 
+// Leave each checkout copy private until every output of the action has
+// been captured or verified. A cache miss discards the entire pending set.
+type pendingTree struct {
+	name, tmp, key string
+}
+
+type treeBatch []pendingTree
+
+func (b treeBatch) discard() {
+	for i := range b {
+		b[i].discard()
+	}
+}
+
+func (e *executor) publishMixed(a *action, files [][]byte, trees treeBatch, dir string) error {
+	for i := range trees {
+		if err := e.commitTree(&trees[i]); err != nil {
+			return err
+		}
+	}
+	return e.publish(a, files, dir)
+}
+
+func (t *pendingTree) discard() {
+	if t.tmp != "" {
+		os.RemoveAll(t.tmp)
+		t.tmp = ""
+	}
+}
+
+// The action record holds the files and a digest in each tree slot. Tree
+// payloads use the single-tree streaming format, including on HTTP workers.
+// Checking each digest prevents a partial upload or concurrent publisher
+// from combining outputs of different executions.
+func treeOutputKey(key, name string) string {
+	if key == "" {
+		return ""
+	}
+	return cache.Key("action-tree", []string{key, name})
+}
+
+func (e *executor) restoreMixed(a *action, files [][]byte, key string, store cache.Store) (bool, error) {
+	trees := make(treeBatch, len(a.Trees))
+	defer trees.discard()
+	next := 0
+	for i, name := range a.Outputs {
+		if next == len(trees) || a.Trees[next] != name {
+			continue
+		}
+		trees[next].name = name
+		ok, err := e.restoreTree(&trees[next], treeOutputKey(key, name), store)
+		next++
+		if err != nil {
+			return false, err
+		}
+		if !ok || e.files[name].digest != string(files[i]) {
+			for _, pending := range trees[:next] {
+				out := e.files[pending.name]
+				out.digest, out.treeKey, out.data = "", "", nil
+			}
+			return false, nil
+		}
+	}
+	return true, e.publishMixed(a, files, trees, "")
+}
+
 // Capture in sorted walk order, independent of timestamps, ownership and
 // absolute paths. Bazel normalizes generated files to executable outputs.
-func (e *executor) captureTree(dir, name, key string, store cache.Store) error {
+func (e *executor) captureTree(dir string, t *pendingTree, key string, store cache.Store) error {
+	name := t.name
 	info, err := os.Lstat(dir)
 	if err != nil {
 		return err
@@ -63,7 +130,7 @@ func (e *executor) captureTree(dir, name, key string, store cache.Store) error {
 	if err != nil {
 		return err
 	}
-	defer os.RemoveAll(tmp)
+	t.tmp = tmp
 	out.mode = os.ModeDir | 0555
 	if e.local && key != "" && total >= cache.StreamThreshold {
 		// Local consumers already have the original in the execution tree.
@@ -77,12 +144,13 @@ func (e *executor) captureTree(dir, name, key string, store cache.Store) error {
 			return record.Flush()
 		})
 		if err == nil {
-			return e.commitTree(tmp, name, key)
+			t.key = key
+			return nil
 		}
 		// Cache writes are best-effort. If the producer finished, its
 		// digest and checkout are complete even if the cache rename failed.
 		if out.digest != "" {
-			return e.commitTree(tmp, name, "")
+			return nil
 		}
 		// Retry with the buffered path, discarding any partial checkout.
 		if err := os.RemoveAll(tmp); err != nil {
@@ -107,7 +175,7 @@ func (e *executor) captureTree(dir, name, key string, store cache.Store) error {
 	if !e.local && len(out.producer.children) > 0 {
 		out.data = data
 	}
-	return e.commitTree(tmp, name, "")
+	return nil
 }
 
 func writeTree(dir, tmp string, members []treeMember, record io.Writer) error {
@@ -277,37 +345,44 @@ func (e *executor) reuseTree(name, key string) bool {
 	return true
 }
 
-func (e *executor) restoreTree(name, key string, store cache.Store, dest *cache.Output) (bool, error) {
+func (e *executor) restoreTree(t *pendingTree, key string, store cache.Store) (bool, error) {
+	name := t.name
 	if e.existing && e.reuseTree(name, key) {
 		return true, nil
 	}
-	var tmp string
+	out := e.files[name]
+	dest := &cache.Output{Digest: &out.digest}
 	if e.local {
 		dest.Unpack = func(src io.Reader) error {
-			if tmp != "" {
-				os.RemoveAll(tmp) // retry from the remote after a corrupt local record
-			}
+			t.discard() // retry from the remote after a corrupt local record
 			var err error
-			tmp, err = newTree(outputPath(name))
+			t.tmp, err = newTree(outputPath(name))
 			if err != nil {
 				return err
 			}
-			return unpackTree(tmp, src)
+			return unpackTree(t.tmp, src)
 		}
 	}
 	data, ok := store.GetOutput(key, dest)
-	if tmp != "" {
-		defer os.RemoveAll(tmp)
-	}
 	if !ok {
+		out.digest = ""
 		return false, nil
 	}
-	if data != nil {
-		return true, e.publishTree(name, data)
+	out.mode = os.ModeDir | 0555
+	if data == nil {
+		out.treeKey, t.key = key, key
+		return true, nil
 	}
-	out := e.files[name]
-	out.mode, out.treeKey = os.ModeDir|0555, key
-	return true, e.commitTree(tmp, name, key)
+	if len(out.producer.children) > 0 {
+		out.data = data
+	}
+	t.discard()
+	var err error
+	t.tmp, err = newTree(outputPath(name))
+	if err != nil {
+		return false, err
+	}
+	return true, unpackTree(t.tmp, bytes.NewReader(data))
 }
 
 func newTree(dest string) (string, error) {
@@ -318,24 +393,11 @@ func newTree(dest string) (string, error) {
 	return os.MkdirTemp(parent, ".fazel-tree-")
 }
 
-func (e *executor) publishTree(name string, data []byte) error {
-	out := e.files[name]
-	out.mode = os.ModeDir | 0555
-	if len(out.producer.children) > 0 {
-		out.data = data
+func (e *executor) commitTree(t *pendingTree) error {
+	tmp, name, key := t.tmp, t.name, t.key
+	if tmp == "" {
+		return nil // reused an existing verified tree
 	}
-	tmp, err := newTree(outputPath(name))
-	if err != nil {
-		return err
-	}
-	defer os.RemoveAll(tmp)
-	if err := unpackTree(tmp, bytes.NewReader(data)); err != nil {
-		return err
-	}
-	return e.commitTree(tmp, name, "")
-}
-
-func (e *executor) commitTree(tmp, name, key string) error {
 	dest := outputPath(name)
 	out := e.files[name]
 	if err := os.Chmod(tmp, 0755); err != nil {

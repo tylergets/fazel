@@ -72,6 +72,7 @@ type action struct {
 	Link            linkKind        `json:",omitempty"`
 	LinkTarget      string          `json:",omitempty"` // unresolved, relative to the output's parent
 	Directory       bool            `json:",omitempty"` // single tree output
+	Trees           []string        `json:",omitempty"` // tree paths in a multi-output action
 	NoCache         bool            `json:",omitempty"`
 	NoRemote        bool            `json:",omitempty"`
 	emitted         bool            // only on deferred actions during analysis
@@ -79,6 +80,10 @@ type action struct {
 	Depfile         string          `json:",omitempty"`
 	Text            *textAction     `json:",omitempty"`
 	Run             *runAction      `json:",omitempty"`
+}
+
+func (a *action) isTree(name string) bool {
+	return a.Directory || slices.Contains(a.Trees, name)
 }
 
 type graph struct {

@@ -229,16 +229,20 @@ func (s *ruleActions) register(act *action, outputs starlark.Iterable, progress 
 			return fmt.Errorf("expected a symlink action for %s", f)
 		}
 		if f.directory {
-			act.Directory = true
-		}
-		if act.Directory && (len(act.Outputs) != 0 || act.Text != nil) {
-			return fmt.Errorf("directory must be the only output of a run action")
+			if act.Text != nil {
+				return fmt.Errorf("expected a run action for directory %s", f)
+			}
+			act.Trees = append(act.Trees, f.name)
 		}
 		act.Outputs = append(act.Outputs, f.name)
 		s.outputs[f.name] = declaredOutput{f, act}
 	}
 	if len(act.Outputs) == 0 {
 		return fmt.Errorf("action requires at least one output")
+	}
+	if len(act.Outputs) == 1 && len(act.Trees) == 1 {
+		// Preserve existing single-tree action keys and direct cache reads.
+		act.Directory, act.Trees = true, nil
 	}
 	if progress != "" {
 		s.analyzer.graph.actionMessage(s.owner, act, progress)

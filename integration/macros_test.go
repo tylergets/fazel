@@ -177,6 +177,113 @@ Path(out).write_text(repr([os.getenv("PATH"), os.environ["NOTE"], mapped, litera
 	}
 }
 
+// One action emits a manifest and two trees. Pass them through a native
+// filegroup so the consumer has to recover each artifact's type.
+func TestMixedOutputs(t *testing.T) {
+	s := setup(t)
+	checkout := func() string {
+		dir := t.TempDir()
+		writeWorkspace(t, dir, map[string]string{
+			"WORKSPACE": "",
+			"BUILD": `load(":bundle.bzl", "bundle", "inspect")
+bundle(name="bundle", src="version")
+filegroup(name="group", srcs=[":bundle"])
+inspect(name="inspect", srcs=[":group"], extra="extra")`,
+			"version": "first\n",
+			"extra":   "original\n",
+			"bundle.bzl": `def _bundle(ctx):
+    manifest = ctx.actions.declare_file("manifest")
+    assets = ctx.actions.declare_directory("assets")
+    types = ctx.actions.declare_directory("types")
+    ctx.actions.run_shell(
+        inputs = [ctx.file.src],
+        outputs = [manifest, assets, types],
+        arguments = [ctx.file.src.path, manifest.path, assets.path, types.path],
+        use_default_shell_env = True,
+        command = """set -eu
+cp "$1" "$2"
+mkdir -p "$3/sub" "$4"
+head -c 1048581 /dev/zero > "$3/sub/blob"
+cp "$1" "$3/sub/$(cat "$1")"
+echo 'export type T = number;' > "$4/main.d.ts"
+""",
+    )
+    return [DefaultInfo(files=depset([manifest, assets, types]))]
+
+def _inspect(ctx):
+    manifest, assets, types = ctx.files.srcs
+    if manifest.is_directory or not assets.is_directory or not types.is_directory:
+        fail("incorrect file types")
+    out = ctx.actions.declare_file("report")
+    ctx.actions.run_shell(
+        inputs = ctx.files.srcs + [ctx.file.extra],
+        outputs = [out],
+        arguments = [manifest.path, assets.path, types.path, ctx.file.extra.path, out.path],
+        use_default_shell_env = True,
+        command = """set -eu
+cat "$1" "$2/sub/$(cat "$1")" "$3/main.d.ts" "$4" > "$5"
+sha256sum < "$2/sub/blob" >> "$5"
+""",
+    )
+    return [DefaultInfo(files=depset([out]))]
+
+bundle = rule(implementation=_bundle, attrs={"src": attr.label(allow_single_file=True)})
+inspect = rule(implementation=_inspect, attrs={"srcs": attr.label_list(), "extra": attr.label(allow_single_file=True)})`,
+		})
+		return dir
+	}
+	oracle := func(version, extra string) map[string]fingerprint {
+		dir := checkout()
+		writeWorkspace(t, dir, map[string]string{"version": version, "extra": extra})
+		bin := s.bazel(t, dir, "//:inspect")
+		for _, tree := range []string{"assets", "assets/sub", "types"} {
+			if err := os.Chmod(filepath.Join(bin, tree), 0755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return project{}.scan(t, bin, dir)
+	}
+	want := oracle("first\n", "original\n")
+	check := func(dir string, want map[string]fingerprint) {
+		t.Helper()
+		got := project{}.scan(t, filepath.Join(dir, "fazel-bin"), dir)
+		compareProducts(t, want, got)
+		compareProducts(t, got, want)
+	}
+	remote := httptest.NewServer(cache.Store{Dir: t.TempDir()}.Handler())
+	defer remote.Close()
+	for _, strategy := range []string{"local", "isolated"} {
+		flags := []string{"--spawn_strategy=" + strategy, "--remote-cache=" + remote.URL, "//:inspect"}
+		dir := checkout()
+		cold := s.build(t, dir, t.TempDir(), append([]string{"--remote-upload"}, flags...)...)
+		if cold.Executed != 2 {
+			t.Fatalf("cold %s: %+v", strategy, cold)
+		}
+		check(dir, want)
+		dir, local := checkout(), t.TempDir()
+		st := s.build(t, dir, local, flags...)
+		if !st.Hit || st.Evaluations != 0 || st.Restored != 2 || st.Executed != 0 {
+			t.Fatalf("fresh %s: %+v", strategy, st)
+		}
+		check(dir, want)
+		t.Logf("%s: %d Bazel products matched; fresh HTTP worker: %+v", strategy, len(want), st)
+		writeWorkspace(t, dir, map[string]string{"extra": "edited\n"})
+		st = s.build(t, dir, local, flags[0], "//:inspect")
+		report, err := os.ReadFile(filepath.Join(dir, "fazel-bin/report"))
+		if err != nil || !strings.Contains(string(report), "edited\n") || st.Executed != 1 || st.Restored != 1 {
+			t.Fatalf("restaged %s: %+v: %s: %v", strategy, st, report, err)
+		}
+		if strategy == "local" {
+			writeWorkspace(t, dir, map[string]string{"version": "second\n"})
+			st = s.build(t, dir, local, flags[0], "//:inspect")
+			if !st.Hit || st.Executed != 2 {
+				t.Fatalf("producer edit: %+v", st)
+			}
+			check(dir, oracle("second\n", "edited\n"))
+		}
+	}
+}
+
 // A single C++ label is both a target and an exec tool. Its generated header
 // selects a value in the dependency's configuration. Target flags must not
 // leak into the tool, even when the target itself is optimized.
