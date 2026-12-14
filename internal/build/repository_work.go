@@ -3,6 +3,8 @@ package build
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
+	"encoding/hex"
 	"fmt"
 	"io/fs"
 	"os"
@@ -23,9 +25,13 @@ type repoWork struct {
 	environ stringList
 	root    *os.Root
 	build   map[string]string
+	archive *archiveSource
 }
 
 func (w *repoWork) open() error {
+	if w.archive != nil {
+		return fmt.Errorf("execute after download_and_extract is unsupported")
+	}
 	if w.root != nil {
 		return nil
 	}
@@ -73,6 +79,49 @@ func (w *repoWork) context(kind string, fields starlark.StringDict) starlark.Val
 	return record(kind, fields)
 }
 
+// Keep the pinned archive and subsequent file writes as a compact recipe.
+// A graph hit on a new machine reconstructs the SDK from its own distdir
+// instead of sending the expanded binaries through the analysis cache.
+func (w *repoWork) downloadAndExtract(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+	var url starlark.Value
+	var output, digest, format, prefix, integrity string
+	var auth *starlark.Dict
+	if len(args) > 5 {
+		return nil, fmt.Errorf("download_and_extract supports at most five positional arguments")
+	}
+	if err := starlark.UnpackArgs(fn.Name(), args, kwargs, "url", &url, "output?", &output, "sha256?", &digest,
+		"type?", &format, "stripPrefix?", &prefix, "auth?", &auth, "integrity?", &integrity); err != nil {
+		return nil, err
+	}
+	if w.root != nil || w.build != nil || w.archive != nil {
+		return nil, fmt.Errorf("download_and_extract requires an empty repository")
+	}
+	if output != "" && !validPath(output) {
+		return nil, fmt.Errorf("invalid extraction path %q", output)
+	}
+	// Like http_archive, use the first URL's basename for offline lookup.
+	raw, ok := starlark.AsString(url)
+	if !ok {
+		var urls stringList
+		if err := urls.Unpack(url); err != nil || len(urls) == 0 {
+			return nil, fmt.Errorf("download_and_extract requires a URL or list of URLs")
+		}
+		raw = urls[0]
+	}
+	src, err := pinnedArchive(raw, digest, integrity, prefix, format)
+	if err != nil {
+		return nil, err
+	}
+	src.Output = output
+	src.Files = map[string]repoFile{}
+	w.archive = src
+	sum, _ := hex.DecodeString(src.SHA256)
+	return record("download_result", starlark.StringDict{
+		"success": starlark.True, "sha256": starlark.String(src.SHA256),
+		"integrity": starlark.String("sha256-" + base64.StdEncoding.EncodeToString(sum)),
+	}), nil
+}
+
 func (w *repoWork) file(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 	var name, content string
 	executable := true
@@ -81,6 +130,14 @@ func (w *repoWork) file(_ *starlark.Thread, _ *starlark.Builtin, args starlark.T
 	}
 	if !validPath(name) {
 		return nil, fmt.Errorf("invalid repository file %q", name)
+	}
+	if w.archive != nil {
+		file := repoFile{Data: []byte(content)}
+		if executable {
+			file.Exec = 0111
+		}
+		w.archive.Files[name] = file
+		return starlark.None, nil
 	}
 	// A common local configuration rule only emits a BUILD file. Keep it
 	// in memory unless the implementation later needs a real filesystem.
@@ -131,6 +188,19 @@ func (w *repoWork) read(_ *starlark.Thread, _ *starlark.Builtin, args starlark.T
 	name, ok := starlark.AsString(value)
 	if !ok {
 		return nil, fmt.Errorf("read requires a relative path or Label")
+	}
+	if w.archive != nil {
+		repo, err := w.finish()
+		if err != nil {
+			return nil, err
+		}
+		root, err := os.OpenRoot(repo.localRoot)
+		if err != nil {
+			return nil, err
+		}
+		defer root.Close()
+		data, err := root.ReadFile(name)
+		return starlark.String(data), err
 	}
 	if err := w.open(); err != nil {
 		return nil, err
@@ -247,6 +317,10 @@ type repoFile struct {
 }
 
 func (w *repoWork) finish() (*repository, error) {
+	if w.archive != nil {
+		repo := &repository{Archive: w.archive}
+		return repo, repo.materializeArchive(w.a.cacheDir, w.a.opts.Jobs)
+	}
 	if w.build != nil {
 		return &repository{Build: w.build}, nil
 	}

@@ -91,7 +91,8 @@ func (r *resolver) repositoryRule(prefix string) builtinFunc {
 				defer work.close()
 				ctx := work.context("repository_ctx", starlark.StringDict{
 					"attr": record("attr", values), "name": values["name"],
-					"file": starlark.NewBuiltin("file", work.file),
+					"file":                 starlark.NewBuiltin("file", work.file),
+					"download_and_extract": starlark.NewBuiltin("download_and_extract", work.downloadAndExtract),
 				})
 				if _, err := starlark.Call(thread, impl, starlark.Tuple{ctx}, nil); err != nil {
 					return err

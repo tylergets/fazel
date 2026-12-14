@@ -25,12 +25,11 @@ pkgs.runCommand "fazel-rules-js" {} (''
   bazel_dep(name = "rules_python", version = "2.5.2")
   bazel_dep(name = "nix_tools")
   local_path_override(module_name = "nix_tools", path = "nix_tools")
-  # Keep the upstream extensions and platform registrations; replace only
-  # the matching Linux SDK repositories with the offline Nix executables.
+  # Use the Nix Node runtime and bazel_lib's published coreutils release.
   node = use_extension("@rules_nodejs//nodejs:extensions.bzl", "node")
   override_repo(node, nodejs_linux_amd64 = "nix_tools")
   tools = use_extension("@libtools//lib:extensions.bzl", "toolchains")
-  override_repo(tools, coreutils_linux_amd64 = "nix_tools")
+  tools.coreutils(version = "0.5.0")
   '' else ''
   bazel_dep(name = "aspect_rules_js", version = "2.1.1")
   bazel_dep(name = "aspect_bazel_lib", version = "2.8.1", repo_name = "libtools")
@@ -65,30 +64,31 @@ pkgs.runCommand "fazel-rules-js" {} (''
   mkdir nix_tools
   cat > nix_tools/MODULE.bazel <<'EOF'
   module(name = "nix_tools")
-  bazel_dep(name = "bazel_lib", version = "3.7.0", repo_name = "libtools")
   bazel_dep(name = "rules_nodejs", version = "6.7.7")
   EOF
   ''}
   cat >> ${tools}/BUILD <<'EOF'
   load("@rules_nodejs//nodejs:toolchain.bzl", "nodejs_toolchain")
-  load("@libtools//lib/private:coreutils_toolchain.bzl", "coreutils_toolchain")
-
+  ${pkgs.lib.optionalString (!vitest) ''load("@libtools//lib/private:coreutils_toolchain.bzl", "coreutils_toolchain")''}
   nodejs_toolchain(name = "toolchain", node_path = "${pkgs.nodejs}/bin/node", npm = "npm", visibility = ["//visibility:public"])
-  coreutils_toolchain(name = "coreutils_toolchain", binary = "coreutils", visibility = ["//visibility:public"])
   ${pkgs.lib.optionalString (!vitest) ''
+  coreutils_toolchain(name = "coreutils_toolchain", binary = "coreutils", visibility = ["//visibility:public"])
   toolchain(name = "node_tool", toolchain = ":toolchain", toolchain_type = "@rules_nodejs//nodejs:toolchain_type")
   toolchain(name = "copy_tool", toolchain = ":coreutils_toolchain", toolchain_type = "@libtools//lib:coreutils_toolchain_type")
   ''}
   EOF
-  cat > ${tools}/coreutils <<'EOF'
+  ${pkgs.lib.optionalString (!vitest) ''
+  cat > coreutils <<'EOF'
   #!${pkgs.bash}/bin/bash
   exec ${pkgs.coreutils}/bin/"$@"
   EOF
+  chmod +x coreutils
+  ''}
   cat > ${tools}/npm <<'EOF'
   #!${pkgs.bash}/bin/bash
   exec ${pkgs.nodejs}/bin/npm "$@"
   EOF
-  chmod +x ${tools}/{coreutils,npm}
+  chmod +x ${tools}/npm
   cat >> BUILD <<'EOF'
   exports_files(["bash.patch"])
   js_library(name = "lib", srcs = ["src/total.js"])

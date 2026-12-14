@@ -60,6 +60,11 @@
       launcherRelease = "https://github.com/hermeticbuild/hermetic-launcher/releases/download/binaries-20261025";
       distdir = pkgs.linkFarm "bazel-distdir" ([
         javaArchive
+        # bazel_lib 3.7.0's default Linux toolchain and the benchmark edit.
+        (download "https://github.com/uutils/coreutils/releases/download/0.5.0/coreutils-0.5.0-x86_64-unknown-linux-musl.tar.gz"
+          "sha256-3Dztb6jqY/IGQLTLYQAXxK+o/a9jGMmYFhu69ee/yDA=")
+        (download "https://github.com/uutils/coreutils/releases/download/0.1.0/coreutils-0.1.0-x86_64-unknown-linux-musl.tar.gz"
+          "sha256-RjZINHsfwzdBSoZL2pYMnL0b1KVA80TAEP9bs1GZ5tc=")
         (download "${launcherRelease}/runfiles-stub-x86_64-linux" "sha256-0/MHKfB0fv+HOHTNCKERz6GSfPWtx4Yrroku+gRQ12o=")
         (download "${launcherRelease}/finalize-stub-x86_64-linux" "sha256-x6CcZg+ZgVAwWzK9xhmCDsHHtKi+FTkByx4yw7oOROk=")
         # Registered by aspect_bazel_lib even for builds that only use Node.

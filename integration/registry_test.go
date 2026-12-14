@@ -139,12 +139,22 @@ archive(name="assets", url="https://example.invalid/sample.tar", sha256="%x",
         build_file_content='filegroup(name="assets", srcs=["data"], visibility=["//visibility:public"])')
 generate = use_repo_rule("//:local.bzl", "generate")
 generate(name="first")
-generate(name="second")`, sum),
+generate(name="second")
+unpack = use_repo_rule("//:local.bzl", "unpack")
+unpack(name="nested", digest="%x")`, sum, sum),
 			"local.bzl": `def _generate(ctx):
     ctx.file("BUILD", 'exports_files(["name"])')
     ctx.file("name", ctx.name + "\n")
-generate = repository_rule(implementation=_generate)`,
-			"BUILD": `genrule(name="read", srcs=["@assets","@first//:name","@second//:name"],
+generate = repository_rule(implementation=_generate)
+
+def _unpack(ctx):
+    result = ctx.download_and_extract(
+        url=["https://example.invalid/sample.tar"], output="sdk/lib", sha256=ctx.attr.digest)
+    ctx.file("BUILD", 'exports_files(["sdk/lib/data", "receipt"])')
+    ctx.file("receipt", result.sha256 + "\n" + ctx.read("sdk/lib/data"), executable=False)
+unpack = repository_rule(implementation=_unpack, attrs={"digest": attr.string()})`,
+			"BUILD": `genrule(name="read", srcs=["@assets","@first//:name","@second//:name",
+    "@nested//:sdk/lib/data","@nested//:receipt"],
     outs=["result"], cmd="cat $(SRCS) > $@")`,
 		})
 		return dir

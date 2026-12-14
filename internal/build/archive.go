@@ -27,9 +27,11 @@ type archiveSource struct {
 	File, SHA256, Prefix string
 	Zip                  bool `json:",omitempty"`
 	PatchStrip           int
-	Patches              [][]byte          `json:",omitempty"`
-	Overlay              map[string][]byte `json:",omitempty"`
-	Override             *overridePatches  `json:",omitempty"`
+	Patches              [][]byte            `json:",omitempty"`
+	Overlay              map[string][]byte   `json:",omitempty"`
+	Output               string              `json:",omitempty"`
+	Files                map[string]repoFile `json:",omitempty"`
+	Override             *overridePatches    `json:",omitempty"`
 }
 
 func integritySHA256(s string) (string, error) {
@@ -52,6 +54,31 @@ func archiveFromURL(raw, digest, prefix string) (*archiveSource, error) {
 	return &archiveSource{File: path.Base(u.Path), SHA256: strings.ToLower(digest), Prefix: prefix}, nil
 }
 
+func pinnedArchive(raw, digest, integrity, prefix, format string) (*archiveSource, error) {
+	if integrity != "" {
+		if digest != "" {
+			return nil, fmt.Errorf("specify only one of sha256 and integrity")
+		}
+		var err error
+		digest, err = integritySHA256(integrity)
+		if err != nil {
+			return nil, err
+		}
+	}
+	source, err := archiveFromURL(raw, digest, prefix)
+	if err != nil {
+		return nil, err
+	}
+	switch format {
+	case "zip":
+		source.Zip = true
+	case "", "tar.gz", "tgz":
+	default:
+		return nil, fmt.Errorf("unsupported archive type %q", format)
+	}
+	return source, nil
+}
+
 func (r *resolver) httpArchive(namespace string) builtinFunc {
 	return func(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 		var name, raw, digest, integrity, prefix, format, build string
@@ -68,26 +95,9 @@ func (r *resolver) httpArchive(namespace string) builtinFunc {
 		if raw == "" && len(urls) > 0 {
 			raw = urls[0]
 		}
-		if integrity != "" {
-			if digest != "" {
-				return nil, fmt.Errorf("specify only one of sha256 and integrity")
-			}
-			var err error
-			digest, err = integritySHA256(integrity)
-			if err != nil {
-				return nil, err
-			}
-		}
-		source, err := archiveFromURL(raw, digest, prefix)
+		source, err := pinnedArchive(raw, digest, integrity, prefix, format)
 		if err != nil {
 			return nil, err
-		}
-		switch format {
-		case "zip":
-			source.Zip = true
-		case "", "tar.gz", "tgz":
-		default:
-			return nil, fmt.Errorf("unsupported archive type %q", format)
 		}
 		if build != "" {
 			source.Overlay = map[string][]byte{"BUILD.bazel": []byte(build)}
@@ -247,17 +257,27 @@ func (r *repository) extractArchive(jobs int) error {
 		return err
 	}
 	defer os.RemoveAll(temp)
+	dest := temp
+	if src.Output != "" {
+		if !validPath(src.Output) {
+			return fmt.Errorf("invalid extraction path %q", src.Output)
+		}
+		dest = path.Join(temp, src.Output)
+		if err := os.MkdirAll(dest, 0755); err != nil {
+			return err
+		}
+	}
 	sum := sha256.New()
 	stream := io.TeeReader(f, sum)
 	var extractErr error
 	if src.Zip || strings.HasSuffix(src.File, ".zip") {
-		extractErr = src.extractZip(stream, temp)
+		extractErr = src.extractZip(stream, dest)
 	} else {
 		info, err := f.Stat()
 		if err != nil {
 			return err
 		}
-		extractErr = src.extract(stream, temp, jobs > 1 && info.Size() >= 512<<10)
+		extractErr = src.extract(stream, dest, jobs > 1 && info.Size() >= 512<<10)
 	}
 	if _, err := io.Copy(io.Discard, stream); err != nil {
 		return err
@@ -269,7 +289,7 @@ func (r *repository) extractArchive(jobs int) error {
 		return extractErr
 	}
 	// Bazel's http_archive downloads the registry overlays before patching.
-	if len(src.Overlay) != 0 {
+	if len(src.Overlay) != 0 || len(src.Files) != 0 {
 		root, err := os.OpenRoot(temp)
 		if err != nil {
 			return err
@@ -280,6 +300,22 @@ func (r *repository) extractArchive(jobs int) error {
 				return err
 			}
 			if err := root.WriteFile(name, data, 0644); err != nil {
+				return err
+			}
+		}
+		for name, file := range src.Files {
+			if !validPath(name) {
+				return fmt.Errorf("invalid repository file %q", name)
+			}
+			if err := root.MkdirAll(path.Dir(name), 0755); err != nil {
+				return err
+			}
+			// Replace existing files rather than following archive symlinks
+			// or inheriting the previous executable bits.
+			if err := root.Remove(name); err != nil && !os.IsNotExist(err) {
+				return err
+			}
+			if err := root.WriteFile(name, file.Data, 0644|file.Exec&0111); err != nil {
 				return err
 			}
 		}
