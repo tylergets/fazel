@@ -1,17 +1,22 @@
 # Vitest launcher builds with Bazel 9
 
-2026-12-14 18:32 UTC. Median seconds over 3 runs per tool and cache state. Each CLI invocation
+2026-12-14 18:40 UTC. Median seconds over 3 runs per tool and cache state. Each CLI invocation
 uses a fresh workspace from the sources pinned in [flake.lock](../flake.lock).
 Both tools use the [same fixture](../integration/js.nix). The harness checks file type, relative path, SHA-256,
 executable bits and any symlink targets after every build.
 
 | Package | Products | Cache | Fazel (s) | Bazel (s) | Bazel / Fazel |
 | --- | ---: | --- | ---: | ---: | ---: |
-| rules_js 3.6.1 + Vitest 3.2.6 | 18 | Cold | 0.774 | 6.753 | 8.72× |
-| rules_js 3.6.1 + Vitest 3.2.6 | 18 | Warm disk | 0.017 | 5.223 | 299.65× |
-| rules_js 3.6.1 + Vitest 3.2.6 | 18 | Test source edit | 0.027 | 5.357 | 201.98× |
-| rules_js 3.6.1 + Vitest 3.2.6 | 18 | Coreutils version edit | 0.242 | 4.028 | 16.65× |
-| rules_js 3.6.1 + Vitest 3.2.6 | 18 | Original toolchain | 0.015 | 4.095 | 275.11× |
+| rules_js 3.6.1 + Vitest 3.2.6 | 18 | Cold | 0.608 | 6.473 | 10.65× |
+| rules_js 3.6.1 + Vitest 3.2.6 | 18 | Warm disk | 0.012 | 4.113 | 342.91× |
+| rules_js 3.6.1 + Vitest 3.2.6 | 18 | Test source edit | 0.039 | 6.057 | 157.10× |
+| rules_js 3.6.1 + Vitest 3.2.6 | 18 | Coreutils version edit | 0.332 | 5.707 | 17.16× |
+| rules_js 3.6.1 + Vitest 3.2.6 | 18 | Original toolchain | 0.014 | 5.781 | 419.05× |
+| rules_js 3.6.1 + Vitest 3.2.6 + Node SDK | 18 | Cold | 3.941 | 11.877 | 3.01× |
+| rules_js 3.6.1 + Vitest 3.2.6 + Node SDK | 18 | Warm disk | 0.052 | 7.299 | 140.74× |
+| rules_js 3.6.1 + Vitest 3.2.6 + Node SDK | 18 | Test source edit | 0.049 | 4.945 | 100.73× |
+| rules_js 3.6.1 + Vitest 3.2.6 + Node SDK | 18 | Coreutils version edit | 0.330 | 5.120 | 15.51× |
+| rules_js 3.6.1 + Vitest 3.2.6 + Node SDK | 18 | Original toolchain | 0.025 | 5.011 | 200.23× |
 
 ## Stage medians (ms)
 
@@ -23,21 +28,29 @@ Separate medians exclude some process overhead and need not sum to wall time.
 
 | Package | Cache | Fazel analysis | Inputs | Execution | Bazel init + patterns | Bazel load + build |
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
-| rules_js 3.6.1 + Vitest 3.2.6 | Cold | 742.848 | 9.278 | 16.141 | 2715.126 | 2884.615 |
-| rules_js 3.6.1 + Vitest 3.2.6 | Warm disk | 10.710 | 0.776 | 2.582 | 1676.814 | 2366.963 |
-| rules_js 3.6.1 + Vitest 3.2.6 | Test source edit | 7.069 | 0.644 | 15.262 | 1727.635 | 2337.826 |
-| rules_js 3.6.1 + Vitest 3.2.6 | Coreutils version edit | 210.319 | 9.001 | 17.288 | 1324.412 | 1678.317 |
-| rules_js 3.6.1 + Vitest 3.2.6 | Original toolchain | 8.960 | 0.620 | 1.867 | 1270.319 | 1794.790 |
+| rules_js 3.6.1 + Vitest 3.2.6 | Cold | 578.951 | 9.298 | 15.470 | 2719.767 | 2579.231 |
+| rules_js 3.6.1 + Vitest 3.2.6 | Warm disk | 6.624 | 0.581 | 1.327 | 1295.986 | 1773.517 |
+| rules_js 3.6.1 + Vitest 3.2.6 | Test source edit | 13.340 | 0.629 | 19.694 | 1937.360 | 2534.752 |
+| rules_js 3.6.1 + Vitest 3.2.6 | Coreutils version edit | 297.419 | 9.838 | 18.066 | 2102.364 | 1931.789 |
+| rules_js 3.6.1 + Vitest 3.2.6 | Original toolchain | 9.238 | 0.502 | 1.387 | 2268.696 | 2291.912 |
+| rules_js 3.6.1 + Vitest 3.2.6 + Node SDK | Cold | 3897.212 | 10.146 | 24.942 | 2853.719 | 7447.554 |
+| rules_js 3.6.1 + Vitest 3.2.6 + Node SDK | Warm disk | 44.057 | 0.655 | 2.523 | 1943.225 | 2856.898 |
+| rules_js 3.6.1 + Vitest 3.2.6 + Node SDK | Test source edit | 29.395 | 0.993 | 15.559 | 1711.461 | 2277.050 |
+| rules_js 3.6.1 + Vitest 3.2.6 + Node SDK | Coreutils version edit | 297.982 | 8.919 | 16.793 | 1576.711 | 2747.108 |
+| rules_js 3.6.1 + Vitest 3.2.6 + Node SDK | Original toolchain | 19.170 | 1.224 | 1.224 | 1543.010 | 2080.167 |
 
 ## Targets
 
 - rules_js 3.6.1 + Vitest 3.2.6: `//:vitest_0`, `//:vitest_1`, `//:vitest_2`, `//:vitest_3`, `//:vitest_4`, `//:vitest_5`, `//:vitest_6`, `//:vitest_7`
+- rules_js 3.6.1 + Vitest 3.2.6 + Node SDK: `//:vitest_0`, `//:vitest_1`, `//:vitest_2`, `//:vitest_3`, `//:vitest_4`, `//:vitest_5`, `//:vitest_6`, `//:vitest_7`
 
 ## Scope and method
 
 - Both tools build eight js_test targets with the upstream rules_js 3.6.1
   rules and lockfile-pinned Vitest. The rules_nodejs and bazel_lib extensions
-  register toolchains. The root overrides Node.js with the Nix runtime.
+  register toolchains. The first fixture uses the Nix Node.js runtime.
+  The Node SDK variant uses the official Node.js 22.23.4 Linux archive,
+  including npm and headers, without any toolchain repository overrides.
   bazel_lib extracts the official uutils coreutils 0.5.0 Linux x86-64 archive.
   The fixture patches launcher shebangs for the Nix sandbox. Bazel 9.3.3
   runs in batch mode with local execution and a fresh output base. Bazel
