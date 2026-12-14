@@ -130,9 +130,11 @@ still respect package boundaries. `rules_js` copies the package with `bazel_lib`
 `copy_directory` toolchain. The test compares 3,539 products across the
 target and execution configurations with Bazel 9 and on a fresh HTTP worker.
 Editing the patch reruns one of 198 actions. Editing the TypeScript source
-reruns the source copy and compiler. The workspace also registers a Python
-test toolchain using `rules_venv` 0.40.0. Loading its definitions resolves
-`rules_python`'s own extension labels without building the Python runner.
+reruns the source copy and compiler. The workspace registers upstream
+`@llvm//toolchain:all` from `llvm` 0.8.27 with `rules_cc` 0.2.30 and
+two local toolchains using `rules_venv` 0.40.0 and `rules_python` 2.5.2.
+The JavaScript tests load the registrations without building LLVM or
+the Python tools.
 
 The [npm benchmark](benchmarks/NPM_BENCHMARKS.md) uses upstream `npm_import`
 extension tags for all 51 distinct Linux x86-64 glibc packages in the npm
@@ -171,6 +173,9 @@ cache. In Bazel 9 mode it also compares the generated launcher.
 `workspace_root` wrapper. The extension renders the hub and platform
 toolchain definitions from a lockfile. A fresh HTTP worker restores
 both actions and runs the formatter in the new checkout.
+`TestBashRunfiles` runs an upstream `rules_shell` 0.10.0 script both
+directly and as a genrule tool. It sources Bazel 7's bundled Bash library
+or Bazel 9's `rules_shell` wrapper and its companion POSIX library.
 
 Set `USE_BAZEL_VERSION=9.3.3` to select Bazel 9 module names, built-in
 module dependencies, `k8-opt-exec` paths and `TARGET_CPU` expansion.

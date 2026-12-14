@@ -463,10 +463,11 @@ func (p *loader) defineRule(thread *starlark.Thread, _ *starlark.Builtin, args s
 			r.kind = "custom_test"
 		}
 		var testonly, properties starlark.Value
+		var deprecation string
 		var licenses, features, environments stringList
 		params := make([]any, 0, 10+2*len(fields))
 		params = append(params, "name", &r.name, "visibility??", (*visibilityList)(&r.visibility), "tags??", &r.tags, "testonly??", &testonly, "applicable_licenses??", &licenses)
-		params = append(params, "compatible_with?", &environments, "exec_compatible_with?", (*labelList)(&r.execConstraints),
+		params = append(params, "deprecation?", &deprecation, "compatible_with?", &environments, "exec_compatible_with?", (*labelList)(&r.execConstraints),
 			"target_compatible_with?", (*labelList)(&r.targetConstraints), "features?", &features, "exec_properties?", &properties)
 		scope := "universal"
 		if setting != nil {
@@ -506,6 +507,7 @@ func (p *loader) defineRule(thread *starlark.Thread, _ *starlark.Builtin, args s
 		// Execution properties describe remote scheduling. Local actions
 		// inherit no environment variables from them.
 		c.values["exec_properties"] = emptyDict
+		c.values["deprecation"] = starlark.String(deprecation)
 		if properties != nil {
 			dict, err := stringDictAttr("exec_properties", "string_dict", properties)
 			if err != nil {

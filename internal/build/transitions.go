@@ -25,7 +25,7 @@ var config = func() starlark.Value {
 	fields["none"] = constantBuiltin("none", noneTransition)
 	fields["exec"] = starlark.NewBuiltin("exec", func(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 		var group string
-		if err := starlark.UnpackArgs("config.exec", args, kwargs, "exec_group?", &group); err != nil {
+		if err := starlark.UnpackArgs("config.exec", args, kwargs, "exec_group??", &group); err != nil {
 			return nil, err
 		}
 		if group == "" {
@@ -83,8 +83,16 @@ func defineTransition(thread *starlark.Thread, _ *starlark.Builtin, args starlar
 	for _, keys := range []stringList{t.inputs, t.outputs} {
 		seen := map[string]bool{}
 		for _, key := range keys {
-			repo, _, external := strings.Cut(strings.TrimPrefix(key, "@"), "//")
-			if !(strings.HasPrefix(key, "//") || strings.HasPrefix(key, "@") && external && validRepo(repo)) || seen[key] {
+			// rules_python constructs keys with str(Label(...)), yielding
+			// canonical @@repo//pkg:flag (or @@//pkg:flag in the root).
+			prefix, _, absolute := strings.Cut(key, "//")
+			valid := prefix == ""
+			if repo, canonical := strings.CutPrefix(prefix, "@@"); canonical {
+				valid = repo == "" || validPath(repo) && !strings.ContainsAny(repo, "/@")
+			} else if repo, apparent := strings.CutPrefix(prefix, "@"); apparent {
+				valid = repo == "" || validRepo(repo)
+			}
+			if !absolute || !valid || seen[key] {
 				return nil, fmt.Errorf("invalid or duplicate transition key %q", key)
 			}
 			seen[key] = true

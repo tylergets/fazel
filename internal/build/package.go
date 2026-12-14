@@ -647,8 +647,9 @@ func (p *loader) declare(_ *starlark.Thread, fn *starlark.Builtin, args starlark
 	if r.selectErr != nil {
 		return p.failedRule(r, kwargs)
 	}
-	var bash, bat, size, timeout, message string
+	var bash, bat, size, timeout, message, deprecation string
 	var testonly, bindir, linkshared, neverlink, properties starlark.Value
+	var useTargetPlatform bool
 	var features stringList
 	params := []any{"name", &r.name}
 	switch r.kind {
@@ -666,7 +667,7 @@ func (p *loader) declare(_ *starlark.Thread, fn *starlark.Builtin, args starlark
 		params = append(params, "default_constraint_value?", &r.actual)
 	case "toolchain":
 		params = append(params, "toolchain", (*labelText)(&r.actual), "toolchain_type", (*labelText)(&r.toolchainType),
-			"target_settings?", (*labelList)(&r.targetSettings),
+			"target_settings?", (*labelList)(&r.targetSettings), "use_target_platform_constraints?", &useTargetPlatform,
 			"exec_compatible_with?", (*labelList)(&r.execConstraints), "target_compatible_with?", (*labelList)(&r.targetConstraints))
 	case "genrule":
 		params = append(params, "toolchains?", &r.templateDeps)
@@ -674,8 +675,7 @@ func (p *loader) declare(_ *starlark.Thread, fn *starlark.Builtin, args starlark
 	case "filegroup":
 		params = append(params, "output_group?", &r.outputGroup)
 	case "alias":
-		var deprecation string
-		params = append(params, "actual", (*labelText)(&r.actual), "deprecation?", &deprecation)
+		params = append(params, "actual", (*labelText)(&r.actual))
 	case "label_flag":
 		// Without a command-line override, a label flag forwards the
 		// providers of its default target just like an alias.
@@ -748,9 +748,14 @@ func (p *loader) declare(_ *starlark.Thread, fn *starlark.Builtin, args starlark
 		params = append(params, "args?", &r.args)
 	}
 	params = append(params, "visibility??", (*visibilityList)(&r.visibility), "tags??", &r.tags, "data??", (*labelList)(&r.data), "testonly??", &testonly, "features??", &features)
-	params = append(params, "exec_properties?", &properties)
+	params = append(params, "exec_properties?", &properties, "deprecation?", &deprecation)
 	if err := starlark.UnpackArgs(fn.Name(), args, omitNone(kwargs), params...); err != nil {
 		return nil, err
+	}
+	// The local execution and target platforms coincide. Bazel prohibits
+	// combining this shorthand with explicit platform constraints.
+	if useTargetPlatform && len(r.execConstraints)+len(r.targetConstraints) > 0 {
+		return nil, fmt.Errorf("%s: use_target_platform_constraints conflicts with explicit constraints", r.name)
 	}
 	if properties != nil {
 		if _, err := stringDictAttr("exec_properties", "string_dict", properties); err != nil {

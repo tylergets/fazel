@@ -675,7 +675,8 @@ func TestPatchedVite(t *testing.T) {
 	const ts = `
 bazel_dep(name = "rules_venv", version = "0.40.0")
 bazel_dep(name = "llvm", version = "0.8.27")
-register_toolchains("@llvm//toolchain:all", "//tools/python:pytest_toolchain")
+bazel_dep(name = "rules_cc", version = "0.2.30")
+register_toolchains("@llvm//toolchain:all", "//tools/python:pytest_toolchain", "//tools/arduino:toolchain")
 bazel_dep(name = "aspect_rules_ts", version = "3.9.2", dev_dependency = True)
 bazel_dep(name = "aspect_tools_telemetry", version = "0.5.2")
 ts = use_extension("@aspect_rules_ts//ts:extensions.bzl", "ext", dev_dependency = True)
@@ -710,7 +711,12 @@ use_repo(ts, "npm_typescript")
 toolchain_type(name = "pytest_type")
 toolchain(name = "pytest_toolchain", toolchain_type = ":pytest_type", toolchain = ":runner")
 py_binary(name = "runner", srcs = ["runner.py"])`,
-			"tools/python/runner.py":   `print("unused")`,
+			"tools/python/runner.py": `print("unused")`,
+			"tools/arduino/BUILD.bazel": `load("@rules_python//python:defs.bzl", "py_binary")
+toolchain_type(name = "arduino_type")
+toolchain(name = "toolchain", toolchain_type = ":arduino_type", toolchain = ":builder")
+py_binary(name = "builder", srcs = ["builder.py"])`,
+			"tools/arduino/builder.py": `print("unused")`,
 			"3rdparty/vite/BUILD":      `exports_files(["vite.patch"])`,
 			"3rdparty/vite/vite.patch": patch,
 			"tools/test/defs.bzl":      strings.Replace(read("tools/test/defs.bzl"), "js_test(", `js_test(exec_properties = {"Pool": "linux", "cpu": "2"},`, 1),
