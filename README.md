@@ -196,6 +196,13 @@ size and declared headers. In a separate comparison alternating `921f714`
 and `231f493` over three rounds with 16 workers, median cold time fell
 from 11.290 s to 9.912 s. Warm time went from 45 ms to 47 ms.
 
+To measure repository setup separately, we requested Abseil’s `config`
+headers and GoogleTest’s `LICENSE` from RE2 without compiling anything.
+Reusing a directory handle and copy buffer during extraction cut median
+cold analysis from **178 to 125 ms** over eight alternating rounds at
+`bbbcde4` and `1751f4e`. All 1,806 extracted files matched. Compare two
+binaries with `nix develop -c python3 -B scripts/benchmark_archives.py ./before ./after`.
+
 ### Earlier compiler benchmarks
 
 These are medians of three builds per compiler workload at `8d6c646` in fresh
