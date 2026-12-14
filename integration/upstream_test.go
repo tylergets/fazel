@@ -39,8 +39,8 @@ var upstreamProjects = []project{
 var flatbuffersProject = project{"FlatBuffers 1.11.0", "FLATBUFFERS_SRC",
 	[]string{"//:flatc", "//:monster_test_cc_fbs_srcs", "//:monster_extra_cc_fbs_srcs"}, 50}
 
-var registryProject = project{"RE2 2023-09-01 + Abseil + GoogleTest", "MODULE_RE2_SRC",
-	[]string{"//:re2", "//:re2_test", "//:dfa_test", "//:parse_test", "//:set_test", "//:regexp_test"}, 166}
+var registryProject = project{"RE2 2023-09-01 + Abseil + GoogleTest + Google Benchmark", "MODULE_RE2_SRC",
+	[]string{"//:all"}, 220}
 
 var loggingProject = project{"Bzlmod glog + gflags b3cd192", "MODULE_LOGGING_SRC", []string{"//:main"}, 21}
 
@@ -98,7 +98,7 @@ func moduleFlags() []string {
 	// The registry uses the same patch basename for different rule sets.
 	for _, mod := range []string{"bazel_features/1.11.0", "rules_python/0.22.1", "rules_cc/0.0.9",
 		"rules_python/0.25.0", "rules_foreign_cc/0.9.0", "abseil-cpp/20230802.0", "googletest/1.14.0",
-		"glog/0.5.0", "gflags/2.2.2"} {
+		"glog/0.5.0", "gflags/2.2.2", "google_benchmark/1.8.2"} {
 		args = append(args, "--distdir="+filepath.Join(registry, "modules", mod, "patches"))
 	}
 	return args
@@ -566,13 +566,15 @@ const flatbuffersScope = `- FlatBuffers 1.11.0 uses the upstream BUILD, build_de
 const registryScope = `- The full RE2 2023-09-01 checkout uses its original MODULE.bazel, BUILD files
   and sources. Bazel 7.6.0 and Fazel resolve dependencies from the pinned
   Bazel Central Registry and offline archives. This includes Abseil 20230802.0,
-  GoogleTest 1.14.0 and Skylib 1.6.1. Neither tool downloads during the build.
+  GoogleTest 1.14.0, Google Benchmark 1.8.2 and Skylib 1.6.1. Neither tool
+  downloads during the build.
 - Both receive --cxxopt=-include --cxxopt=cstdint because this Abseil release
   uses uintptr_t without including its header under GCC 16.
-- The 166 files include the static and shared RE2 libraries, five test
-  executables and all 159 object files, including external dependencies.
+- The 220 files include static and shared libraries for RE2 and its test
+  helpers, 20 tests, regexp_benchmark and all 195 object files, including
+  external dependencies.
   Compiler dependency files, link parameters and runfiles are excluded.
-- Fazel must execute all 166 actions cold and restore all 166 warm. Fresh
+- Fazel must execute all 220 actions cold and restore all 220 warm. Fresh
   Fazel caches include archive extraction and patching in cold analysis.
   Warm builds can reuse the verified repository trees.
 `

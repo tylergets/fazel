@@ -50,7 +50,7 @@
         "platforms/0.0.9" "rules_python/0.22.1" "rules_java/7.6.5"
         "apple_support/1.5.0" "bazel_features/1.11.0" "rules_license/0.0.7"
         "abseil-cpp/20230802.0" "googletest/1.14.0" "rules_python/0.25.0"
-        "rules_foreign_cc/0.9.0"
+        "rules_foreign_cc/0.9.0" "google_benchmark/1.8.2"
         "bazel_skylib/1.7.1" "platforms/0.0.10" "glog/0.5.0" "gflags/2.2.2"
       ]);
       bazelTools = pkgs.runCommand "fazel-bazel-tools" {} ''

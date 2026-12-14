@@ -77,19 +77,19 @@ Another test links a consumer against an external RE2 checkout through
 and runs the program.
 
 RE2 2023-09-01 adds [registry dependencies](REGISTRY_BENCHMARKS.md). The
-original `MODULE.bazel` requests Abseil and GoogleTest. Fazel resolves their
+original `MODULE.bazel` requests Abseil, GoogleTest and Google Benchmark. Fazel resolves their
 transitive dependencies, extracts the archives it needs and runs the upstream
-Skylib configuration macros. To build the same six targets in the Nix shell:
+Skylib configuration macros. Build the full root package in the Nix shell:
 
 ```sh
 cp -R "$MODULE_RE2_SRC" "$demo/re2-modules"
 chmod u+w "$demo/re2-modules"
-(cd "$demo/re2-modules" && "$fazel" build --stats --cxxopt=-include --cxxopt=cstdint \
-  //:re2 //:re2_test //:dfa_test //:parse_test //:set_test //:regexp_test)
+(cd "$demo/re2-modules" && "$fazel" build --stats --cxxopt=-include --cxxopt=cstdint //:all)
 ```
 
 Both tools use `-include cstdint` because this Abseil release uses `uintptr_t`
-without including its header under GCC 16. The checkout stays unmodified.
+without including its header under GCC 16. The comparison covers 195 object
+files, four libraries, 20 test binaries and `regexp_benchmark`.
 
 The [Bzlmod logging example](https://github.com/bazelbuild/examples/tree/b3cd1925b9623075a53a45cb82fc4df045d64275/bzlmod/01-depend_on_bazel_module)
 imports glog 0.5.0 through a repository alias. Its Starlark rule expands five

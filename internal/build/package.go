@@ -416,12 +416,13 @@ func (p *loader) builtin(thread *starlark.Thread, fn *starlark.Builtin, args sta
 		}
 	case "config_setting":
 		var name string
-		var values, flags *starlark.Dict
+		var values, flags, defines *starlark.Dict
 		var constraints, visibility stringList
-		if err := unpack("name", &name, "values?", &values, "constraint_values?", &constraints, "flag_values?", &flags, "visibility?", &visibility); err != nil {
+		if err := unpack("name", &name, "values?", &values, "constraint_values?", &constraints, "flag_values?", &flags, "define_values?", &defines, "visibility?", &visibility); err != nil {
 			return nil, err
 		}
-		match := true
+		// No --define values are set in the default configuration.
+		match := defines == nil || defines.Len() == 0
 		for _, dict := range []*starlark.Dict{values, flags} {
 			if dict == nil {
 				continue
