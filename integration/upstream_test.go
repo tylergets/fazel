@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -191,11 +192,17 @@ func (p project) scan(t testing.TB, root string) map[string]fingerprint {
 		if err != nil || !info.Mode().IsRegular() {
 			t.Fatalf("%s: expected regular file: %v", name, err)
 		}
-		data, err := os.ReadFile(filepath.Join(root, name))
+		f, err := os.Open(filepath.Join(root, name))
 		if err != nil {
-			t.Fatal(err)
+			return err
 		}
-		files[name] = fingerprint{sha256.Sum256(data), info.Mode() & 0111}
+		h := sha256.New()
+		_, err = io.Copy(h, f)
+		f.Close()
+		if err != nil {
+			return err
+		}
+		files[name] = fingerprint{[32]byte(h.Sum(nil)), info.Mode() & 0111}
 		return nil
 	})
 	if err != nil {

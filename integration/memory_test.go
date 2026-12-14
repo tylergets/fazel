@@ -3,6 +3,7 @@ package integration_test
 import (
 	"encoding/json"
 	"fmt"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -11,7 +12,47 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"fazel/internal/cache"
 )
+
+// The intermediate exceeds the old 64 MiB HTTP limit. A second consumer
+// exercises staging from a remotely restored file on a fresh worker.
+func TestLargeRemote(t *testing.T) {
+	s := setup(t)
+	p := project{name: "large remote", count: 2}
+	checkout := func() string {
+		dir := t.TempDir()
+		writeWorkspace(t, dir, map[string]string{
+			"WORKSPACE": "",
+			"BUILD": `genrule(name="data", outs=["blob"], cmd="head -c 68157440 /dev/zero > $@; echo end >> $@")
+genrule(name="check", srcs=[":data"], outs=["digest"], cmd="sha256sum $< > $@")`,
+		})
+		return dir
+	}
+	want := p.products(t, s.bazel(t, checkout(), "//:check"))
+	store := cache.Store{Dir: t.TempDir()}
+	writer := httptest.NewServer(store.Handler())
+	defer writer.Close()
+	s.build(t, checkout(), t.TempDir(), "--remote-cache="+writer.URL, "--remote-upload", "//:data")
+	writer.Close()
+	reader := httptest.NewServer(store.Handler())
+	defer reader.Close()
+	local := t.TempDir()
+	dir := checkout()
+	st := s.build(t, dir, local, "--remote-cache="+reader.URL, "//:check")
+	if st.Executed != 1 || st.Restored != 1 {
+		t.Fatalf("expected remote intermediate hit after restart: %+v", st)
+	}
+	compareProducts(t, want, p.products(t, filepath.Join(dir, "fazel-bin")))
+	reader.Close()
+	dir = checkout()
+	st = s.build(t, dir, local, "//:check")
+	if !st.Hit || st.Restored != 2 || st.Executed != 0 {
+		t.Fatalf("expected complete local reuse: %+v", st)
+	}
+	compareProducts(t, want, p.products(t, filepath.Join(dir, "fazel-bin")))
+}
 
 // Peak memory of the Fazel process, excluding the test harness and children.
 // All intermediates are consumed by the last action, so retaining their bytes
@@ -68,10 +109,7 @@ func benchmarkFootprint(b *testing.B, label string, count int, populate func(str
 			start := time.Now()
 			log, err := cmd.CombinedOutput()
 			elapsed := time.Since(start)
-			var st struct {
-				stats
-				Inputs int64 `json:"inputs_us"`
-			}
+			var st stats
 			if err != nil || json.Unmarshal(log, &st) != nil || (tier == "cold" && (st.Hit || st.Executed != count || st.Restored != 0)) || (tier == "warm" && (!st.Hit || st.Restored != count || st.Executed != 0)) {
 				b.Fatalf("%s: %v: %s", tier, err, log)
 			}

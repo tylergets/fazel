@@ -6,8 +6,10 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -56,7 +58,19 @@ func valid(key string, entry []byte) bool {
 	return len(entry) >= sha256.Size && bytes.Equal(entry[:sha256.Size], checksum(key, entry[sha256.Size:]))
 }
 
-var client = &http.Client{Timeout: 5 * time.Second}
+// A transfer can take longer than the connection deadline for a large
+// library. Keep the original short wait for an unresponsive cache.
+var client = func() *http.Client {
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.DialContext = (&net.Dialer{Timeout: 5 * time.Second}).DialContext
+	transport.ResponseHeaderTimeout = 5 * time.Second
+	return &http.Client{Timeout: 5 * time.Minute, Transport: transport}
+}()
+
+const (
+	streamThreshold = 1 << 20
+	maxRecordSize   = 4 << 30
+)
 
 func (s Store) Get(key string) ([]byte, bool) {
 	if data, err := os.ReadFile(s.path(key)); err == nil && valid(key, data) {
@@ -73,7 +87,17 @@ func (s Store) Get(key string) ([]byte, bool) {
 	if resp.StatusCode != http.StatusOK {
 		return nil, false
 	}
-	data, err := io.ReadAll(resp.Body)
+	if resp.ContentLength > maxRecordSize {
+		return nil, false
+	}
+	if resp.ContentLength > streamThreshold || resp.ContentLength < 0 {
+		if err := s.receive(key, resp.Body); err != nil {
+			return nil, false
+		}
+		return (Store{Dir: s.Dir}).Get(key)
+	}
+	data := make([]byte, resp.ContentLength)
+	_, err = io.ReadFull(resp.Body, data)
 	if err != nil || !valid(key, data) {
 		return nil, false
 	}
@@ -82,17 +106,32 @@ func (s Store) Get(key string) ([]byte, bool) {
 }
 
 func (s Store) Put(key string, data []byte) {
-	entry := append(checksum(key, data), data...)
-	if err := WriteFile(s.path(key), entry, 0600); err != nil {
+	sum := checksum(key, data)
+	if err := writeAtomic(s.path(key), 0600, func(f *os.File) error {
+		if len(data) < 4096 {
+			_, err := f.Write(append(sum, data...))
+			return err
+		}
+		if _, err := f.Write(sum); err != nil {
+			return err
+		}
+		_, err := f.Write(data)
+		return err
+	}); err != nil {
 		fmt.Fprintf(os.Stderr, "cache write: %v\n", err)
 	}
 	if s.Remote == "" || !s.Upload {
 		return
 	}
-	req, err := http.NewRequest(http.MethodPut, s.url(key), bytes.NewReader(entry))
+	s.upload(key, io.MultiReader(bytes.NewReader(sum), bytes.NewReader(data)), int64(len(sum)+len(data)))
+}
+
+func (s Store) upload(key string, reader io.Reader, size int64) {
+	req, err := http.NewRequest(http.MethodPut, s.url(key), reader)
 	if err != nil {
 		return
 	}
+	req.ContentLength = size
 	resp, err := client.Do(req)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "cache upload: %v\n", err)
@@ -106,6 +145,13 @@ func (s Store) Put(key string, data []byte) {
 
 // WriteFile publishes only complete files, even when multiple worktrees race.
 func WriteFile(name string, data []byte, mode os.FileMode) error {
+	return writeAtomic(name, mode, func(f *os.File) error {
+		_, err := f.Write(data)
+		return err
+	})
+}
+
+func writeAtomic(name string, mode os.FileMode, write func(*os.File) error) error {
 	dir := filepath.Dir(name)
 	if err := os.MkdirAll(dir, 0755); err != nil {
 		return err
@@ -114,7 +160,7 @@ func WriteFile(name string, data []byte, mode os.FileMode) error {
 	if err != nil {
 		return err
 	}
-	_, err = f.Write(data)
+	err = write(f)
 	if err == nil {
 		err = f.Chmod(mode)
 	}
@@ -128,6 +174,29 @@ func WriteFile(name string, data []byte, mode os.FileMode) error {
 		_ = os.Remove(f.Name())
 	}
 	return err
+}
+
+var errInvalidRecord = errors.New("invalid cache record")
+
+// Never publish a partial upload. Verify the key-bound checksum as the
+// payload arrives, without retaining an artifact-sized buffer per request.
+func (s Store) receive(key string, body io.Reader) error {
+	var sum [sha256.Size]byte
+	if _, err := io.ReadFull(body, sum[:]); err != nil {
+		return errInvalidRecord
+	}
+	return writeAtomic(s.path(key), 0600, func(f *os.File) error {
+		if _, err := f.Write(sum[:]); err != nil {
+			return err
+		}
+		h := sha256.New()
+		io.WriteString(h, key)
+		n, err := io.Copy(io.MultiWriter(f, h), io.LimitReader(body, maxRecordSize-sha256.Size+1))
+		if err != nil || n > maxRecordSize-sha256.Size || !bytes.Equal(sum[:], h.Sum(nil)) {
+			return errInvalidRecord
+		}
+		return nil
+	})
 }
 
 // Handler serves a cache directory. Workers sharing a directory need no
@@ -144,12 +213,25 @@ func (s Store) Handler() http.Handler {
 		case http.MethodGet:
 			http.ServeFile(w, r, s.path(key))
 		case http.MethodPut:
-			data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 64<<20))
-			if err != nil || !valid(key, data) {
-				http.Error(w, "invalid cache record", http.StatusBadRequest)
+			if r.ContentLength > maxRecordSize {
+				http.Error(w, "cache record too large", http.StatusRequestEntityTooLarge)
 				return
 			}
-			if err := WriteFile(s.path(key), data, 0600); err != nil {
+			var err error
+			if r.ContentLength >= 0 && r.ContentLength < 4096 {
+				data := make([]byte, r.ContentLength)
+				if _, err = io.ReadFull(r.Body, data); err != nil || !valid(key, data) {
+					err = errInvalidRecord
+				} else {
+					err = WriteFile(s.path(key), data, 0600)
+				}
+			} else {
+				err = s.receive(key, r.Body)
+			}
+			if errors.Is(err, errInvalidRecord) {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			} else if err != nil {
 				http.Error(w, err.Error(), http.StatusInternalServerError)
 				return
 			}
