@@ -3,6 +3,10 @@
 let
   inherit (pkgs) lib;
   lock = builtins.fromJSON (builtins.readFile ./vitest/package-lock.json);
+  # rules_ts reads optionalDependencies from TypeScript's package.json
+  # and extracts all native platforms before generating @npm_typescript.
+  native = builtins.fromJSON (builtins.readFile ./typescript/package-lock.json);
+  typescript = builtins.attrValues (removeAttrs native.packages [ "" ]);
   # npm can install one release at several depths. Fetch each distinct
   # tarball once, preserving multiple versions of the same package.
   selected = lib.filterAttrs (key: p:
@@ -44,7 +48,7 @@ let
 in rec {
   # Direct and transitive packages of the selected upstream workspace
   # targets. The unmodified pnpm lock supplies the matching pins to Bazel.
-  archives = map (p: download p.resolved p.integrity) packages ++ [
+  archives = map (p: download p.resolved p.integrity) (packages ++ typescript) ++ [
     (download musl.resolved musl.integrity)
     (download "https://registry.npmjs.org/chalk/-/chalk-5.1.1.tgz"
       "sha512-OItMegkSDU3P7OJRWBbNRsQsL8SzgwlIGXSZRVfHCLBYrDgzYDuozwDMwvEDpiZdjr50tdOTbTzuubirtEozsg==")

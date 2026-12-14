@@ -671,7 +671,7 @@ func TestPatchedVite(t *testing.T) {
 	t.Setenv("DO_NOT_TRACK", "1")
 	// Resolve the same generated config_setting used by ts_project. The
 	// rules_ts extension watches the version file and templates a BUILD
-	// over the SHA-512-pinned TypeScript archive.
+	// over the SHA-512-pinned TypeScript archive and its native packages.
 	const ts = `
 bazel_dep(name = "aspect_rules_ts", version = "3.9.2", dev_dependency = True)
 bazel_dep(name = "aspect_tools_telemetry", version = "0.5.2")
@@ -702,7 +702,7 @@ use_repo(ts, "npm_typescript")
 		}
 		writeWorkspace(t, dir, map[string]string{
 			"vite.patch":      patch,
-			"ts-version.json": `{"devDependencies":{"typescript":"5.8.2"}}`,
+			"ts-version.json": `{"devDependencies":{"typescript":"7.0.2"}}`,
 			"MODULE.bazel": strings.Replace(read("MODULE.bazel"), `pnpm_lock = "//:pnpm-lock.yaml"`,
 				`pnpm_lock = "//:pnpm-lock.yaml", patches = {"vite": ["//:vite.patch"]}, patch_args = {"vite": ["-p1"]}`, 1) + ts,
 			"pnpm-lock.yaml": strings.Replace(read("pnpm-lock.yaml"), "      vitest:", "      vite:\n        specifier: 7.3.8\n        version: 7.3.8\n      vitest:", 1),
@@ -748,6 +748,12 @@ use_repo(ts, "npm_typescript")
 		t.Fatalf("edited Vite patch: %+v: %v", st, err)
 	}
 	t.Logf("8 tests passed in both loader modes; %d Bazel products matched; patch edit: %+v", len(want), st)
+	// The earlier compiler has no native packages. Both versions select
+	// the same JS sources, so only analysis should run again.
+	writeWorkspace(t, dir, map[string]string{"ts-version.json": `{"devDependencies":{"typescript":"5.8.2"}}`})
+	if st := s.build(t, dir, local, p.targets...); st.Hit || st.Executed != 0 {
+		t.Fatalf("TypeScript version edit: %+v", st)
+	}
 }
 
 func TestVitestSDK(t *testing.T) {

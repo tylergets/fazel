@@ -32,6 +32,7 @@ type archiveSource struct {
 	Patches              [][]byte            `json:",omitempty"`
 	Overlay              map[string][]byte   `json:",omitempty"`
 	Output               string              `json:",omitempty"`
+	Additional           []*archiveSource    `json:",omitempty"`
 	Files                map[string]repoFile `json:",omitempty"`
 	Override             *overridePatches    `json:",omitempty"`
 }
@@ -230,15 +231,6 @@ func distPath(file string) (string, error) {
 func (r *repository) extractArchive(jobs int) error {
 	src := r.Archive
 	base := path.Dir(r.localRoot)
-	file, err := distPath(src.File)
-	if err != nil {
-		return err
-	}
-	f, err := os.Open(file)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
 	if err := os.MkdirAll(base, 0755); err != nil {
 		return err
 	}
@@ -257,34 +249,13 @@ func (r *repository) extractArchive(jobs int) error {
 			return err
 		}
 	}
-	algorithm := crypto.SHA256
-	want, err := hex.DecodeString(src.SHA256)
-	if src.Integrity != "" {
-		algorithm, want, err = parseIntegrity(src.Integrity)
-	}
-	if err != nil {
+	if err := src.unpack(dest, jobs); err != nil {
 		return err
 	}
-	sum := algorithm.New()
-	stream := io.TeeReader(f, sum)
-	var extractErr error
-	if src.Format == "zip" || src.Format == "" && strings.HasSuffix(src.File, ".zip") {
-		extractErr = src.extractZip(stream, dest)
-	} else {
-		info, err := f.Stat()
-		if err != nil {
+	if len(src.Additional) > 0 {
+		if err := src.unpackAdditional(temp, jobs); err != nil {
 			return err
 		}
-		extractErr = src.extract(stream, dest, jobs > 1 && info.Size() >= 512<<10)
-	}
-	if _, err := io.Copy(io.Discard, stream); err != nil {
-		return err
-	}
-	if !bytes.Equal(sum.Sum(nil), want) {
-		return fmt.Errorf("%s mismatch for %s", algorithm, src.File)
-	}
-	if extractErr != nil {
-		return extractErr
 	}
 	// Bazel's http_archive downloads the registry overlays before patching.
 	if len(src.Overlay) != 0 || len(src.Files) != 0 {
@@ -335,6 +306,79 @@ func (r *repository) extractArchive(jobs int) error {
 		}
 	}
 	return r.publish(temp)
+}
+
+// A rules_ts repository adds one archive per native platform. Reserve
+// disjoint directories before starting workers; never traverse a symlink
+// from the primary archive or overwrite one of its members.
+func (src *archiveSource) unpackAdditional(dir string, jobs int) error {
+	for i, part := range src.Additional {
+		if part == nil || !validPath(part.Output) {
+			return fmt.Errorf("invalid additional archive destination")
+		}
+		for _, prev := range src.Additional[:i] {
+			if strings.HasPrefix(part.Output+"/", prev.Output+"/") {
+				return fmt.Errorf("overlapping extraction path %q", part.Output)
+			}
+		}
+		parent := dir
+		for component := range strings.SplitSeq(path.Dir(part.Output), "/") {
+			parent = path.Join(parent, component)
+			if err := os.Mkdir(parent, 0755); err != nil {
+				info, statErr := os.Lstat(parent)
+				if statErr != nil || !info.IsDir() {
+					return fmt.Errorf("invalid extraction parent for %q: %w", part.Output, err)
+				}
+			}
+		}
+		if err := os.Mkdir(path.Join(dir, part.Output), 0755); err != nil {
+			return fmt.Errorf("cannot extract %s into %q: %w", part.File, part.Output, err)
+		}
+	}
+	workers := max(1, min(jobs, 8, len(src.Additional)))
+	return parallelInputs(len(src.Additional), workers, func(i int) error {
+		part := src.Additional[i]
+		return part.unpack(path.Join(dir, part.Output), jobs/workers)
+	})
+}
+
+func (src *archiveSource) unpack(dest string, jobs int) error {
+	file, err := distPath(src.File)
+	if err != nil {
+		return err
+	}
+	f, err := os.Open(file)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	algorithm := crypto.SHA256
+	want, err := hex.DecodeString(src.SHA256)
+	if src.Integrity != "" {
+		algorithm, want, err = parseIntegrity(src.Integrity)
+	}
+	if err != nil {
+		return err
+	}
+	sum := algorithm.New()
+	stream := io.TeeReader(f, sum)
+	var extractErr error
+	if src.Format == "zip" || src.Format == "" && strings.HasSuffix(src.File, ".zip") {
+		extractErr = src.extractZip(stream, dest)
+	} else {
+		info, err := f.Stat()
+		if err != nil {
+			return err
+		}
+		extractErr = src.extract(stream, dest, jobs > 1 && info.Size() >= 512<<10)
+	}
+	if _, err := io.Copy(io.Discard, stream); err != nil {
+		return err
+	}
+	if !bytes.Equal(sum.Sum(nil), want) {
+		return fmt.Errorf("%s mismatch for %s", algorithm, src.File)
+	}
+	return extractErr
 }
 
 func applyPatches(dir, file string, patches [][]byte, strip int) error {

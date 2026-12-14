@@ -393,16 +393,20 @@ generate = repository_rule(implementation=_generate)
 def _unpack(ctx):
     result = ctx.download_and_extract(
         url=["https://example.invalid/sample.tar"], output="sdk/lib", sha256=ctx.attr.digest, canonical_id="sample")
-    ctx.file("BUILD", 'exports_files(["sdk/lib/data", "receipt"])')
+    src = ctx.path("sdk/lib/data")
+    if not src.exists or ctx.read(src) != "from archive\n":
+        fail("missing primary archive")
+    ctx.download_and_extract(url="https://example.invalid/sample.tar", output="sdk/extra", sha256=ctx.attr.digest)
+    ctx.file("BUILD", 'exports_files(["sdk/lib/data", "sdk/extra/data", "receipt"])')
     ctx.template("receipt", ctx.path(Label("//:receipt.in")), {
         "{pin}": "{sha256}",
         "{sha256}": result.sha256,
-        "{text}": ctx.read("sdk/lib/data"),
+        "{text}": ctx.read(src),
     }, executable=False)
 unpack = repository_rule(implementation=_unpack, attrs={"digest": attr.string()})`,
 			"receipt.in": "{pin}\n{text}",
 			"BUILD": `genrule(name="read", srcs=["@assets","@first//:name","@second//:name",
-    "@nested//:sdk/lib/data","@nested//:receipt"],
+    "@nested//:sdk/lib/data","@nested//:sdk/extra/data","@nested//:receipt"],
     outs=["result"], cmd="test ! -x $(location @nested//:receipt) && cat $(SRCS) > $@")`,
 		})
 		return dir

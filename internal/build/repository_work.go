@@ -106,8 +106,8 @@ func (w *repoWork) downloadAndExtract(_ *starlark.Thread, fn *starlark.Builtin, 
 		"type?", &format, "stripPrefix?", &prefix, "auth?", &auth, "headers?", &headers, "integrity?", &integrity, "canonical_id?", &canonical); err != nil {
 		return nil, err
 	}
-	if w.root != nil || w.files != nil || w.archive != nil {
-		return nil, fmt.Errorf("download_and_extract requires an empty repository")
+	if w.root != nil || w.files != nil {
+		return nil, fmt.Errorf("download_and_extract requires an archive-backed repository")
 	}
 	if output != "" && !validPath(output) {
 		return nil, fmt.Errorf("invalid extraction path %q", output)
@@ -123,8 +123,15 @@ func (w *repoWork) downloadAndExtract(_ *starlark.Thread, fn *starlark.Builtin, 
 	src.Output = output
 	// Separate extracted trees even when the basename and checksum match.
 	src.CanonicalID = canonical
-	src.Files = map[string]repoFile{}
-	w.archive = src
+	if w.archive == nil {
+		src.Files = map[string]repoFile{}
+		w.archive = src
+	} else {
+		if output == "" || len(w.archive.Files) != 0 {
+			return nil, fmt.Errorf("additional archives require a new output directory before file writes")
+		}
+		w.archive.Additional = append(w.archive.Additional, src)
+	}
 	return downloadResult(src.SHA256, src.Integrity), nil
 }
 
@@ -284,18 +291,40 @@ func (w *repoWork) readFile(value starlark.Value, watch bool) ([]byte, error) {
 
 // Keep paths inside the repository distinct from executable tool labels.
 type repoPath struct {
-	root *os.Root
+	work *repoWork
+	dir  string
 	name string
 }
 
 func (p repoPath) Type() string          { return "path" }
-func (p repoPath) String() string        { return filepath.Join(p.root.Name(), p.name) }
+func (p repoPath) String() string        { return filepath.Join(p.dir, p.name) }
 func (p repoPath) Freeze()               {}
 func (p repoPath) Truth() starlark.Bool  { return true }
 func (p repoPath) Hash() (uint32, error) { return starlark.String(p.String()).Hash() }
+func (p repoPath) AttrNames() []string   { return []string{"basename", "exists"} }
+func (p repoPath) Attr(name string) (starlark.Value, error) {
+	switch name {
+	case "basename":
+		return starlark.String(filepath.Base(p.String())), nil
+	case "exists":
+		if p.work.archive != nil {
+			repo, err := p.work.finish()
+			if err != nil {
+				return nil, err
+			}
+			p.dir = repo.localRoot
+		}
+		_, err := os.Stat(p.String())
+		if os.IsNotExist(err) {
+			return starlark.False, nil
+		}
+		return starlark.True, err
+	}
+	return nil, nil
+}
 
 func (w *repoWork) relativePath(value starlark.Value) (string, error) {
-	if p, ok := value.(repoPath); ok && p.root == w.root && p.name != "" {
+	if p, ok := value.(repoPath); ok && p.work == w && p.name != "" {
 		return p.name, nil
 	}
 	if name, ok := starlark.AsString(value); ok {
@@ -360,20 +389,27 @@ func (w *repoWork) repoPath(_ *starlark.Thread, _ *starlark.Builtin, args starla
 		}
 		return w.workspacePath(name)
 	}
-	if value == starlark.String("") {
-		if err := w.open(); err != nil {
+	var name string
+	if value != starlark.String("") {
+		var err error
+		name, err = w.relativePath(value)
+		if err != nil {
 			return nil, err
 		}
-		return repoPath{w.root, ""}, nil
 	}
-	name, err := w.relativePath(value)
-	if err != nil {
-		return nil, err
+	if w.archive != nil {
+		// Read the current immutable snapshot. Future extractions and writes
+		// produce a different recipe; never mutate a shared cached tree.
+		repo, err := w.finish()
+		if err != nil {
+			return nil, err
+		}
+		return repoPath{w, repo.localRoot, name}, nil
 	}
 	if err := w.open(); err != nil {
 		return nil, err
 	}
-	return repoPath{w.root, name}, nil
+	return repoPath{w, w.root.Name(), name}, nil
 }
 
 func (w *repoWork) resolveTool(l labelValue) (string, error) {

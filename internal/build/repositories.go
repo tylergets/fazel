@@ -114,7 +114,22 @@ func (repos repositories) restore(cacheDir string, jobs int) error {
 			if err != nil {
 				return err
 			}
-			pending = append(pending, extraction{repo, info.Size()})
+			size := info.Size()
+			for _, part := range src.Additional {
+				if part == nil {
+					return fmt.Errorf("invalid additional archive")
+				}
+				filename, err := distPath(part.File)
+				if err != nil {
+					return err
+				}
+				info, err := os.Stat(filename)
+				if err != nil {
+					return err
+				}
+				size += info.Size()
+			}
+			pending = append(pending, extraction{repo, size})
 		} else if repo.Generated != nil {
 			if err := repo.materializeGenerated(cacheDir); err != nil {
 				return err
