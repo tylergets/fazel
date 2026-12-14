@@ -457,12 +457,7 @@ func benchmarkProjects(b *testing.B, projects []project, scope string) {
 						row.init = append(row.init, init)
 						row.build = append(row.build, build)
 					} else {
-						var st struct {
-							stats
-							Analysis  int64 `json:"analysis_us"`
-							Inputs    int64 `json:"inputs_us"`
-							Execution int64 `json:"execution_us"`
-						}
+						var st stats
 						if json.Unmarshal(log, &st) != nil || st.Hit != (tier == 1) || (st.Executed == 0) != (tier == 1) || (st.Restored > 0) != (tier == 1) {
 							b.Fatalf("unexpected Fazel action summary: %s", log)
 						}

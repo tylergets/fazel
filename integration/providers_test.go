@@ -2,8 +2,10 @@ package integration_test
 
 import (
 	"fmt"
+	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -50,10 +52,11 @@ consume(name="invalid", dep=":empty", out="bad")`,
 	}
 }
 
+const layers, width = 128, 16
+
 // Each layer consumes the previous layer through overlapping diamonds.
-// The terminal genrule reads the upstream rule's DefaultInfo in order.
-func BenchmarkProviders(b *testing.B) {
-	const layers, width = 128, 16
+func layeredWorkspace(b *testing.B) string {
+	b.Helper()
 	dir := generatorProject.checkout(b)
 	files := map[string]string{}
 	for i := range layers {
@@ -77,7 +80,41 @@ genrule(name="bundle", srcs=[":all_files"], outs=["bundle.txt"], cmd="cat $(SRCS
 		files[pkg+"/BUILD"] = build.String()
 	}
 	writeWorkspace(b, dir, files)
-	b.Setenv("MODULE_LAYERS_SRC", dir)
+	return dir
+}
+
+// Request only the terminal library to isolate analysis from the cat action.
+// Each invocation uses a fresh cache. Alternate the order of paired samples.
+func BenchmarkProviderAnalysis(b *testing.B) {
+	dir := layeredWorkspace(b)
+	current := setup(b)
+	tools := []suite{current}
+	if baseline := os.Getenv("FAZEL_BENCHMARK_BASELINE"); baseline != "" {
+		tools = append(tools, suite{binary: baseline})
+	}
+	times := map[string][]int64{}
+	for b.Loop() {
+		for _, s := range tools {
+			st := s.build(b, dir, b.TempDir(), fmt.Sprintf("//layer%03d:all_files", layers-1))
+			if st.Hit || st.Evaluations != layers || st.Restored+st.Executed != 0 {
+				b.Fatalf("expected cold analysis of %d packages: %+v", layers, st)
+			}
+			times[s.binary] = append(times[s.binary], st.Analysis)
+		}
+		slices.Reverse(tools)
+	}
+	for tool, samples := range times {
+		slices.Sort(samples)
+		unit := "analysis-ms"
+		if tool != current.binary {
+			unit = "baseline-ms"
+		}
+		b.ReportMetric(float64(samples[(len(samples)-1)/2]+samples[len(samples)/2])/2000, unit)
+	}
+}
+
+func BenchmarkProviders(b *testing.B) {
+	b.Setenv("MODULE_LAYERS_SRC", layeredWorkspace(b))
 	layersProject := project{"2,048 layered libraries", "MODULE_LAYERS_SRC", []string{fmt.Sprintf("//layer%03d:bundle", layers-1)}, 1}
 	benchmarkProjects(b, []project{providersProject, layersProject}, `- The unmodified rules workspace at bazelbuild/examples b3cd192 uses
   rules_python 0.25.0 from the offline registry. Its Python compiler reads

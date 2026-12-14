@@ -72,10 +72,13 @@ func (s suite) bazel(t *testing.T, dir string, targets ...string) string {
 }
 
 type stats struct {
-	Hit         bool `json:"analysis_hit"`
-	Evaluations int  `json:"build_evaluations"`
-	Executed    int  `json:"executed_actions"`
-	Restored    int  `json:"action_hits"`
+	Hit         bool  `json:"analysis_hit"`
+	Evaluations int   `json:"build_evaluations"`
+	Executed    int   `json:"executed_actions"`
+	Restored    int   `json:"action_hits"`
+	Analysis    int64 `json:"analysis_us"`
+	Inputs      int64 `json:"inputs_us"`
+	Execution   int64 `json:"execution_us"`
 }
 
 func (s suite) build(t testing.TB, dir, local string, args ...string) stats {
