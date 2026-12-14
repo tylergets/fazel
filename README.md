@@ -99,6 +99,10 @@ Bazel 9.3.3 byte for byte. Across three rounds Fazel took 219 ms cold, 21 ms
 in a fresh checkout with a warm disk cache and 33 ms after a release notes
 edit. Bazel in batch mode took 4.133 s, 3.294 s and 3.357 s.
 
+On [fresh HTTP workers](benchmarks/FRESH_WORKER_BENCHMARKS.md), skipping
+archives used only during analysis cut median restore time from 119 to 22 ms
+for this package and from 356 to 186 ms for eight Vitest targets.
+
 The [JavaScript fixture](integration/js.nix) uses upstream `aspect_rules_js`
 2.2.0 with Nix Node.js and coreutils registered through upstream toolchains.
 Two `js_test` targets share an entry point, JSON data and a `js_library`.
