@@ -500,7 +500,7 @@ func analyze(targets []string, store cache.Store, stats *Stats, opts Options) (g
 	if err != nil {
 		return graph{}, err
 	}
-	keyParts := []string{"graph-v67", runtime.GOOS, runtime.GOARCH, version, opts.Mode, opts.Command, os.Getenv("FAZEL_SCRIPT_SHELL"), ignoreDigest}
+	keyParts := []string{"graph-v68", runtime.GOOS, runtime.GOARCH, version, opts.Mode, opts.Command, os.Getenv("FAZEL_SCRIPT_SHELL"), ignoreDigest}
 	// Worktrees often build identical labels with different SDK versions.
 	// Keep their analysis records side by side rather than overwriting the
 	// last graph whenever a checkout changes the root module.
@@ -795,6 +795,27 @@ func (a *analyzer) resolveConfigured(l label, r *rule) (target, error) {
 }
 
 func (a *analyzer) resolveRule(l label, r *rule) (target, error) {
+	if r.pendingSelect != nil {
+		f := a.files[l.pkg]
+		p := loader{a: a, pkg: l.pkg, conditions: f.conditions, rules: f.rules, configured: true}
+		for _, pair := range *r.pendingSelect {
+			if expr, ok := pair[1].(*selectExpr); ok {
+				value, err := expr.resolve(&p)
+				if err != nil {
+					return target{}, err
+				}
+				pair[1] = value
+			}
+		}
+		// Decode the chosen values with the native rule's usual schema,
+		// without registering its name and outputs a second time.
+		p.visibility = r.visibility
+		resolved := rule{kind: r.kind}
+		if err := p.unpackNative(&resolved, *r.pendingSelect); err != nil {
+			return target{}, err
+		}
+		*r = resolved
+	}
 	if r.selectErr != nil {
 		return target{}, r.selectErr
 	}

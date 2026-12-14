@@ -25,16 +25,28 @@ def _library(ctx):
     ctx.actions.write(ctx.outputs.public, "unused")
     ctx.actions.write(ctx.outputs.private, "private\n")
     return [DefaultInfo(files=depset([ctx.outputs.public])), Files(ctx.outputs.private)]
-library = rule(implementation=_library, attrs={"public": attr.output(), "private": attr.output()})
+library = rule(implementation=_library, attrs={"public": attr.output(), "private": attr.output()}, provides=[Files])
+
+Inspected = provider(fields=["kind", "inputs"])
+def _inspect(target, ctx):
+    return [Inspected(kind=ctx.rule.kind, inputs=target[Files].inputs)]
+inspect = aspect(implementation=_inspect, required_providers=[Files], provides=[Inspected])
 
 def _consume(ctx):
     dep = ctx.attr.dep
+    if Inspected in ctx.attr.plain or Inspected in ctx.attr.empty:
+        fail("aspect leaked onto another edge")
     args = ctx.actions.args().add(ctx.outputs.out).add(dep.label.name)
-    args.add(dep[DefaultInfo].files.to_list()[0].basename)
-    args.add_all(_raw_files(inputs=dep[Files].inputs).inputs)
+    args.add(dep[Inspected].kind + ":" + dep[DefaultInfo].files.to_list()[0].basename)
+    args.add_all(_raw_files(inputs=dep[Inspected].inputs).inputs)
     ctx.actions.run_shell(inputs=dep[Files].inputs, outputs=[ctx.outputs.out], arguments=[args],
         use_default_shell_env=True, command='echo "$2 $3" > "$1"; cat "$4" >> "$1"')
-consume = rule(implementation=_consume, attrs={"dep": attr.label(providers=[Files]), "out": attr.output()})`,
+consume = rule(implementation=_consume, attrs={
+    "dep": attr.label(providers=[Files], aspects=[inspect]),
+    "plain": attr.label(default="//lib:data"),
+    "empty": attr.label(default="//:empty", aspects=[inspect]),
+    "out": attr.output(),
+})`,
 		"BUILD": `load("//lib:rules.bzl", "consume")
 consume(name="result", dep="//lib:data", out="out")
 filegroup(name="empty")

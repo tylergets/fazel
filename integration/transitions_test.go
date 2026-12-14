@@ -8,6 +8,55 @@ import (
 	"testing"
 )
 
+// bazel_env distinguishes resolved toolchains from toolchain types with
+// an aspect, FeatureFlagInfo and a config_setting for each entry. Request
+// the generated selection helpers independently of the environment binary.
+func TestBazelEnvSelection(t *testing.T) {
+	s := setup(t)
+	t.Setenv("USE_BAZEL_VERSION", "9.3.3")
+	module, err := os.ReadFile(filepath.Join(os.Getenv(vitestSDKProject.src), "MODULE.base"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkout := func() string {
+		dir := vitestSDKProject.checkout(t)
+		writeWorkspace(t, dir, map[string]string{
+			"MODULE.bazel": string(module) + "\n" + `bazel_dep(name = "bazel_env.bzl", version = "0.11.1")`,
+			"BUILD": `load("@bazel_env.bzl//:bazel_env.bzl", "bazel_env")
+exports_files(["bash.patch"])
+bazel_env(name = "env", toolchains = {"node": "@rules_nodejs//nodejs:toolchain_type", "local": ":sdk"})
+filegroup(name = "sdk", srcs = ["version"])
+genrule(
+    name = "report",
+    srcs = [":env.genrule_or_toolchain.local"],
+    outs = ["resolved"],
+    cmd = select({
+        ":env.is_toolchain_type.node": "echo type > $@; cat $< >> $@",
+        "//conditions:default": "echo unexpected > $@",
+    }),
+)`,
+			"version": "local SDK\n",
+		})
+		return dir
+	}
+	ref := checkout()
+	run(t, ref, os.Getenv("BAZEL_9"), bazel9Args(t.TempDir(), "build", "//:report")...)
+	p := project{name: "bazel_env selection", count: 1}
+	want := p.products(t, filepath.Join(ref, "bazel-bin"))
+	if data, err := os.ReadFile(filepath.Join(ref, "bazel-bin/resolved")); err != nil || string(data) != "type\nlocal SDK\n" {
+		t.Fatalf("Bazel selection: %q: %v", data, err)
+	}
+	local := t.TempDir()
+	for _, warm := range []bool{false, true} {
+		dir := checkout()
+		st := s.build(t, dir, local, "--repository_disable_download", "//:report")
+		if st.Hit != warm || st.Executed+st.Restored != 1 || (st.Restored == 1) != warm {
+			t.Fatalf("warm=%v: %+v", warm, st)
+		}
+		compareProducts(t, want, p.products(t, filepath.Join(dir, "fazel-bin")))
+	}
+}
+
 // rules_go adds cgo_off even to linux_amd64. A toolchain that requires
 // the target's constraints on the execution platform cannot run there.
 func TestGoPlatformToolchains(t *testing.T) {

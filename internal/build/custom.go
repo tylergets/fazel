@@ -583,15 +583,7 @@ func (p *loader) defineRule(thread *starlark.Thread, _ *starlark.Builtin, args s
 				return p.deferRule(fn, kwargs, err)
 			}
 		}
-		if err := p.add(r.name, r); err != nil {
-			return nil, err
-		}
-		for _, name := range r.outs {
-			if err := p.add(name, r); err != nil {
-				return nil, err
-			}
-		}
-		return starlark.None, nil
+		return p.addRule(r)
 	})
 	p.saveSchema(ruleFn, attrs)
 	return ruleFn, nil
@@ -798,7 +790,7 @@ func (a *analyzer) resolveCustom(l label, r *rule) (target, error) {
 	c := r.custom
 	if len(c.deferred) != 0 {
 		pkg := a.files[l.pkg]
-		p := loader{a: a, pkg: l.pkg, conditions: pkg.conditions, rules: pkg.rules}
+		p := loader{a: a, pkg: l.pkg, conditions: pkg.conditions, rules: pkg.rules, configured: true}
 		for _, attr := range c.deferred {
 			if err := r.bindAttr(&p, attr.field, attr.value); err != nil {
 				return target{}, err
@@ -880,13 +872,6 @@ func (a *analyzer) resolveCustom(l label, r *rule) (target, error) {
 					if key == "data" && len(r.args) > 0 {
 						dataLabels = append(dataLabels, dep)
 					}
-					if in.aspects != nil {
-						for aspect := range in.aspects.Elements() {
-							if appliesTo(aspect, child) {
-								return target{}, fmt.Errorf("%s: applying aspects to %s is unsupported", key, dep)
-							}
-						}
-					}
 					for _, p := range in.required {
 						if child.providers[p.key] == nil {
 							return target{}, fmt.Errorf("%s: %s lacks required provider %s", key, dep, p)
@@ -922,6 +907,11 @@ func (a *analyzer) resolveCustom(l label, r *rule) (target, error) {
 						d.runtime = &dependencyRuntime{bin: cfg.binPrefix(), native: child.runfiles, roots: child.roots, defaults: child.defaultSet, data: child.dataSet}
 						if len(child.programs) == 1 {
 							d.runtime.program = child.programs[0]
+						}
+					}
+					if in.aspects != nil {
+						if err := cfg.applyAspects(d, child, in.aspects); err != nil {
+							return target{}, fmt.Errorf("%s: %s: %w", key, dep, err)
 						}
 					}
 					deps = append(deps, d)
@@ -1063,7 +1053,7 @@ func (a *analyzer) resolveCustom(l label, r *rule) (target, error) {
 		}
 		a.producers[name] = producer
 	}
-	if err := t.acceptProviders(result); err != nil {
+	if err := t.acceptProviders(result, false); err != nil {
 		return target{}, err
 	}
 	// Validation outputs of target dependencies are built independently

@@ -170,6 +170,7 @@ func (a *analyzer) settingDefault(key string) (starlark.Value, error) {
 }
 
 var errFeatureFlag = errors.New("unsupported feature flag")
+var errPendingFlag = errors.New("feature flag requires a configured target")
 
 func buildSetting(l label, r *rule) (starlark.Value, error) {
 	if r != nil && r.custom != nil && r.custom.setting == nil {
@@ -189,12 +190,29 @@ func (p *loader) flagValue(key string) (starlark.Value, error) {
 	if v := p.a.settings[l.String()]; v != nil {
 		return v, nil
 	}
+	rules := p.rules
 	if l.pkg != p.pkg {
-		return p.a.settingDefault(l.String())
+		f, err := p.a.load(l.pkg)
+		if err != nil {
+			return nil, err
+		}
+		rules = f.rules
 	}
-	r := p.rules[l.name]
+	r := rules[l.name]
 	if r == nil {
 		return nil, errForwardCondition
+	}
+	if r.custom != nil && r.custom.setting == nil {
+		if !p.configured {
+			return nil, errPendingFlag
+		}
+		flag, err := p.a.resolve(l, p.pkg)
+		if err != nil {
+			return nil, err
+		}
+		if info, ok := flag.providers["FeatureFlagInfo"].(starlark.HasAttrs); ok {
+			return info.Attr("value")
+		}
 	}
 	return buildSetting(l, r)
 }

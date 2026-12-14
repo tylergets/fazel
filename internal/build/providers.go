@@ -2,6 +2,7 @@ package build
 
 import (
 	"fmt"
+	"maps"
 
 	"go.starlark.net/starlark"
 	"go.starlark.net/starlarkstruct"
@@ -24,25 +25,43 @@ var coverageCommon = record("coverage_common", starlark.StringDict{
 	}),
 })
 
-// A dependency that lacks a required provider doesn't need the aspect.
-// Reject actual applications and unsupported provider predicates.
-func appliesTo(aspect starlark.Value, t target) bool {
-	def, ok := aspect.(*starlarkstruct.Struct)
-	if !ok || def.Constructor() != starlark.String("aspect") {
-		return true
+// required_providers is either one conjunction or a list of alternatives.
+func (t target) satisfies(required *starlark.List) (bool, error) {
+	if required.Len() == 0 {
+		return true, nil
 	}
-	v, _ := def.Attr("required_providers")
-	if required, ok := v.(*starlark.List); ok {
-		for item := range required.Elements() {
-			if p, ok := item.(*provider); ok && t.providers[p.key] == nil {
-				if p.key == "ProtoInfo" && t.proto != nil || p.key == "CcInfo" && t.cc != nil || p.key == "JavaInfo" && t.java != nil {
-					continue
-				}
-				return false
-			}
+	if _, nested := required.Index(0).(*starlark.List); !nested {
+		return t.hasProviders(required)
+	}
+	for item := range required.Elements() {
+		group, ok := item.(*starlark.List)
+		if !ok {
+			return false, fmt.Errorf("expected provider list, got %s", item)
+		}
+		if match, err := t.hasProviders(group); err != nil || match {
+			return match, err
 		}
 	}
-	return true
+	return false, nil
+}
+
+func (t target) hasProviders(required *starlark.List) (bool, error) {
+	for item := range required.Elements() {
+		if item == defaultInfoBuiltin {
+			continue
+		}
+		p, ok := item.(*provider)
+		if !ok {
+			return false, fmt.Errorf("unsupported required_providers %s", required)
+		}
+		if t.providers[p.key] == nil {
+			if p.key == "ProtoInfo" && t.proto != nil || p.key == "CcInfo" && t.cc != nil || p.key == "JavaInfo" && t.java != nil {
+				continue
+			}
+			return false, nil
+		}
+	}
+	return true, nil
 }
 
 func defineAspect(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
@@ -59,7 +78,83 @@ func defineAspect(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, 
 		"attrs?", &fields, "required_providers?", &required, "provides?", &provides, "toolchains?", &toolchains); err != nil {
 		return nil, err
 	}
-	return starlarkstruct.FromKeywords(starlark.String("aspect"), kwargs), nil
+	// Keep unsupported aspects lazy: rules_js declares propagating aspects
+	// that aren't needed on dependencies lacking their required providers.
+	def := starlark.StringDict{}
+	if required != nil {
+		def["required_providers"] = required
+	}
+	if len(attrs)+len(fragments)+len(toolchains) == 0 && propagated == nil &&
+		fields == nil && requiredAspects == nil && requires == nil {
+		def["implementation"] = impl
+		if provides != nil {
+			def["provides"] = provides
+		}
+	}
+	return record("aspect", def), nil
+}
+
+// Direct provider-only aspects decorate this edge, not the cached target
+// or other attributes that depend on it. Each sees the original providers.
+func (a *analyzer) applyAspects(d *dependency, child target, aspects *starlark.List) error {
+	switch child.class {
+	case "source file", "generated file":
+		return nil
+	}
+	var merged starlark.StringDict
+	for aspect := range aspects.Elements() {
+		def, ok := aspect.(*starlarkstruct.Struct)
+		if !ok || def.Constructor() != starlark.String("aspect") {
+			return fmt.Errorf("invalid aspect %s", aspect)
+		}
+		if required, _ := def.Attr("required_providers"); required != nil {
+			match, err := child.satisfies(required.(*starlark.List))
+			if err != nil {
+				return err
+			}
+			if !match {
+				continue
+			}
+		}
+		fn, _ := def.Attr("implementation")
+		if fn == nil {
+			return fmt.Errorf("unsupported aspect configuration")
+		}
+		ctx := record("aspect_ctx", starlark.StringDict{
+			"label": d.labelValue,
+			"rule":  record("rule", starlark.StringDict{"kind": starlark.String(child.class)}),
+		})
+		result, err := starlark.Call(a.thread(d.label.String()), fn, starlark.Tuple{d, ctx}, nil)
+		if err != nil {
+			return err
+		}
+		var extra target
+		if err := extra.acceptProviders(result, true); err != nil {
+			return err
+		}
+		if value, _ := def.Attr("provides"); value != nil {
+			for item := range value.(*starlark.List).Elements() {
+				if p, ok := item.(*provider); !ok || extra.providers[p.key] == nil {
+					return fmt.Errorf("aspect did not return advertised provider %s", item)
+				}
+			}
+		}
+		for key := range extra.providers {
+			if d.providers[key] != nil || merged[key] != nil {
+				return fmt.Errorf("duplicate provider %s", key)
+			}
+		}
+		if merged == nil {
+			merged = extra.providers
+		} else {
+			maps.Copy(merged, extra.providers)
+		}
+	}
+	if merged != nil {
+		maps.Copy(merged, d.providers)
+		d.providers = merged
+	}
+	return nil
 }
 
 // Each BUILD evaluation binds its own native functions. Identify providers
@@ -98,6 +193,13 @@ func (p *provider) CallInternal(thread *starlark.Thread, args starlark.Tuple, kw
 }
 
 func (p *provider) construct(args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+	if p.key == "FeatureFlagInfo" {
+		var value string
+		if err := starlark.UnpackArgs(p.Name(), args, kwargs, "value", &value); err != nil {
+			return nil, err
+		}
+		return starlarkstruct.FromStringDict(p, starlark.StringDict{"value": starlark.String(value)}), nil
+	}
 	if p == templateVariableInfo {
 		var vars *starlark.Dict
 		if err := starlark.UnpackArgs(p.Name(), args, kwargs, "vars", &vars); err != nil {
@@ -314,7 +416,7 @@ func (d *dependency) Get(key starlark.Value) (starlark.Value, bool, error) {
 	return info, found, nil
 }
 
-func (t *target) acceptProviders(result starlark.Value) error {
+func (t *target) acceptProviders(result starlark.Value, aspect bool) error {
 	if result == starlark.None {
 		return nil
 	}
@@ -331,6 +433,9 @@ func (t *target) acceptProviders(result starlark.Value) error {
 		info.Freeze()
 		switch ctor := info.Constructor(); ctor {
 		case starlark.String("DefaultInfo"):
+			if aspect {
+				return fmt.Errorf("aspects cannot return DefaultInfo")
+			}
 			if hasDefault {
 				return fmt.Errorf("duplicate DefaultInfo")
 			}

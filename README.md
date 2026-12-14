@@ -815,7 +815,8 @@ With this file in `docs/BUILD`, `fazel build //docs:manual` writes
 | `toolchains` with `TemplateVariableInfo` in genrules and C++ `copts`, `ctx.var` for `COMPILATION_MODE`, `TARGET_CPU`, `BINDIR` and `GENDIR` | Full Make variable expansion |
 | Computed private label and label-list defaults, `values` constraints for strings and integers, forward references in `select` | Configurable attributes as inputs to rule transitions |
 | Starlark rule and attribute transitions, named splits, `ctx.split_attr`, `ctx.build_setting_value`, `flag_values`, native `cpu`, `platforms` and `test_arg`, including `bazel_lib`'s `platform_transition_filegroup` | Arbitrary native flags, command-line overrides for Starlark settings and transitions inside exec configurations |
-| Custom `rule` implementations with label, label-keyed dictionary, output, string, string list, boolean and integer attributes, `provider` fields and initializers, `DefaultInfo`, named output groups and transitive file or provider depsets | Applying aspects, arbitrary depset elements and orders other than default and postorder |
+| Custom `rule` implementations with label, label-keyed dictionary, output, string, string list, boolean and integer attributes, `provider` fields and initializers, `DefaultInfo`, named output groups and transitive file or provider depsets | Arbitrary depset elements and orders other than default and postorder |
+| Direct provider-only aspects with `ctx.label`, `ctx.rule.kind`, `required_providers` and `provides`; `config_common.FeatureFlagInfo` in `flag_values` | Aspect propagation, aspect actions, `ctx.rule.attr` and toolchain aspects |
 | Starlark `executable` and `test` rules, `ctx.outputs.executable`, `args`, `DefaultInfo`, `ctx.runfiles`, `merge`, `merge_all` and `ctx.expand_location` with explicit targets | Runfiles symlink maps and full test attributes |
 | `ctx.bin_dir.path`, `ctx.configuration.default_shell_env`, `ctx.actions.write`, `expand_template`, `declare_file`, `run_shell`, `run`, `FilesToRunProvider` tools and target `_validation` outputs | Resource-aware scheduling and full action APIs |
 | `Args.use_param_file`, `set_param_file_format` and `ctx.actions.write` with `Args`, including generated directory inputs | Custom `--min_param_file_size` and persistent workers |
@@ -958,7 +959,10 @@ the selected path and executable bytes again on reuse, including previously
 missing programs. The [Aspect telemetry integration](integration/registry_test.go)
 loads the upstream 0.5.2 extension with uploads disabled, declares a
 `bazel_env.bzl` 0.11.1 environment and runs `//:format`. Loading this macro
-uses the SHA-512-pinned `rules_coreutils` 1.0.2 archive.
+uses the SHA-512-pinned `rules_coreutils` 1.0.2 archive. A separate
+[selection test](integration/transitions_test.go) uses the macro's aspect
+and feature flags to distinguish a Node toolchain type from a concrete
+filegroup. Building the full environment still requires toolchain aspects.
 
 ## How cache reuse works
 

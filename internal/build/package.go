@@ -55,6 +55,7 @@ func parseLabel(pkg, text string) (label, error) {
 
 type rule struct {
 	selectErr                                        error
+	pendingSelect                                    *[]starlark.Tuple
 	kind, name, actual, cmd, message                 string
 	srcs, tools, outs, data, tests, tags, visibility stringList
 	runtimeDeps                                      stringList
@@ -184,6 +185,7 @@ type configCondition struct {
 type flagMatch struct{ key, value string }
 
 type loader struct {
+	configured  bool // may resolve providers referenced by config_setting
 	ruleNames   map[*starlark.Builtin]string
 	repoCode    string
 	repoLabels  []string
@@ -213,8 +215,8 @@ var errNoMatch = errors.New("no matching select condition")
 // A BUILD file may declare config_setting or an alias after its consumers.
 // Retain only the declarations that still need a local condition.
 func (p *loader) deferRule(fn *starlark.Builtin, kwargs []starlark.Tuple, err error) (starlark.Value, error) {
-	if errors.Is(err, errFeatureFlag) || errors.Is(err, errNoMatch) {
-		return p.failedRule(&rule{kind: fn.Name(), selectErr: err}, kwargs)
+	if errors.Is(err, errFeatureFlag) || errors.Is(err, errNoMatch) || errors.Is(err, errPendingFlag) {
+		return p.indexRule(&rule{kind: fn.Name(), selectErr: err}, kwargs)
 	}
 	if !errors.Is(err, errForwardCondition) {
 		return nil, err
@@ -636,10 +638,11 @@ func (p *loader) unsupportedRule(_ *starlark.Thread, fn *starlark.Builtin, args 
 	if len(args) != 0 {
 		return nil, fmt.Errorf("%s requires named arguments", fn.Name())
 	}
-	return p.failedRule(&rule{kind: fn.Name(), selectErr: fmt.Errorf("%s is unsupported", fn.Name())}, kwargs)
+	return p.indexRule(&rule{kind: fn.Name(), selectErr: fmt.Errorf("%s is unsupported", fn.Name())}, kwargs)
 }
 
-func (p *loader) failedRule(r *rule, kwargs []starlark.Tuple) (starlark.Value, error) {
+// Only the package index is needed for a failed or deferred declaration.
+func (p *loader) indexRule(r *rule, kwargs []starlark.Tuple) (starlark.Value, error) {
 	for _, pair := range kwargs {
 		switch pair[0] {
 		case starlark.String("name"):
@@ -648,12 +651,30 @@ func (p *loader) failedRule(r *rule, kwargs []starlark.Tuple) (starlark.Value, e
 			r.visibility.Unpack(pair[1])
 		case starlark.String("tags"):
 			r.tags.Unpack(pair[1])
+		case starlark.String("outs"):
+			if r.pendingSelect != nil && r.kind == "genrule" {
+				if err := r.outs.Unpack(pair[1]); err != nil {
+					return nil, err
+				}
+			}
 		}
 	}
 	if r.visibility == nil {
 		r.visibility = p.visibility
 	}
-	return starlark.None, p.add(r.name, r)
+	return p.addRule(r)
+}
+
+func (p *loader) addRule(r *rule) (starlark.Value, error) {
+	if err := p.add(r.name, r); err != nil {
+		return nil, err
+	}
+	for _, out := range r.outs {
+		if err := p.add(out, r); err != nil {
+			return nil, err
+		}
+	}
+	return starlark.None, nil
 }
 
 func (p *loader) declare(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
@@ -664,6 +685,14 @@ func (p *loader) declare(_ *starlark.Thread, fn *starlark.Builtin, args starlark
 	for _, pair := range kwargs {
 		if expr, ok := pair[1].(*selectExpr); ok {
 			value, err := expr.resolve(p)
+			if errors.Is(err, errPendingFlag) {
+				// Resolving a feature flag can require other targets in this
+				// package. Index the rule and its outputs now, then unpack
+				// the remaining attributes when the target is requested.
+				pending := kwargs
+				r.pendingSelect = &pending
+				return p.indexRule(r, kwargs)
+			}
 			if errors.Is(err, errNoMatch) || errors.Is(err, errFeatureFlag) {
 				// A dependency in this package may only be reachable through
 				// a transition. Report the failure only if this variant is used.
@@ -677,8 +706,16 @@ func (p *loader) declare(_ *starlark.Thread, fn *starlark.Builtin, args starlark
 		}
 	}
 	if r.selectErr != nil {
-		return p.failedRule(r, kwargs)
+		return p.indexRule(r, kwargs)
 	}
+	if err := p.unpackNative(r, kwargs); err != nil {
+		return nil, err
+	}
+	return p.addRule(r)
+}
+
+func (p *loader) unpackNative(r *rule, kwargs []starlark.Tuple) error {
+	kind := r.kind
 	var bash, bat, size, timeout, deprecation string
 	var testonly, bindir, linkshared, neverlink, properties starlark.Value
 	var useTargetPlatform bool
@@ -780,12 +817,12 @@ func (p *loader) declare(_ *starlark.Thread, fn *starlark.Builtin, args starlark
 	params = append(params, "visibility??", (*visibilityList)(&r.visibility), "tags??", &r.tags, "data??", (*labelList)(&r.data), "testonly??", &testonly, "features??", &features)
 	params = append(params, "exec_properties?", &properties, "deprecation?", &deprecation)
 	params = append(params, "target_compatible_with?", (*labelList)(&r.targetConstraints))
-	if err := starlark.UnpackArgs(fn.Name(), args, omitNone(kwargs), params...); err != nil {
-		return nil, err
+	if err := starlark.UnpackArgs(kind, nil, omitNone(kwargs), params...); err != nil {
+		return err
 	}
 	if useTargetPlatform {
 		if len(r.execConstraints)+len(r.targetConstraints) > 0 {
-			return nil, fmt.Errorf("%s: use_target_platform_constraints conflicts with explicit constraints", r.name)
+			return fmt.Errorf("%s: use_target_platform_constraints conflicts with explicit constraints", r.name)
 		}
 		// The default target already matches the local execution platform.
 		// After a transition every target constraint must also hold on it.
@@ -795,11 +832,11 @@ func (p *loader) declare(_ *starlark.Thread, fn *starlark.Builtin, args starlark
 	}
 	if properties != nil {
 		if _, err := stringDictAttr("exec_properties", "string_dict", properties); err != nil {
-			return nil, err
+			return err
 		}
 	}
 	if err := checkFeatures(features, r.cc); err != nil {
-		return nil, err
+		return err
 	}
 	if linkshared != nil && linkshared.Truth() {
 		r.selectErr = fmt.Errorf("linkshared is unsupported")
@@ -813,23 +850,15 @@ func (p *loader) declare(_ *starlark.Thread, fn *starlark.Builtin, args starlark
 	if r.visibility == nil {
 		r.visibility = p.visibility
 	}
-	if err := p.add(r.name, r); err != nil {
-		return nil, err
-	}
 	if r.kind == "genrule" {
 		if bash != "" {
 			r.cmd = bash
 		}
 		if len(r.outs) == 0 || r.cmd == "" || (r.executable && len(r.outs) != 1) {
-			return nil, fmt.Errorf("invalid genrule %s: check cmd and outs", r.name)
-		}
-		for _, out := range r.outs {
-			if err := p.add(out, r); err != nil {
-				return nil, err
-			}
+			return fmt.Errorf("invalid genrule %s: check cmd and outs", r.name)
 		}
 	}
-	return starlark.None, nil
+	return nil
 }
 
 func checkFeatures(features []string, cc *ccAttrs) error {
@@ -878,7 +907,7 @@ func (p *loader) condition(l label) (bool, error) {
 			// to its flags. Look up defaults only for consumed conditions,
 			// in the package that declared the config_setting.
 			if len(condition.flags) != 0 && condition.match {
-				owner := loader{a: p.a, pkg: l.pkg, rules: rules}
+				owner := loader{a: p.a, pkg: l.pkg, rules: rules, configured: p.configured}
 				for _, flag := range condition.flags {
 					v, err := owner.flagValue(flag.key)
 					if err != nil {
