@@ -103,7 +103,7 @@ func (repos repositories) restore(cacheDir string, jobs int) error {
 		if src := repo.Archive; src != nil && !repo.archiveReady(cacheDir) {
 			// Start the largest archives first so other workers can finish
 			// the smaller ones while a large dependency is unpacking.
-			file, err := src.distFile()
+			file, err := distPath(src.File)
 			if err != nil {
 				return err
 			}

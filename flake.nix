@@ -58,8 +58,12 @@
         "rules_go/0.59.0" "rules_android/0.7.1" "toml.bzl/0.4.1" "package_metadata/0.0.7"
       ];
       launcherRelease = "https://github.com/hermeticbuild/hermetic-launcher/releases/download/binaries-20261025";
+      vitestSDK = import ./integration/js.nix { inherit pkgs; vitest = true; upstreamNode = true; };
+      npm = import ./integration/npm.nix { inherit pkgs download vitestSDK; };
       distdir = pkgs.linkFarm "bazel-distdir" ([
         javaArchive
+        (download "https://github.com/hermeticbuild/bsdtar-prebuilt/releases/download/v3.8.1-3/tar_linux_amd64"
+          "sha256-riTbw+z2rWKML90gWlI0f9REZYnnUEaXZmaeJcuA4is=")
         # Default Linux SDK selected by rules_nodejs 6.7.7.
         (download "https://nodejs.org/dist/v22.23.4/node-v22.23.4-linux-x64.tar.xz"
           "sha256-GAW8015oFVWb0uuX20ONP9sOs6XmqXe3wbrcp2M36c4=")
@@ -80,7 +84,7 @@
           "sha256-TSRpcpvmG1X8x1irFr9ZAZZzP/mfHIDjYWI97LNKw10=")
         (download "https://raw.githubusercontent.com/datasets/emojis/4b470b8f873e47e7443b38ab1a1d8875d6f7253f/data/emojis.csv"
           "sha256-l2jtIS0jZodJx0xqZNBo7YGP2h7LeqZWFlXVgZLbY4I=")
-      ] ++ map moduleArchive bazel9Modules ++ map moduleArchive [
+      ] ++ npm.archives ++ map moduleArchive bazel9Modules ++ map moduleArchive [
         "platforms/0.0.9" "rules_python/0.22.1" "rules_java/7.6.5"
         "apple_support/1.5.0" "bazel_features/1.11.0" "rules_license/0.0.7"
         "abseil-cpp/20230802.0" "googletest/1.14.0" "rules_python/0.25.0"
@@ -160,7 +164,8 @@
         MODULE_CPSAT_SRC = proto.cpsat;
         MODULE_JS_SRC = import ./integration/js.nix { inherit pkgs; };
         MODULE_VITEST_SRC = import ./integration/js.nix { inherit pkgs; vitest = true; };
-        MODULE_VITEST_SDK_SRC = import ./integration/js.nix { inherit pkgs; vitest = true; upstreamNode = true; };
+        MODULE_VITEST_SDK_SRC = vitestSDK;
+        MODULE_NPM_SRC = npm.src;
         MODULE_DATA_SRC = "${examples}/bzlmod/03-introduce_dependencies_with_module_extension";
         MODULE_SHELL_SRC = "${examples}/bzlmod/04-local_config_and_register_toolchains";
         FAZEL_TOOL_PATH = toolPath;

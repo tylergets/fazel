@@ -124,19 +124,66 @@ func (r *resolver) repoAttributes(pkg, fn string, schema *starlark.Dict, args st
 				return nil, fmt.Errorf("%s: %w", fn, err)
 			}
 		}
-		switch kind {
-		case starlark.String("label"), starlark.String("files"):
-			// Resolve a tag's strings in the declaring module, not the
-			// module containing the extension implementation.
-			if text, ok := starlark.AsString(values[k]); ok {
+		// Resolve label strings in the declaring module, not the module
+		// containing the extension implementation.
+		asLabel := func(value starlark.Value) (starlark.Value, error) {
+			if text, ok := starlark.AsString(value); ok {
 				l, err := r.a.parseLabel(pkg, text)
 				if err != nil {
 					return nil, fmt.Errorf("%s: %s: %w", fn, k, err)
 				}
-				values[k] = labelValue{l}
-			} else if _, ok := values[k].(labelValue); !ok && values[k] != starlark.None {
+				return labelValue{l}, nil
+			}
+			if _, ok := value.(labelValue); !ok {
 				return nil, fmt.Errorf("%s: expected a Label for %s", fn, k)
 			}
+			return value, nil
+		}
+		switch kind {
+		case starlark.String("label"), starlark.String("files"):
+			if values[k] != starlark.None {
+				v, err := asLabel(values[k])
+				if err != nil {
+					return nil, err
+				}
+				values[k] = v
+			}
+		case starlark.String("label_list"):
+			list, ok := values[k].(*starlark.List)
+			if !ok {
+				return nil, fmt.Errorf("%s: expected a list of labels for %s", fn, k)
+			}
+			items := make([]starlark.Value, 0, list.Len())
+			for item := range list.Elements() {
+				l, err := asLabel(item)
+				if err != nil {
+					return nil, err
+				}
+				items = append(items, l)
+			}
+			values[k] = starlark.NewList(items)
+		case starlark.String("label_keyed_string_dict"):
+			dict, ok := values[k].(*starlark.Dict)
+			if !ok {
+				return nil, fmt.Errorf("%s: expected a dictionary for %s", fn, k)
+			}
+			resolved := starlark.NewDict(dict.Len())
+			for _, pair := range dict.Items() {
+				l, err := asLabel(pair[0])
+				if err != nil {
+					return nil, err
+				}
+				if _, ok := starlark.AsString(pair[1]); !ok {
+					return nil, fmt.Errorf("%s: expected string values for %s", fn, k)
+				}
+				if err := resolved.SetKey(l, pair[1]); err != nil {
+					return nil, err
+				}
+			}
+			if resolved.Len() != dict.Len() {
+				return nil, fmt.Errorf("%s: duplicate label in %s", fn, k)
+			}
+			values[k] = resolved
 		case starlark.String("string"), starlark.String("int"), starlark.String("bool"):
 			if values[k].Type() != string(kind.(starlark.String)) {
 				return nil, fmt.Errorf("%s: expected %s for %s", fn, kind, k)

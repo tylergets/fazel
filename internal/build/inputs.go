@@ -67,10 +67,10 @@ func (e *executor) readSource(in *artifact, name string, retained *atomic.Int64)
 	if src == "" {
 		return fmt.Errorf("cannot locate %s: http_file requires BAZEL_DISTDIR", name)
 	}
-	repo, _ := splitRepository(name)
+	repo, rel := splitRepository(name)
 	r := e.repos[repo]
 	var memoDir string
-	if r != nil && r.Archive != nil {
+	if r != nil && (r.Archive != nil || r.Generated != nil) {
 		memoDir = e.store.Dir
 	}
 	if err := in.readSource(src, retained, memoDir); err != nil {
@@ -85,6 +85,11 @@ func (e *executor) readSource(in *artifact, name string, retained *atomic.Int64)
 			return fmt.Errorf("%s: SHA-256 mismatch for %s", name, r.Download)
 		}
 		in.mode = 0444
+	}
+	if r != nil && r.Generated != nil {
+		if pin := r.Generated[rel].Download; pin != nil && in.digest != pin.SHA256 {
+			return fmt.Errorf("%s: SHA-256 mismatch for %s", name, pin.File)
+		}
 	}
 	return nil
 }
@@ -118,9 +123,14 @@ func (in *artifact) readSource(name string, retained *atomic.Int64, memoDir stri
 		in.digest = cache.Digest(in.data)
 		return nil
 	}
-	// A published archive tree is immutable. Avoid streaming large SDK
-	// binaries on every action hit. Keep file identity local to this worker;
-	// only the content hash participates in shared action keys.
+	in.digest, err = fileDigest(name, info, memoDir)
+	return err
+}
+
+// Avoid streaming large SDK binaries on every graph and action hit.
+// Only memoize files in immutable repository trees. Keep file identity
+// local to this worker; only content hashes participate in shared keys.
+func fileDigest(name string, info os.FileInfo, memoDir string) (string, error) {
 	var key string
 	local := cache.Store{Dir: memoDir}
 	if memoDir != "" && info.Size() > 1<<20 {
@@ -128,17 +138,16 @@ func (in *artifact) readSource(name string, retained *atomic.Int64, memoDir stri
 	}
 	if key != "" {
 		if data, ok := local.Get(key); ok && len(data) == 2*sha256.Size {
-			in.digest = string(data)
-			return nil
+			return string(data), nil
 		}
 	}
-	in.digest, err = streamDigest(name, nil)
+	digest, err := streamDigest(name, nil)
 	if err == nil && key != "" {
 		if after, statErr := os.Stat(name); statErr == nil && archiveDigestKey(name, after) == key {
-			local.Put(key, []byte(in.digest))
+			local.Put(key, []byte(digest))
 		}
 	}
-	return err
+	return digest, err
 }
 
 // Reread a source or restored artifact only on a downstream cache miss.

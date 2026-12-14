@@ -22,15 +22,16 @@ import (
 // directory. Extensions that only declare repositories never need one.
 type repoWork struct {
 	*resolver
-	environ stringList
-	root    *os.Root
-	build   map[string]string
-	archive *archiveSource
+	environ   stringList
+	root      *os.Root
+	build     map[string]string
+	archive   *archiveSource
+	downloads map[string]*downloadedFile
 }
 
 func (w *repoWork) open() error {
 	if w.archive != nil {
-		return fmt.Errorf("execute after download_and_extract is unsupported")
+		return fmt.Errorf("operation requires a writable repository after download_and_extract")
 	}
 	if w.root != nil {
 		return nil
@@ -99,14 +100,9 @@ func (w *repoWork) downloadAndExtract(_ *starlark.Thread, fn *starlark.Builtin, 
 	if output != "" && !validPath(output) {
 		return nil, fmt.Errorf("invalid extraction path %q", output)
 	}
-	// Like http_archive, use the first URL's basename for offline lookup.
-	raw, ok := starlark.AsString(url)
-	if !ok {
-		var urls stringList
-		if err := urls.Unpack(url); err != nil || len(urls) == 0 {
-			return nil, fmt.Errorf("download_and_extract requires a URL or list of URLs")
-		}
-		raw = urls[0]
+	raw, err := firstURL(url)
+	if err != nil {
+		return nil, err
 	}
 	src, err := pinnedArchive(raw, digest, integrity, prefix, format)
 	if err != nil {
@@ -123,13 +119,15 @@ func (w *repoWork) downloadAndExtract(_ *starlark.Thread, fn *starlark.Builtin, 
 }
 
 func (w *repoWork) file(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
-	var name, content string
+	var value starlark.Value
+	var content string
 	executable := true
-	if err := starlark.UnpackArgs("file", args, kwargs, "path", &name, "content?", &content, "executable?", &executable); err != nil {
+	if err := starlark.UnpackArgs("file", args, kwargs, "path", &value, "content?", &content, "executable?", &executable); err != nil {
 		return nil, err
 	}
-	if !validPath(name) {
-		return nil, fmt.Errorf("invalid repository file %q", name)
+	name, err := w.relativePath(value)
+	if err != nil {
+		return nil, err
 	}
 	if w.archive != nil {
 		file := repoFile{Data: []byte(content)}
@@ -185,9 +183,9 @@ func (w *repoWork) read(_ *starlark.Thread, _ *starlark.Builtin, args starlark.T
 		w.a.graph.Modules[name] = cache.Digest(data)
 		return starlark.String(data), nil
 	}
-	name, ok := starlark.AsString(value)
-	if !ok {
-		return nil, fmt.Errorf("read requires a relative path or Label")
+	name, err := w.relativePath(value)
+	if err != nil {
+		return nil, err
 	}
 	if w.archive != nil {
 		repo, err := w.finish()
@@ -209,6 +207,28 @@ func (w *repoWork) read(_ *starlark.Thread, _ *starlark.Builtin, args starlark.T
 	return starlark.String(data), err
 }
 
+// Keep paths inside the repository distinct from executable tool labels.
+type repoPath struct {
+	root *os.Root
+	name string
+}
+
+func (p repoPath) Type() string          { return "path" }
+func (p repoPath) String() string        { return filepath.Join(p.root.Name(), p.name) }
+func (p repoPath) Freeze()               {}
+func (p repoPath) Truth() starlark.Bool  { return true }
+func (p repoPath) Hash() (uint32, error) { return starlark.String(p.String()).Hash() }
+
+func (w *repoWork) relativePath(value starlark.Value) (string, error) {
+	if p, ok := value.(repoPath); ok && p.root == w.root {
+		return p.name, nil
+	}
+	if name, ok := starlark.AsString(value); ok && validPath(name) {
+		return name, nil
+	}
+	return "", fmt.Errorf("invalid repository path %s", value)
+}
+
 type repoTool string
 
 func (t repoTool) Type() string          { return "path" }
@@ -217,7 +237,8 @@ func (t repoTool) Freeze()               {}
 func (t repoTool) Truth() starlark.Bool  { return true }
 func (t repoTool) Hash() (uint32, error) { return starlark.String(t).Hash() }
 
-func repoToolDigest(filename string) (string, error) {
+func (repos repositories) toolDigest(name, cacheDir string) (string, error) {
+	filename := repos.sourcePath(name)
 	info, err := os.Stat(filename)
 	if err != nil {
 		return "", err
@@ -225,7 +246,11 @@ func repoToolDigest(filename string) (string, error) {
 	if !info.Mode().IsRegular() || info.Mode()&0111 == 0 {
 		return "", fmt.Errorf("expected executable repository tool: %s", filename)
 	}
-	return streamDigest(filename, nil)
+	repo, _ := splitRepository(name)
+	if r := repos[repo]; r == nil || r.localRoot == "" {
+		cacheDir = ""
+	}
+	return fileDigest(filename, info, cacheDir)
 }
 
 func (w *repoWork) toolPath(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
@@ -233,25 +258,35 @@ func (w *repoWork) toolPath(_ *starlark.Thread, _ *starlark.Builtin, args starla
 	if err := starlark.UnpackArgs("path", args, kwargs, "path", &value); err != nil {
 		return nil, err
 	}
-	l, ok := value.(labelValue)
-	if !ok {
-		return nil, fmt.Errorf("path requires a tool Label")
+	if l, ok := value.(labelValue); ok {
+		return w.resolveTool(l)
 	}
-	if err := w.a.checkBoundary(l.label); err != nil {
+	name, err := w.relativePath(value)
+	if err != nil {
 		return nil, err
+	}
+	if err := w.open(); err != nil {
+		return nil, err
+	}
+	return repoPath{w.root, name}, nil
+}
+
+func (w *repoWork) resolveTool(l labelValue) (repoTool, error) {
+	if err := w.a.checkBoundary(l.label); err != nil {
+		return "", err
 	}
 	name := path.Join(l.pkg, l.name)
 	filename, err := filepath.Abs(w.a.graph.Repositories.sourcePath(name))
 	if err != nil {
-		return nil, err
+		return "", err
 	}
 	if w.a.graph.RepoTools == nil {
 		w.a.graph.RepoTools = map[string]string{}
 	}
 	if _, seen := w.a.graph.RepoTools[name]; !seen {
-		digest, err := repoToolDigest(filename)
+		digest, err := w.a.graph.Repositories.toolDigest(name, w.a.cacheDir)
 		if err != nil {
-			return nil, err
+			return "", err
 		}
 		w.a.graph.RepoTools[name] = digest
 	}
@@ -267,8 +302,17 @@ func (w *repoWork) execute(_ *starlark.Thread, _ *starlark.Builtin, args starlar
 	if arguments.Len() == 0 || timeout <= 0 {
 		return nil, fmt.Errorf("execute requires a command and positive timeout")
 	}
-	tool, ok := arguments.Index(0).(repoTool)
-	if !ok {
+	var tool repoTool
+	switch v := arguments.Index(0).(type) {
+	case repoTool:
+		tool = v
+	case labelValue:
+		var err error
+		tool, err = w.resolveTool(v)
+		if err != nil {
+			return nil, err
+		}
+	default:
 		return nil, fmt.Errorf("execute requires a tool resolved by path(Label(...))")
 	}
 	var argv []string
@@ -312,8 +356,9 @@ func (w *repoWork) execute(_ *starlark.Thread, _ *starlark.Builtin, args starlar
 // Capture small generated repositories with the analysis graph, including
 // executable bits. A remote hit can reconstruct them without rerunning tools.
 type repoFile struct {
-	Data []byte
-	Exec os.FileMode `json:",omitempty"`
+	Data     []byte
+	Exec     os.FileMode     `json:",omitempty"`
+	Download *downloadedFile `json:",omitempty"`
 }
 
 func (w *repoWork) finish() (*repository, error) {
@@ -339,11 +384,25 @@ func (w *repoWork) finish() (*repository, error) {
 		if !info.Mode().IsRegular() || !validPath(name) {
 			return fmt.Errorf("unsupported repository entry %s", name)
 		}
-		data, err := w.root.ReadFile(name)
+		file := repoFile{Exec: info.Mode() & 0111}
+		// The rule may have patched or replaced the download. Only omit
+		// the original bytes when the final content still matches.
+		if pin := w.downloads[name]; pin != nil {
+			digest, err := streamDigest(path.Join(w.root.Name(), name), nil)
+			if err != nil {
+				return err
+			}
+			if digest == pin.SHA256 {
+				file.Download = pin
+				repo.Generated[name] = file
+				return nil
+			}
+		}
+		file.Data, err = w.root.ReadFile(name)
 		if err != nil {
 			return err
 		}
-		repo.Generated[name] = repoFile{data, info.Mode() & 0111}
+		repo.Generated[name] = file
 		return nil
 	})
 	if err != nil {
@@ -374,7 +433,17 @@ func (r *repository) materializeGenerated(cacheDir string) error {
 		if err := os.MkdirAll(path.Dir(dest), 0755); err != nil {
 			return err
 		}
-		if err := os.WriteFile(dest, file.Data, 0444|file.Exec&0111); err != nil {
+		mode := 0444 | file.Exec&0111
+		if file.Download != nil {
+			src, err := distPath(file.Download.File)
+			if err != nil {
+				return err
+			}
+			in := artifact{mode: mode, digest: file.Download.SHA256}
+			if err := in.stageVerified(src, dest); err != nil {
+				return err
+			}
+		} else if err := os.WriteFile(dest, file.Data, mode); err != nil {
 			return err
 		}
 	}

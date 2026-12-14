@@ -228,18 +228,18 @@ func (r *repository) archiveReady(cacheDir string) bool {
 	return err == nil && info.IsDir()
 }
 
-func (src *archiveSource) distFile() (string, error) {
+func distPath(file string) (string, error) {
 	dist := os.Getenv("BAZEL_DISTDIR")
-	if dist == "" || !validPath(src.File) || path.Base(src.File) != src.File {
-		return "", fmt.Errorf("expected %q in BAZEL_DISTDIR", src.File)
+	if dist == "" || !validPath(file) || path.Base(file) != file {
+		return "", fmt.Errorf("expected %q in BAZEL_DISTDIR", file)
 	}
-	return path.Join(dist, src.File), nil
+	return path.Join(dist, file), nil
 }
 
 func (r *repository) extractArchive(jobs int) error {
 	src := r.Archive
 	base := path.Dir(r.localRoot)
-	file, err := src.distFile()
+	file, err := distPath(src.File)
 	if err != nil {
 		return err
 	}

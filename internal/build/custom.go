@@ -95,7 +95,7 @@ func record(kind string, fields starlark.StringDict) *starlarkstruct.Struct {
 
 var attributes = func() starlark.Value {
 	fields := starlark.StringDict{}
-	for _, kind := range []string{"label", "label_list", "string", "string_dict", "string_list_dict", "string_list", "int", "int_list", "bool", "output", "output_list"} {
+	for _, kind := range []string{"label", "label_list", "label_keyed_string_dict", "string", "string_dict", "string_list_dict", "string_list", "int", "int_list", "bool", "output", "output_list"} {
 		fields[kind] = starlark.NewBuiltin(kind, func(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 			var doc string
 			var mandatory, executable bool
@@ -117,7 +117,7 @@ var attributes = func() starlark.Value {
 			if kind == "label" {
 				params = append(params, "allow_single_file?", &single, "executable?", &executable)
 			}
-			if kind == "label" || kind == "label_list" {
+			if kind == "label" || kind == "label_list" || kind == "label_keyed_string_dict" {
 				params = append(params, "allow_files?", &allowFiles, "cfg?", &cfg, "providers?", &required, "aspects?", &aspects)
 				params = append(params, "flags?", &flags, "allow_rules??", &allowRules)
 			}
@@ -154,7 +154,7 @@ var attributes = func() starlark.Value {
 					def = starlark.MakeInt(0)
 				case "string":
 					def = starlark.String("")
-				case "string_dict", "string_list_dict":
+				case "string_dict", "string_list_dict", "label_keyed_string_dict":
 					def = starlark.NewDict(0)
 				case "output_list", "label_list", "string_list", "int_list":
 					def = starlark.NewList(nil)
@@ -302,6 +302,9 @@ func (p *loader) defineRule(thread *starlark.Thread, _ *starlark.Builtin, args s
 		kind, _ := attr.Attr("kind")
 		exec, _ := attr.Attr("exec")
 		f := field{name: name, kind: string(kind.(starlark.String)), exec: bool(exec.Truth())}
+		if f.kind == "label_keyed_string_dict" {
+			f.unsupported = f.kind
+		}
 		if v, _ := attr.Attr("nonempty"); v != nil {
 			f.nonempty = true
 		}
