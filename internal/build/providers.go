@@ -280,9 +280,13 @@ func (d *dependency) defaultInfo() starlark.Value {
 			data = r.data
 		}
 	}
+	tool := starlark.StringDict{"executable": executable}
+	if d.runtime == nil || d.runtime.program == "" {
+		tool["runfiles_manifest"] = starlark.None
+	}
 	return record("DefaultInfo", starlark.StringDict{
 		"files": d.files, "default_runfiles": files, "data_runfiles": data,
-		"files_to_run": &filesToRun{record("FilesToRunProvider", starlark.StringDict{"executable": executable}), d.runtime},
+		"files_to_run": &filesToRun{record("FilesToRunProvider", tool), d.runtime},
 	})
 }
 

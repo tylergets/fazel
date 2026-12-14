@@ -142,6 +142,9 @@ func (p project) actions() int {
 }
 
 func (p project) buildArgs() []string {
+	if p.name == tarProject.name {
+		return append([]string{"--repository_disable_download"}, p.targets...)
+	}
 	if p.src == glopProject.src || p.src == cpsatProject.src {
 		return append([]string{"--cxxopt=-std=c++17", "--cxxopt=-Wno-sign-compare"}, p.targets...)
 	}
@@ -202,6 +205,10 @@ func moduleFlags() []string {
 func (p project) checkout(t testing.TB) string {
 	t.Helper()
 	dir := t.TempDir()
+	if p.name == tarProject.name {
+		tarCheckout(t, dir)
+		return dir
+	}
 	if p.src == "MODULE_BOOKS_SRC" || p.src == "MODULE_DEV_SRC" {
 		// Preserve the sibling local_path_override used by both root modules.
 		tools := os.Getenv("LIBRARIAN_SRC")
@@ -1451,7 +1458,7 @@ func BenchmarkExec(b *testing.B) {
 func benchmarkProjects(b *testing.B, projects []project, scope string) {
 	s := setup(b)
 	bazel, version := "bazel", "7.6.0"
-	modern := projects[0].src == vitestProject.src || projects[0].src == npmProject.src
+	modern := projects[0].src == vitestProject.src || projects[0].src == npmProject.src || projects[0].name == tarProject.name
 	if modern {
 		bazel, version = os.Getenv("BAZEL_9"), "9.3.3"
 	}
@@ -1472,6 +1479,8 @@ func benchmarkProjects(b *testing.B, projects []project, scope string) {
 	tiers := []buildTier{{name: "Cold", reanalyze: true}, {name: "Warm disk"}}
 	if len(projects) == 1 || modern {
 		switch projects[0].src {
+		case tarProject.src:
+			tiers = append(tiers, buildTier{name: "Release notes edit", edit: editTar, rerun: 1, changed: true})
 		case npmProject.src:
 			tiers = append(tiers, buildTier{name: "Package version edit", edit: editNpm, rerun: 2, changed: true, reanalyze: true},
 				buildTier{name: "Original versions", changed: true})
@@ -1589,6 +1598,8 @@ func benchmarkProjects(b *testing.B, projects []project, scope string) {
 		title, inputs = "Linked Vitest builds with Bazel 9", "Both tools use the [same fixture](../integration/js.nix)."
 		if projects[0].src == npmProject.src {
 			title, inputs = "npm imports, pnpm linking and TypeScript with Bazel 9", "Both tools use the [same fixtures](../integration/npm.nix)."
+		} else if projects[0].name == tarProject.name {
+			title, inputs = "Brotli source packaging with Bazel 9", "Both tools use the upstream tar.bzl macro and toolchains."
 		}
 	}
 	if len(projects) == 1 && projects[0].src == "MODULE_FANOUT_SRC" {

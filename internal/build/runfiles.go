@@ -300,7 +300,7 @@ func (e *executor) linkRunfiles(root, name string, manifest runfileManifest, sou
 	linked := make(map[string]bool)
 	for _, file := range manifest.Files {
 		rel, generated := relativeFile(file, e.binPrefix)
-		if !validPath(rel) {
+		if !validTargetName(rel) {
 			return fmt.Errorf("invalid runfile %q", rel)
 		}
 		dest := filepath.Join(repo, rel)
@@ -346,7 +346,7 @@ func (e *executor) linkRunfiles(root, name string, manifest runfileManifest, sou
 		defer tree.Close()
 		for dest, file := range manifest.Roots {
 			rel, generated := relativeFile(file, e.binPrefix)
-			if !validPath(dest) || !validPath(rel) {
+			if !validTargetName(dest) || !validTargetName(rel) {
 				return fmt.Errorf("invalid root symlink %q -> %q", dest, file)
 			}
 			if err := tree.MkdirAll(filepath.Dir(dest), 0755); err != nil {

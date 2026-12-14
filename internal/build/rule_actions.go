@@ -167,7 +167,7 @@ func (s *ruleActions) symlink(_ *starlark.Thread, _ *starlark.Builtin, args star
 }
 
 func (s *ruleActions) declare(name, kind string) (*ruleFile, error) {
-	if !validPath(name) {
+	if !validTargetName(name) {
 		return nil, fmt.Errorf("invalid output %q", name)
 	}
 	if err := s.analyzer.checkBoundary(label{s.owner.pkg, name}); err != nil {
@@ -203,7 +203,7 @@ func (s *ruleActions) declareFile(_ *starlark.Thread, fn *starlark.Builtin, args
 		return nil, err
 	}
 	if sibling != nil {
-		if sibling.owner.pkg != s.owner.pkg || !validPath(name) {
+		if sibling.owner.pkg != s.owner.pkg || !validTargetName(name) {
 			return nil, fmt.Errorf("invalid sibling output %q beside %s", name, sibling)
 		}
 		base := sibling.short
@@ -396,13 +396,18 @@ func (s *ruleActions) run(_ *starlark.Thread, _ *starlark.Builtin, args starlark
 	var env, requirements *starlark.Dict
 	var progress, mnemonic string
 	var toolchain starlark.Value
+	var unusedInputs *ruleFile
 	var resourceSet starlark.Callable
 	act := action{Run: new(runAction)}
 	if err := starlark.UnpackArgs("run", args, kwargs, "outputs", &outputs, "executable", &executable,
 		"inputs?", &inputs, "tools?", &tools, "arguments?", &arguments, "mnemonic??", &mnemonic,
 		"progress_message??", &progress, "use_default_shell_env?", &act.Run.DefaultEnv, "env??", &env,
-		"execution_requirements??", &requirements, "toolchain??", &toolchain, "resource_set??", &resourceSet); err != nil {
+		"execution_requirements??", &requirements, "toolchain??", &toolchain, "resource_set??", &resourceSet,
+		"unused_inputs_list??", &unusedInputs); err != nil {
 		return nil, err
+	}
+	if unusedInputs != nil {
+		return nil, fmt.Errorf("unused_inputs_list is unsupported")
 	}
 	if toolchain != nil {
 		switch toolchain.(type) {

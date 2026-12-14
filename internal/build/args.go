@@ -136,6 +136,21 @@ func newArgs(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwarg
 	return new(commandArgs), nil
 }
 
+// For a regular file DirectoryExpander.expand is the identity singleton.
+// A generated tree cannot be inspected until its producer has run.
+var directoryExpander = record("DirectoryExpander", starlark.StringDict{
+	"expand": starlark.NewBuiltin("expand", func(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+		var file *ruleFile
+		if err := starlark.UnpackArgs(fn.Name(), args, kwargs, "file", &file); err != nil {
+			return nil, err
+		}
+		if file.directory {
+			return nil, fmt.Errorf("map_each cannot expand generated directory %s", file)
+		}
+		return starlark.NewList([]starlark.Value{file}), nil
+	}),
+})
+
 func (a *commandArgs) add(thread *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 	if a.frozen {
 		return nil, fmt.Errorf("cannot modify frozen Args")
@@ -179,6 +194,7 @@ func (a *commandArgs) add(thread *starlark.Thread, fn *starlark.Builtin, args st
 	}
 	var values []string
 	var trees []int
+	callback, _ := mapper.(*starlark.Function)
 	for value := range starlark.Elements(items) {
 		f, file := value.(*ruleFile)
 		if file && f.directory && expand {
@@ -188,7 +204,11 @@ func (a *commandArgs) add(thread *starlark.Thread, fn *starlark.Builtin, args st
 			trees = append(trees, len(values))
 		}
 		if mapper != nil {
-			mapped, err := starlark.Call(thread, mapper, starlark.Tuple{value}, nil)
+			params := starlark.Tuple{value}
+			if callback != nil && callback.NumParams() >= 2 {
+				params = append(params, directoryExpander)
+			}
+			mapped, err := starlark.Call(thread, mapper, params, nil)
 			if err != nil {
 				return nil, err
 			}

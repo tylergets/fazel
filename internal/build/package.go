@@ -24,11 +24,18 @@ func (l label) String() string { return "//" + l.pkg + ":" + l.name }
 
 var simpleName = regexp.MustCompile(`^[a-zA-Z0-9_./+~-]+$`)
 var scopedPath = regexp.MustCompile(`^[a-zA-Z0-9_./+~@-]+$`)
+var targetName = regexp.MustCompile(`^[a-zA-Z0-9_./+~@ -]+$`)
 
 func validPath(name string) bool {
 	// Scoped npm packages use @ inside a path, after the repository
 	// qualifier (if any) has already been separated from a label.
 	return fs.ValidPath(name) && name != "." && scopedPath.MatchString(name)
+}
+
+// A target (including a globbed source) can contain spaces even though a
+// repository qualifier cannot.
+func validTargetName(name string) bool {
+	return fs.ValidPath(name) && name != "." && targetName.MatchString(name)
 }
 
 func parseLabel(pkg, text string) (label, error) {
@@ -40,7 +47,7 @@ func parseLabel(pkg, text string) (label, error) {
 			name = path.Base(pkg)
 		}
 	}
-	if (pkg != "" && !validPath(pkg)) || !validPath(name) {
+	if (pkg != "" && !validPath(pkg)) || !validTargetName(name) {
 		return label{}, fmt.Errorf("invalid or external label %q", text)
 	}
 	return label{pkg, name}, nil
@@ -843,7 +850,7 @@ func checkFeatures(features []string, cc *ccAttrs) error {
 }
 
 func (p *loader) add(name string, r *rule) error {
-	if !validPath(name) || p.rules[name] != nil {
+	if !validTargetName(name) || p.rules[name] != nil {
 		return fmt.Errorf("invalid or duplicate target %q", name)
 	}
 	p.rules[name] = r

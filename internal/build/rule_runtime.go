@@ -187,9 +187,20 @@ func (r *ruleRunfiles) merge(other *ruleRunfiles) error {
 	return r.roots.merge(other.roots)
 }
 
-func (*ruleRunfiles) AttrNames() []string { return []string{"files", "merge", "merge_all"} }
+func (*ruleRunfiles) AttrNames() []string {
+	return []string{"files", "merge", "merge_all", "root_symlinks", "symlinks"}
+}
 
 func (r *ruleRunfiles) Attr(name string) (starlark.Value, error) {
+	switch name {
+	case "symlinks":
+		return new(fileSet), nil
+	case "root_symlinks":
+		if len(r.roots) != 0 {
+			return nil, fmt.Errorf("reading non-empty root_symlinks is unsupported")
+		}
+		return new(fileSet), nil
+	}
 	if name != "merge" && name != "merge_all" {
 		return r.Struct.Attr(name)
 	}

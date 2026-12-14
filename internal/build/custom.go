@@ -88,7 +88,7 @@ func (v labelValue) Attr(name string) (starlark.Value, error) {
 			if err := starlark.UnpackArgs(fn.Name(), args, kwargs, "target_name", &target); err != nil {
 				return nil, err
 			}
-			if !validPath(target) {
+			if !validTargetName(target) {
 				return nil, fmt.Errorf("invalid target name %q", target)
 			}
 			return labelValue{label{v.pkg, target}}, nil
@@ -624,6 +624,11 @@ func (r *rule) bindAttr(p *loader, f *ruleField, supplied starlark.Value) error 
 		val, err = expr.resolve(p)
 		if err != nil {
 			return err
+		}
+		// A selected None has the same effect as omitting the attribute.
+		// tar.bzl uses this to fall back to uncompressed archives.
+		if val == starlark.None && supplied != nil {
+			return r.bindAttr(p, f, nil)
 		}
 	}
 	if val == nil {

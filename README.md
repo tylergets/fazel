@@ -91,6 +91,14 @@ RE2 2022-06-01, plus seven products and 32 objects of Brotli 1.1.0.
 Brotli's unrelated `dictionary`
 filegroup references an absent file, so both tools build the five C targets
 explicitly. The tests run RE2's `re2_test` and compare Brotli compression output.
+
+The [packaging benchmark](benchmarks/TAR_BENCHMARKS.md) uses `tar.bzl` 0.10.4
+and bsdtar to archive Brotli's 92 C sources and headers, release notes and a
+generated version file. The archive, mtree manifest and version file match
+Bazel 9.3.3 byte for byte. Across three rounds Fazel took 219 ms cold, 21 ms
+in a fresh checkout with a warm disk cache and 33 ms after a release notes
+edit. Bazel in batch mode took 4.133 s, 3.294 s and 3.357 s.
+
 The [JavaScript fixture](integration/js.nix) uses upstream `aspect_rules_js`
 2.2.0 with Nix Node.js and coreutils registered through upstream toolchains.
 Two `js_test` targets share an entry point, JSON data and a `js_library`.
@@ -807,7 +815,7 @@ With this file in `docs/BUILD`, `fazel build //docs:manual` writes
 | Starlark `executable` and `test` rules, `ctx.outputs.executable`, `args`, `DefaultInfo`, `ctx.runfiles`, `merge`, `merge_all` and `ctx.expand_location` with explicit targets | Runfiles symlink maps and full test attributes |
 | `ctx.bin_dir.path`, `ctx.configuration.default_shell_env`, `ctx.actions.write`, `expand_template`, `declare_file`, `run_shell`, `run`, `FilesToRunProvider` tools and target `_validation` outputs | Resource-aware scheduling and full action APIs |
 | `Args.use_param_file`, `set_param_file_format` and `ctx.actions.write` with `Args`, including generated directory inputs | Custom `--min_param_file_size` and persistent workers |
-| `Args.add`, `add_all` and `add_joined` with formatting, deduplication, single-argument `map_each` or automatic tree expansion | `map_each` on expanded trees and two-argument directory expander callbacks |
+| `Args.add`, `add_all` and `add_joined` with formatting, deduplication, `map_each` with an optional directory expander for regular files, and automatic tree expansion | `map_each` on expanded trees |
 | `declare_directory` alongside files and other trees in one action, `declare_symlink` with a relative in-tree `target_path`, `symlink(target_file=…)` for files | Links inside tree artifacts and absolute unresolved links |
 | Native `py_binary`, `py_library` and `py_test` with local Python 3, Bazel 7's launcher and the `rules_python` 0.25.0 `py_binary` macro | Custom Python runtimes, zip launchers and full `rules_python` support |
 | Bzlmod `rules_java` 7.11.1 binaries, libraries and tests with `.java` sources, `deps`, `runtime_deps`, `exports`, `javacopts`, `jvm_flags`, JUnit or a test main, and Java binaries as genrule tools | Other Java toolchains, resources and deploy JARs |
@@ -1072,6 +1080,7 @@ nix develop -c go test -count=1 -v ./...          # Run tests with verbose outpu
 ./scripts/benchmark.sh --cpsat 3                  # OR-Tools CP-SAT solver and runner edit
 ./scripts/benchmark.sh --vitest 3                 # Linked Vitest, source and toolchain edits
 ./scripts/benchmark.sh --format 3                 # gofumpt, Ruff and OpenTofu through run //:format
+./scripts/benchmark.sh --tar 3                    # Brotli sources via upstream tar.bzl and bsdtar
 ./scripts/benchmark.sh --typescript 3             # TypeScript 7 SDK, warm RSS and compiler change
 ./scripts/benchmark.sh --compiler-change 10       # Isolate the switch to 5.8.2, including CPU time
 ./scripts/benchmark.sh --npm 3                    # Imports, lockfile translation, linking and TypeScript
