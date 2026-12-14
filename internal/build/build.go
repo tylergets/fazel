@@ -150,12 +150,14 @@ func (e *executor) schedule(actions []action, jobs int, stats *Stats) error {
 	tasks := make([]task, len(actions))
 	ready := make(chan *task, len(actions))
 	var compiles []compileTask
+	hasTrees := false
 	// Resolve the generated header producers once per shared include set.
 	// Source headers have already been read and require no scheduler edges.
 	var headerDeps map[*compileHeaders][]*task
 	for i := range actions {
 		t := &tasks[i]
 		t.a = &actions[i]
+		hasTrees = hasTrees || t.a.Directory || t.a.LinkTarget != ""
 		for _, name := range t.a.Inputs {
 			in := e.files[name]
 			if in == nil {
@@ -201,6 +203,19 @@ func (e *executor) schedule(actions []action, jobs int, stats *Stats) error {
 				continue
 			}
 			ready <- t
+		}
+	}
+	if hasTrees {
+		// A tree or unresolved link owns its entire subtree. Check after
+		// indexing all outputs so the result is independent of task order.
+		for i := range actions {
+			for _, name := range actions[i].Outputs {
+				for parent := filepath.Dir(name); parent != "."; parent = filepath.Dir(parent) {
+					if in := e.files[parent]; in != nil && in.producer != nil {
+						return fmt.Errorf("output %s nested under output %s", name, parent)
+					}
+				}
+			}
 		}
 	}
 	sortCompiles(compiles, jobs)

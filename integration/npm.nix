@@ -39,7 +39,28 @@ let
     ''}
   '') imports;
 in rec {
-  archives = map (p: download p.resolved p.integrity) packages;
+  # Direct and transitive packages of the selected upstream workspace
+  # targets. The unmodified pnpm lock supplies the matching pins to Bazel.
+  archives = map (p: download p.resolved p.integrity) packages ++ [
+    (download "https://registry.npmjs.org/chalk/-/chalk-5.1.1.tgz"
+      "sha512-OItMegkSDU3P7OJRWBbNRsQsL8SzgwlIGXSZRVfHCLBYrDgzYDuozwDMwvEDpiZdjr50tdOTbTzuubirtEozsg==")
+    (download "https://registry.npmjs.org/@types/node/-/node-22.18.13.tgz"
+      "sha512-Bo45YKIjnmFtv6I1TuC8AaHBbqXtIo+Om5fE4QiU1Tj8QR/qt+8O3BAtOimG5IFmwaWiPmB3Mv3jtYzBA4Us2A==")
+    (download "https://registry.npmjs.org/undici-types/-/undici-types-6.21.0.tgz"
+      "sha512-iwDZqg0QAGrg9Rav5H4n0M64c3mkR59cJ6wQp+7C4nI0gsmExaedaYLNO44eT4AtBBwjbTiGPMlt2Md0T9H9JQ==")
+    (download "https://registry.npmjs.org/jsonpath-plus/-/jsonpath-plus-10.3.0.tgz"
+      "sha512-8TNmfeTCk2Le33A3vRRwtuworG/L5RrgMvdjhKZxvyShO+mBu2fP50OWUjRLNtvw344DdDarFh9buFAZs5ujeA==")
+    (download "https://registry.npmjs.org/@jsep-plugin/assignment/-/assignment-1.3.0.tgz"
+      "sha512-VVgV+CXrhbMI3aSusQyclHkenWSAm95WaiKrMxRFam3JSUiIaQjoMIw2sEs/OX4XifnqeQUN4DYbJjlA8EfktQ==")
+    (download "https://registry.npmjs.org/@jsep-plugin/regex/-/regex-1.0.4.tgz"
+      "sha512-q7qL4Mgjs1vByCaTnDFcBnV9HS7GVPJX5vyVoCgZHNSC9rjwIlmbXG5sUuorR5ndfHAIlJ8pVStxvjXHbNvtUg==")
+    (download "https://registry.npmjs.org/jsep/-/jsep-1.4.0.tgz"
+      "sha512-B7qPcEVE3NVkmSJbaYxvv4cHkVW7DQsZz13pUMrfS8z8Q/BuShN+gcTXrUlPiGqM2/t/EEaI030bpxMqY8gMlw==")
+    (download "https://registry.npmjs.org/typescript/-/typescript-5.8.2.tgz"
+      "sha512-aJn6wq13/afZp/jT9QZmwEjDqqvSGp1VT5GVg+f/t6/oVyrgXM6BY1h9BRh/O5p3PlUPAe+WuiEZOmb/49RqoQ==")
+    (download "https://registry.npmjs.org/typescript/-/typescript-5.6.3.tgz"
+      "sha512-hjcS1mhfuyi4WW8IWtjP7brDrG2cuDZukyrYrSauoXGNgx0S7zceP07adYkJycEr56BOUTNPzbInooiN3fn1qw==")
+  ];
   # Translate the upstream monorepo's complete lockfile. Only request the
   # hub's exported root files; linking packages is a separate build step.
   pnpmSrc = pkgs.runCommand "fazel-rules-js-pnpm" {} ''
@@ -105,6 +126,42 @@ in rec {
     )
     EOF
     cat ${pnpmSrc}/BUILD >> BUILD
+  '';
+  linkedSrc = pkgs.runCommand "fazel-rules-js-linked" {} ''
+    mkdir "$out"
+    cd "$out"
+    cp ${pnpmSrc}/{bash.patch,package.json,pnpm-lock.yaml,pnpm-workspace.yaml} .
+    # Prefer the upstream tar.bzl toolchain over legacy registrations.
+    cat ${pnpmSrc}/MODULE.bazel - > MODULE.bazel <<'EOF'
+    bazel_dep(name = "tar.bzl", version = "0.10.4")
+    tar_tools = use_extension("@tar.bzl//tar:extensions.bzl", "toolchains")
+    use_repo(tar_tools, "bsd_tar_toolchains")
+    register_toolchains("@bsd_tar_toolchains//:all")
+    EOF
+    cat > BUILD <<'EOF'
+    load("@npm//:defs.bzl", "npm_link_all_packages")
+    exports_files(["bash.patch", "pnpm-lock.yaml", "package.json", "pnpm-workspace.yaml"])
+    npm_link_all_packages()
+    genrule(
+        name = "compile",
+        srcs = ["app.ts", ":node_modules/typescript", ":node_modules/@types/node"],
+        outs = ["app.js"],
+        cmd = "node $(BINDIR)/node_modules/typescript/bin/tsc --strict --target es2022 --module commonjs --typeRoots $(BINDIR)/node_modules/@types --types node --outDir $(@D) $(location app.ts)",
+    )
+    genrule(
+        name = "report",
+        srcs = [":compile", ":node_modules/chalk", ":node_modules/jsonpath-plus"],
+        outs = ["result.txt"],
+        cmd = "node $(location :compile) > $@",
+    )
+    EOF
+    cat > app.ts <<'EOF'
+    const { JSONPath } = require("jsonpath-plus");
+    const chalk = require("chalk").default;
+    const rows: { score: number }[] = [{ score: 4 }, { score: 9 }];
+    const scores: number[] = JSONPath({ path: "$[?(@.score > 5)].score", json: rows });
+    process.stdout.write(chalk.green(scores.join(",")) + "\n");
+    EOF
   '';
   src = pkgs.runCommand "fazel-vitest-imports" {} ''
     mkdir "$out"

@@ -729,7 +729,12 @@ func (a *analyzer) resolveCustom(l label, r *rule) (target, error) {
 						set = &fileSet{}
 						for _, file := range child.files {
 							rel, _ := relativeFile(file, cfg.binPrefix())
-							set.direct = append(set.direct, &ruleFile{file, shortPath(rel), dep})
+							f := &ruleFile{name: file, short: shortPath(rel), owner: dep}
+							if producer := cfg.producers[file]; producer != nil {
+								f.directory = producer.Directory
+								f.symlink = producer.LinkTarget != ""
+							}
+							set.direct = append(set.direct, f)
 						}
 					}
 					d := &dependency{labelValue: labelValue{dep}, files: set, providers: child.providers}

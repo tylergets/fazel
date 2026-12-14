@@ -67,6 +67,8 @@ type action struct {
 	Command         string          `json:",omitempty"`
 	Script          string          `json:",omitempty"`
 	Link            linkKind        `json:",omitempty"`
+	LinkTarget      string          `json:",omitempty"` // unresolved, relative to the output's parent
+	Directory       bool            `json:",omitempty"` // single tree output
 	NoCache         bool            `json:",omitempty"`
 	NoRemote        bool            `json:",omitempty"`
 	emitted         bool            // only on deferred actions during analysis

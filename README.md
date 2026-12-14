@@ -111,7 +111,15 @@ A third workload loads the 907 generated link modules and calls upstream
 workspace packages. It compares the ordered labels as JSON. Fazel evaluates
 these modules in memory and caches their inputs. Returning to the original
 lockfile restores the graph and all nine actions without evaluating BUILD files.
-Together with the Bazel 7 suite, that covers **32 workloads and 1,664
+
+The fourth calls `npm_link_all_packages()` and builds a TypeScript app.
+Eight package trees and ten relative links supply the compiler, Node types,
+Chalk and JSONPath Plus, including transitive and peer dependencies. All
+323 files and links match Bazel. Switching TypeScript from 5.8.2 to 5.6.3
+reruns extraction, linking and compilation. The emitted JavaScript is
+identical, so the Node action reuses its cached result.
+
+Together with the Bazel 7 suite, that covers **33 workloads and 1,987
 products per cache state**.
 
 Set `USE_BAZEL_VERSION=9.3.3` to select Bazel 9 module names, built-in
@@ -666,7 +674,8 @@ With this file in `docs/BUILD`, `fazel build //docs:manual` writes
 | Starlark rule and attribute transitions, named splits, `ctx.split_attr`, `ctx.build_setting_value`, `flag_values`, native `cpu` and `test_arg` | Arbitrary native flags, command-line overrides for Starlark settings and transitions inside exec configurations |
 | Custom `rule` implementations with label, output, string, string list, boolean and integer attributes, `provider` fields and initializers, `DefaultInfo(files=…)` and transitive file depsets | Applying aspects, non-file depsets and orders other than default and postorder |
 | Starlark `executable` and `test` rules, `ctx.outputs.executable`, `args`, `DefaultInfo`, `ctx.runfiles`, `merge`, `merge_all` and `ctx.expand_location` with explicit targets | Runfiles symlink maps and full test attributes |
-| `ctx.actions.write`, `expand_template`, `declare_file`, `symlink(target_file=…)`, `run_shell`, `run`, `args().add` and `add_all` | Parameter files, tree artifacts, unresolved symlinks and full action APIs |
+| `ctx.actions.write`, `expand_template`, `declare_file`, `run_shell`, `run`, `args().add` and `add_all` | Parameter files, automatic directory expansion and full action APIs |
+| `declare_directory` as a single output with regular files and subdirectories, `declare_symlink` with a relative in-tree `target_path`, `symlink(target_file=…)` for files | Mixed file and tree outputs, links inside tree artifacts and absolute unresolved links |
 | Native `py_binary`, `py_library` and `py_test` with local Python 3, Bazel 7's launcher and the `rules_python` 0.25.0 `py_binary` macro | Custom Python runtimes, zip launchers and full `rules_python` support |
 | Bzlmod `rules_java` 7.11.1 binaries, libraries and tests with `.java` sources, `deps`, `runtime_deps`, `exports`, `javacopts`, `jvm_flags`, JUnit or a test main, and Java binaries as genrule tools | Other Java toolchains, resources and deploy JARs |
 | `java_import` with upstream `ijar` for compilation and full runtime JARs, `java_plugin` with a processor class, `plugins` and `exported_plugins` | `generates_api` processors and full Starlark `JavaInfo` APIs |

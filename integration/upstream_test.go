@@ -114,6 +114,9 @@ func (p project) usesJava() bool {
 }
 
 func (p project) actions() int {
+	if p.src == linkedProject.src {
+		return 20 // eight package trees, ten links, tsc and Node
+	}
 	if p.src == cpsatProject.src {
 		return 316 // 307 compiles, seven protoc invocations, zlib header copy and link
 	}
@@ -265,6 +268,13 @@ func (p project) scan(t testing.TB, root, workspace string) map[string]fingerpri
 			return err
 		}
 		if entry.IsDir() {
+			if strings.HasPrefix(name, "node_modules/") {
+				// Bazel makes tree artifacts read-only, including nested
+				// directories. Let TempDir remove them after comparison.
+				dir := filepath.Join(root, name)
+				t.Cleanup(func() { os.Chmod(dir, 0755) })
+				return nil
+			}
 			if p.usesJava() && name == "external/rules_java~/toolchains/platformclasspath_classes" {
 				// Bazel protects this tree artifact even from TempDir cleanup.
 				dir, err := filepath.EvalSymlinks(filepath.Join(root, name))
@@ -299,6 +309,12 @@ func (p project) scan(t testing.TB, root, workspace string) map[string]fingerpri
 			target, err := os.Readlink(full)
 			if err != nil {
 				return err
+			}
+			if !filepath.IsAbs(target) {
+				// Unresolved links preserve the exact relative spelling.
+				// The linked tree's members are fingerprinted separately.
+				files[name] = fingerprint{link: "relative:" + target, exec: info.Mode() & 0111}
+				return nil
 			}
 			// Normalize the two different absolute roots, preserving both
 			// the destination path and whether it is a source or an output.
@@ -612,6 +628,19 @@ var vitestSDKProject = project{"rules_js 3.6.1 + Vitest 3.2.6 + Node SDK", "MODU
 var npmProject = project{"rules_js npm_import + Vitest 3.2.6", "MODULE_NPM_SRC", []string{"//:all"}, 103}
 var pnpmProject = project{"rules_js 3.6.1 workspace lock", "MODULE_PNPM_SRC", []string{"//:all"}, 8}
 var linksProject = project{"rules_js 3.6.1 workspace link targets", "MODULE_LINKS_SRC", []string{"//:all"}, 9}
+var linkedProject = project{"rules_js 3.6.1 linked TypeScript", "MODULE_NODE_MODULES_SRC", []string{"//:report"}, 323}
+
+func (p project) translatesLock() bool {
+	return p.src == pnpmProject.src || p.src == linksProject.src || p.src == linkedProject.src
+}
+
+func (p project) editedLock() (project, int) {
+	if p.src == linkedProject.src {
+		p.count = 314 // TypeScript 5.6.3 ships nine fewer files
+		return p, 3   // extraction, root link and tsc; emitted JS is identical
+	}
+	return p, 2
+}
 
 // rules_python's flag_alias and Protobuf 36.2 require a newer oracle.
 func bazel9Args(root, command string, flags ...string) []string {
@@ -646,6 +675,10 @@ func TestPnpmLinkTargets(t *testing.T) {
 	checkRulesJS(t, linksProject, "build")
 }
 
+func TestPnpmLinkAllPackages(t *testing.T) {
+	checkRulesJS(t, linkedProject, "build")
+}
+
 func checkRulesJS(t *testing.T, p project, command string) {
 	s := setup(t)
 	t.Setenv("USE_BAZEL_VERSION", "9.3.3")
@@ -676,14 +709,27 @@ func checkRulesJS(t *testing.T, p project, command string) {
 	}
 	compareProducts(t, want, p.products(t, filepath.Join(dir, "fazel-bin")))
 	t.Logf("fresh HTTP worker restored %d actions with zero BUILD evaluations", st.Restored)
-	if p.src == pnpmProject.src || p.src == linksProject.src {
-		checkPnpmHub(t, oracle, local)
+	if p.translatesLock() {
+		if p.src == linkedProject.src {
+			if got, err := os.ReadFile(filepath.Join(dir, "fazel-bin/result.txt")); err != nil || string(got) != "9\n" {
+				t.Fatalf("linked JSONPath query: %q, %v", got, err)
+			}
+			// Exercise separate execution trees and replacement of a dirty
+			// directory in an existing checkout, including stale members.
+			writeWorkspace(t, dir, map[string]string{"fazel-bin/node_modules/chalk/stale": "obsolete"})
+			s.build(t, dir, local, append([]string{"--spawn_strategy=isolated"}, p.targets...)...)
+			compareProducts(t, want, p.products(t, filepath.Join(dir, "fazel-bin")))
+			dir = p.checkout(t)
+		} else {
+			checkPnpmHub(t, oracle, local)
+		}
+		edited, rerun := p.editedLock()
 		editPnpm(t, dir)
 		run(t, dir, os.Getenv("BAZEL_9"), append(args, p.targets...)...)
-		if st := s.build(t, dir, local, p.targets...); st.Hit || st.Executed != 2 || st.Restored != p.actions()-2 {
+		if st := s.build(t, dir, local, p.targets...); st.Hit || st.Executed != rerun || st.Restored != p.actions()-rerun {
 			t.Fatalf("changed TypeScript resolution: %+v", st)
 		}
-		compareProducts(t, p.products(t, filepath.Join(dir, "bazel-bin")), p.products(t, filepath.Join(dir, "fazel-bin")))
+		compareProducts(t, edited.products(t, filepath.Join(dir, "bazel-bin")), edited.products(t, filepath.Join(dir, "fazel-bin")))
 		// The edited workspace must not evict the graph restored over HTTP.
 		back := p.checkout(t)
 		if st := s.build(t, back, local, p.targets...); !st.Hit || st.Evaluations != 0 || st.Restored != p.actions() {
@@ -892,7 +938,7 @@ func BenchmarkVitest(b *testing.B) {
 }
 
 func BenchmarkNpm(b *testing.B) {
-	benchmarkProjects(b, []project{npmProject, pnpmProject, linksProject}, `- The [Nix fixture](../integration/npm.nix) maps the Linux x86-64 glibc
+	benchmarkProjects(b, []project{npmProject, pnpmProject, linksProject, linkedProject}, `- The [Nix fixture](../integration/npm.nix) maps the Linux x86-64 glibc
   entries from Vitest's npm lockfile to 51 distinct upstream npm_import tags.
   rules_js 3.6.1 runs its repository rules with pinned bsdtar and coreutils.
   Both tools use the same offline registry and distdir.
@@ -906,12 +952,16 @@ func BenchmarkNpm(b *testing.B) {
 - The third workload also loads the generated definitions and their 907
   link modules. It calls npm_link_targets for production and development
   dependencies in all 14 importers and emits the ordered labels as JSON.
+- The fourth runs npm_link_all_packages, extracts eight package trees,
+  creates ten relative links and uses the linked TypeScript compiler and
+  Node types to build an app that runs JSONPath Plus and Chalk. The version
+  edit replaces TypeScript and its link and recompiles the app. The emitted
+  JavaScript is unchanged, so Fazel reuses the runtime result.
 - Returning to the original dependency versions in a fresh workspace
   must restore both the original analysis graph and all its actions.
 - Bazel 9.3.3 runs in batch mode with local execution and a fresh output base.
   Each round starts with empty repository and action caches. Tool order
   alternates. Timings exclude workspace setup and artifact comparison.
-  This measures imports, not node_modules linking or test execution.
 `)
 }
 
@@ -1086,6 +1136,11 @@ func benchmarkProjects(b *testing.B, projects []project, scope string) {
 			bazelCache, fazelCache := b.TempDir(), b.TempDir()
 			var want map[string]fingerprint
 			for tier, state := range tiers {
+				p := p
+				if state.edit != nil && p.translatesLock() {
+					p, state.rerun = p.editedLock()
+					state.edit = editPnpm
+				}
 				hits := p.expectedHits(tier != 0) - state.rerun
 				if state.changed {
 					want = nil
@@ -1098,11 +1153,7 @@ func benchmarkProjects(b *testing.B, projects []project, scope string) {
 				for _, tool := range tools {
 					dir := p.checkout(b)
 					if state.edit != nil {
-						if p.src == pnpmProject.src || p.src == linksProject.src {
-							editPnpm(b, dir)
-						} else {
-							state.edit(b, dir)
-						}
+						state.edit(b, dir)
 					}
 					program := s.binary
 					args := append([]string{"build", "--stats", "--cache-dir=" + fazelCache}, p.buildArgs()...)
@@ -1175,7 +1226,7 @@ func benchmarkProjects(b *testing.B, projects []project, scope string) {
 	if modern {
 		title, inputs = "Vitest launcher builds with Bazel 9", "Both tools use the [same fixture](../integration/js.nix)."
 		if projects[0].src == npmProject.src {
-			title, inputs = "npm imports and pnpm lockfile translation with Bazel 9", "Both tools use the [same fixtures](../integration/npm.nix)."
+			title, inputs = "npm imports, pnpm linking and TypeScript with Bazel 9", "Both tools use the [same fixtures](../integration/npm.nix)."
 		}
 	}
 	if len(projects) == 1 && projects[0].src == "MODULE_FANOUT_SRC" {
@@ -1202,6 +1253,10 @@ executable bits and any symlink targets after every build.
 	}
 	for i, p := range projects {
 		for tier, cacheName := range tiers {
+			p := p
+			if cacheName.edit != nil && p.translatesLock() {
+				p, _ = p.editedLock()
+			}
 			row := results[i][tier]
 			faz, baz := median(row.faz), median(row.baz)
 			fmt.Fprintf(&report, "| %s | %d | %s | %.3f | %.3f | %.2f× |\n", p.name, p.count, cacheName.name, faz, baz, baz/faz)

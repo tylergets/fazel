@@ -65,6 +65,8 @@
       };
       distdir = pkgs.linkFarm "bazel-distdir" ([
         javaArchive
+        (download "https://github.com/bazel-contrib/bazel-lib/releases/download/v3.7.0/copy_directory-linux_amd64"
+          "sha256-qnFbhXTYIc6mqD+GbjMjmnp9KD2507sUG3+ZZtSo3Gc=")
         (download "https://github.com/mikefarah/yq/releases/download/v4.45.2/yq_linux_amd64"
           "sha256-FC9diPjpnIOjnMTChEF5TASwZn3U1Q5p//XjYwcA62k=")
         (download "https://github.com/hermeticbuild/bsdtar-prebuilt/releases/download/v3.8.1-3/tar_linux_amd64"
@@ -173,6 +175,7 @@
         MODULE_NPM_SRC = npm.src;
         MODULE_PNPM_SRC = npm.pnpmSrc;
         MODULE_LINKS_SRC = npm.linksSrc;
+        MODULE_NODE_MODULES_SRC = npm.linkedSrc;
         MODULE_DATA_SRC = "${examples}/bzlmod/03-introduce_dependencies_with_module_extension";
         MODULE_SHELL_SRC = "${examples}/bzlmod/04-local_config_and_register_toolchains";
         FAZEL_TOOL_PATH = toolPath;

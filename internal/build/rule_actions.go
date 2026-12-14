@@ -13,8 +13,9 @@ import (
 // File values can travel through providers. Only the execution path enters
 // the action graph; Starlark cannot construct a File from a string.
 type ruleFile struct {
-	name, short string
-	owner       label
+	name, short        string
+	owner              label
+	directory, symlink bool
 }
 
 func (*ruleFile) Type() string            { return "File" }
@@ -26,14 +27,18 @@ func (f *ruleFile) Cmp(other starlark.Value, _ int) (int, error) {
 	return strings.Compare(f.name, other.(*ruleFile).name), nil
 }
 func (*ruleFile) AttrNames() []string {
-	return []string{"basename", "is_directory", "is_source", "owner", "path", "short_path"}
+	return []string{"basename", "extension", "is_directory", "is_source", "is_symlink", "owner", "path", "short_path"}
 }
 func (f *ruleFile) Attr(name string) (starlark.Value, error) {
 	switch name {
 	case "basename":
 		return starlark.String(path.Base(f.name)), nil
+	case "extension":
+		return starlark.String(strings.TrimPrefix(path.Ext(f.name), ".")), nil
 	case "is_directory":
-		return starlark.False, nil
+		return starlark.Bool(f.directory), nil
+	case "is_symlink":
+		return starlark.Bool(f.symlink), nil
 	case "is_source":
 		return starlark.Bool(!strings.HasPrefix(f.name, "bazel-out/")), nil
 	case "owner":
@@ -92,23 +97,39 @@ type ruleActions struct {
 
 func (s *ruleActions) builtins() starlark.Value {
 	return record("actions", starlark.StringDict{
-		"write":           starlark.NewBuiltin("write", s.text),
-		"expand_template": starlark.NewBuiltin("expand_template", s.text),
-		"declare_file":    starlark.NewBuiltin("declare_file", s.declareFile),
-		"symlink":         starlark.NewBuiltin("symlink", s.symlink),
-		"run_shell":       starlark.NewBuiltin("run_shell", s.runShell),
-		"run":             starlark.NewBuiltin("run", s.run),
-		"args":            starlark.NewBuiltin("args", newArgs),
+		"write":             starlark.NewBuiltin("write", s.text),
+		"expand_template":   starlark.NewBuiltin("expand_template", s.text),
+		"declare_file":      starlark.NewBuiltin("declare_file", s.declareFile),
+		"declare_directory": starlark.NewBuiltin("declare_directory", s.declareFile),
+		"declare_symlink":   starlark.NewBuiltin("declare_symlink", s.declareFile),
+		"symlink":           starlark.NewBuiltin("symlink", s.symlink),
+		"run_shell":         starlark.NewBuiltin("run_shell", s.runShell),
+		"run":               starlark.NewBuiltin("run", s.run),
+		"args":              starlark.NewBuiltin("args", newArgs),
 	})
 }
 
 func (s *ruleActions) symlink(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 	var output, target *ruleFile
 	var executable bool
-	var progress string
-	if err := starlark.UnpackArgs("symlink", args, kwargs, "output", &output, "target_file", &target,
-		"is_executable?", &executable, "progress_message?", &progress); err != nil {
+	var progress, relative, targetType string
+	if err := starlark.UnpackArgs("symlink", args, kwargs, "output", &output, "target_file??", &target,
+		"target_path??", &relative, "is_executable?", &executable, "progress_message?", &progress, "target_type?", &targetType); err != nil {
 		return nil, err
+	}
+	if output.symlink {
+		// Unlike target_file, target_path may point at a sibling output
+		// that isn't built. Preserve its spelling and don't add an edge.
+		resolved := path.Join(path.Dir(output.name), relative)
+		if target != nil || executable || relative == "" || path.IsAbs(relative) ||
+			!strings.HasPrefix(resolved, s.analyzer.binPrefix()) || resolved == output.name ||
+			(targetType != "" && targetType != "directory" && targetType != "file") {
+			return nil, fmt.Errorf("invalid unresolved symlink %s -> %q", output, relative)
+		}
+		return starlark.None, s.register(&action{LinkTarget: relative}, starlark.Tuple{output})
+	}
+	if target == nil || relative != "" || targetType != "" || output.directory || target.directory {
+		return nil, fmt.Errorf("expected a file symlink with target_file")
 	}
 	if !s.available(target) {
 		return nil, fmt.Errorf("unavailable symlink target %s", target)
@@ -136,13 +157,17 @@ func (s *ruleActions) declare(name string) (*ruleFile, error) {
 		s.producers = make(map[string]*action)
 	}
 	s.producers[full] = nil
-	return &ruleFile{full, shortPath(short), s.owner}, nil
+	return &ruleFile{name: full, short: shortPath(short), owner: s.owner}, nil
 }
 
-func (s *ruleActions) declareFile(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+func (s *ruleActions) declareFile(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 	var name string
 	var sibling *ruleFile
-	if err := starlark.UnpackArgs("declare_file", args, kwargs, "filename", &name, "sibling??", &sibling); err != nil {
+	param := "filename"
+	if fn.Name() == "declare_directory" {
+		param = "dirname"
+	}
+	if err := starlark.UnpackArgs(fn.Name(), args, kwargs, param, &name, "sibling??", &sibling); err != nil {
 		return nil, err
 	}
 	if sibling != nil {
@@ -155,7 +180,13 @@ func (s *ruleActions) declareFile(_ *starlark.Thread, _ *starlark.Builtin, args 
 		}
 		name = path.Join(path.Dir(base), name)
 	}
-	return s.declare(name)
+	f, err := s.declare(name)
+	if err != nil {
+		return nil, err
+	}
+	f.directory = fn.Name() == "declare_directory"
+	f.symlink = fn.Name() == "declare_symlink"
+	return f, nil
 }
 
 func (s *ruleActions) register(act *action, outputs starlark.Iterable) error {
@@ -166,6 +197,15 @@ func (s *ruleActions) register(act *action, outputs starlark.Iterable) error {
 		}
 		if producer, declared := s.producers[f.name]; !declared || producer != nil {
 			return fmt.Errorf("undeclared or duplicate output %s", f)
+		}
+		if f.symlink != (act.LinkTarget != "") {
+			return fmt.Errorf("expected a symlink action for %s", f)
+		}
+		if f.directory {
+			act.Directory = true
+		}
+		if act.Directory && (len(act.Outputs) != 0 || act.Text != nil) {
+			return fmt.Errorf("directory must be the only output of a run action")
 		}
 		act.Outputs = append(act.Outputs, f.name)
 		s.producers[f.name] = act
@@ -213,7 +253,13 @@ func newArgs(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwarg
 	var obj *starlarkstruct.Struct
 	add := func(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 		var first, second starlark.Value
-		if err := starlark.UnpackArgs(fn.Name(), args, kwargs, "arg_name_or_value", &first, "value?", &second); err != nil {
+		expand := true
+		var before string
+		params := []any{"arg_name_or_value", &first, "value?", &second}
+		if fn.Name() == "add_all" {
+			params = append(params, "expand_directories?", &expand, "before_each?", &before)
+		}
+		if err := starlark.UnpackArgs(fn.Name(), args, kwargs, params...); err != nil {
 			return nil, err
 		}
 		var flag starlark.Value
@@ -239,10 +285,18 @@ func newArgs(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwarg
 				flag = nil
 			}
 			if f, ok := value.(*ruleFile); ok {
+				if f.directory && expand {
+					return nil, fmt.Errorf("directory arguments require add_all with expand_directories=False")
+				}
 				value = starlark.String(f.name)
 			}
 			if _, ok := starlark.AsString(value); !ok {
 				return nil, fmt.Errorf("expected string or File argument")
+			}
+			if before != "" {
+				if err := values.Append(starlark.String(before)); err != nil {
+					return nil, err
+				}
 			}
 			if err := values.Append(value); err != nil {
 				return nil, err

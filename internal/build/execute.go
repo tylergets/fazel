@@ -115,12 +115,12 @@ func (e *executor) execute(ctx context.Context, a *action, stageJobs int) (bool,
 			key = cache.Key(kind, parts)
 		}
 	}
-	if a.Link != 0 {
-		return e.publishLink(a, key)
+	if a.Link != 0 || a.LinkTarget != "" {
+		return e.publishLink(a, key, store)
 	}
 	if key != "" {
 		var dest *cache.Output
-		if e.local && len(a.Outputs) == 1 {
+		if e.local && len(a.Outputs) == 1 && !a.Directory {
 			name := a.Outputs[0]
 			out := e.files[name]
 			dest = &cache.Output{Path: outputPath(name), Mode: out.mode}
@@ -129,6 +129,9 @@ func (e *executor) execute(ctx context.Context, a *action, stageJobs int) (bool,
 			}
 		}
 		if data, ok := store.GetOutput(key, dest); ok {
+			if a.Directory {
+				return true, e.publishTree(a.Outputs[0], data)
+			}
 			if data == nil {
 				return true, nil // streamed directly to the output path
 			}
@@ -172,12 +175,27 @@ func (e *executor) execute(ctx context.Context, a *action, stageJobs int) (bool,
 		}
 	}
 	for _, name := range a.Outputs {
-		if err := os.MkdirAll(filepath.Dir(filepath.Join(dir, name)), 0755); err != nil {
+		parent := filepath.Join(dir, name)
+		if !a.Directory {
+			parent = filepath.Dir(parent)
+		}
+		if err := os.MkdirAll(parent, 0755); err != nil {
 			return false, err
 		}
 	}
 	if err := e.runAction(ctx, a, dir); err != nil {
 		return false, err
+	}
+	if a.Directory {
+		name := a.Outputs[0]
+		data, err := packTree(filepath.Join(dir, name))
+		if err != nil {
+			return false, err
+		}
+		if key != "" {
+			store.Put(key, data)
+		}
+		return false, e.publishTree(name, data)
 	}
 	if manifest != "" {
 		mask, err := a.dependencies(dir)
@@ -233,24 +251,31 @@ const (
 
 // Cache only the logical target. Absolute symlink paths belong to the
 // checkout doing the restore, including links to generated files.
-func (e *executor) publishLink(a *action, key string) (bool, error) {
-	name, src := a.Outputs[0], a.Inputs[0]
-	in, out := e.files[src], e.files[name]
-	out.digest, out.mode = in.digest, in.mode
-	target := e.repos.sourcePath(src)
-	if in.producer != nil {
-		target = outputPath(src)
-	}
-	target, err := filepath.Abs(target)
-	if err != nil {
-		return false, err
+func (e *executor) publishLink(a *action, key string, store cache.Store) (bool, error) {
+	name, src, target := a.Outputs[0], a.LinkTarget, a.LinkTarget
+	out := e.files[name]
+	if target != "" {
+		out.digest, out.mode = cache.Digest([]byte(target)), os.ModeSymlink|0777
+	} else {
+		src = a.Inputs[0]
+		in := e.files[src]
+		out.digest, out.mode = in.digest, in.mode
+		target = e.repos.sourcePath(src)
+		if in.producer != nil {
+			target = outputPath(src)
+		}
+		var err error
+		target, err = filepath.Abs(target)
+		if err != nil {
+			return false, err
+		}
 	}
 	hit := false
 	if key != "" {
-		data, ok := e.store.Get(key)
+		data, ok := store.Get(key)
 		hit = ok && string(data) == src
 		if !hit {
-			e.store.Put(key, []byte(src))
+			store.Put(key, []byte(src))
 		}
 	}
 	dest := outputPath(name)
@@ -296,7 +321,7 @@ func (e *executor) stageInputs(dir string, names []string, jobs int) error {
 
 func (e *executor) stageInput(dir, name string, seen map[string]bool) error {
 	in := e.files[name]
-	link := in.producer != nil && in.producer.a.Link != 0
+	link := in.producer != nil && (in.producer.a.Link != 0 || in.producer.a.LinkTarget != "")
 	if e.local && in.producer != nil && !in.producer.hit && !link {
 		return nil // the prerequisite already wrote its output in this tree
 	}
@@ -311,6 +336,9 @@ func (e *executor) stageInput(dir, name string, seen map[string]bool) error {
 			return os.Symlink(e.repos.sourcePath(name), p)
 		}
 		if link {
+			if target := in.producer.a.LinkTarget; target != "" {
+				return os.Symlink(target, p)
+			}
 			src := in.producer.a.Inputs[0]
 			if err := e.stageInput(dir, src, seen); err != nil {
 				return err
@@ -320,6 +348,12 @@ func (e *executor) stageInput(dir, name string, seen map[string]bool) error {
 				return err
 			}
 			return os.Symlink(target, p)
+		}
+		if in.producer != nil && in.producer.a.Directory {
+			if err := os.Mkdir(p, 0755); err != nil {
+				return err
+			}
+			return unpackTree(p, in.data)
 		}
 		if e.local && in.producer != nil {
 			return in.stageVerified(outputPath(name), p)
