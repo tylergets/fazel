@@ -1,0 +1,7 @@
+{
+  "name": "fazel-oxfmt",
+  "private": true,
+  "devDependencies": {
+    "oxfmt": "0.83.0"
+  }
+}

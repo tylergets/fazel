@@ -50,6 +50,14 @@ in rec {
   # targets. The unmodified pnpm lock supplies the matching pins to Bazel.
   archives = map (p: download p.resolved p.integrity) (packages ++ typescript) ++ [
     (download musl.resolved musl.integrity)
+    (download "https://registry.npmjs.org/oxfmt/-/oxfmt-0.83.0.tgz"
+      "sha512-adO1lpcbDm74FxJyBCbVUmYGP7I2mNYk+7nph3lcKVgmRklELS3x2dXVB0Os/tVN3DxY/13bWqGaXxRcKismSA==")
+    (download "https://registry.npmjs.org/tinypool/-/tinypool-2.2.0.tgz"
+      "sha512-jBrmx4lYmaC9k/mgPbylxs7kBUxHtD8256up+HjLaDFfXScKJQyil+SWXSvhAtT7XHo+yTVlpB81PGmHP8oLSQ==")
+    (download "https://registry.npmjs.org/@oxfmt/binding-linux-x64-gnu/-/binding-linux-x64-gnu-0.83.0.tgz"
+      "sha512-KRyITNuZN+l3ESj5YChrfEwquNz8Zio3dAXk2/Xo3/MGPc10HVjVbGXAt1GETTHBHDboKHx0oWLluEx26i4AuQ==")
+    (download "https://registry.npmjs.org/@oxfmt/binding-linux-x64-musl/-/binding-linux-x64-musl-0.83.0.tgz"
+      "sha512-uJU8Qklp0ldgo3VPIqidR1aYSXuCGO42EVdu8BNkarB6gkPBgSW2rMgWRFHF0AbU/eq0ExjeV3VCdkm5UEkWWA==")
     (download "https://registry.npmjs.org/chalk/-/chalk-5.1.1.tgz"
       "sha512-OItMegkSDU3P7OJRWBbNRsQsL8SzgwlIGXSZRVfHCLBYrDgzYDuozwDMwvEDpiZdjr50tdOTbTzuubirtEozsg==")
     (download "https://registry.npmjs.org/@types/node/-/node-22.18.13.tgz"

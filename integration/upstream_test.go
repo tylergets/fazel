@@ -661,6 +661,66 @@ func TestVitest(t *testing.T) {
 	checkRulesJS(t, vitestProject, "test")
 }
 
+// Use the executable generated from the package's bin entry, including
+// the native binding loaded by Node in the launcher's runfiles.
+func TestOxfmt(t *testing.T) {
+	s := setup(t)
+	p := vitestProject
+	checkout := func() string {
+		dir := p.checkout(t)
+		for _, f := range []string{"pnpm-lock.yaml", "package.json"} {
+			data, err := os.ReadFile(filepath.Join("oxfmt", f))
+			if err != nil {
+				t.Fatal(err)
+			}
+			writeWorkspace(t, dir, map[string]string{f: string(data)})
+		}
+		writeWorkspace(t, dir, map[string]string{
+			"BUILD": `load("@npm//:defs.bzl", "npm_link_all_packages")
+load("@npm//:oxfmt/package_json.bzl", "bin")
+exports_files(["bash.patch", "pnpm-lock.yaml", "pnpm-workspace.yaml", "package.json"])
+npm_link_all_packages()
+bin.oxfmt_binary(name = "format", data = [":node_modules/oxfmt"])`,
+			"sample.js": "const values=[1,2,3]\n",
+		})
+		return dir
+	}
+	ref := checkout()
+	run(t, ref, os.Getenv("BAZEL_9"), bazel9Args(t.TempDir(), "run", "//:format", "--", "--write", filepath.Join(ref, "sample.js"))...)
+	want, err := os.ReadFile(filepath.Join(ref, "sample.js"))
+	if err != nil || string(want) != "const values = [1, 2, 3];\n" {
+		t.Fatalf("Bazel oxfmt: %q: %v", want, err)
+	}
+	products := p.scan(t, filepath.Join(ref, "bazel-bin"), ref)
+	local := t.TempDir()
+	remote := httptest.NewServer(cache.Store{Dir: local}.Handler())
+	defer remote.Close()
+	for _, version := range []string{"", "9.3.3"} {
+		t.Setenv("USE_BAZEL_VERSION", version)
+		for _, worker := range []string{local, t.TempDir()} {
+			dir := checkout()
+			file := filepath.Join(dir, "sample.js")
+			log := run(t, dir, s.binary, "run", "--stats", "--repository_disable_download",
+				"--cache-dir="+worker, "--remote-cache="+remote.URL, "//:format", "--", "--write", file)
+			log = bytes.TrimSpace(log)
+			var st stats
+			err := json.Unmarshal(log[bytes.LastIndexByte(log, '\n')+1:], &st)
+			if err != nil || st.Hit != (worker != local) || st.Hit && (st.Executed != 0 || st.Evaluations != 0 || st.Restored != 9) {
+				t.Fatalf("oxfmt: %s: %v", log, err)
+			}
+			if got, err := os.ReadFile(file); err != nil || !bytes.Equal(got, want) {
+				t.Fatalf("Fazel oxfmt: %q: %v", got, err)
+			}
+			if version != "" {
+				got := p.scan(t, filepath.Join(dir, "fazel-bin"), dir)
+				compareProducts(t, products, got)
+				compareProducts(t, got, products)
+			}
+			t.Logf("version=%q: %+v", version, st)
+		}
+	}
+}
+
 // A patched dependency takes a different rules_js path: npm translates
 // labels relative to the lockfile, patches the expanded repository and
 // uses the copy_directory toolchain instead of extracting a tarball.
