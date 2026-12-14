@@ -215,17 +215,20 @@ def _inspect(ctx):
     if manifest.is_directory or not assets.is_directory or not types.is_directory:
         fail("incorrect file types")
     out = ctx.actions.declare_file("report")
-    ctx.actions.run_shell(
+    summary = ctx.actions.declare_directory("summary")
+    ctx.actions.run(
+        executable = "bash",
         inputs = ctx.files.srcs + [ctx.file.extra],
-        outputs = [out],
-        arguments = [manifest.path, assets.path, types.path, ctx.file.extra.path, out.path],
+        outputs = [summary, out],
         use_default_shell_env = True,
-        command = """set -eu
+        arguments = ["-c", """set -eu
 cat "$1" "$2/sub/$(cat "$1")" "$3/main.d.ts" "$4" > "$5"
 sha256sum < "$2/sub/blob" >> "$5"
-""",
+mkdir -p "$6"
+sha256sum < "$5" > "$6/digest"
+""", "", manifest.path, assets.path, types.path, ctx.file.extra.path, out.path, summary.path],
     )
-    return [DefaultInfo(files=depset([out]))]
+    return [DefaultInfo(files=depset([out, summary]))]
 
 bundle = rule(implementation=_bundle, attrs={"src": attr.label(allow_single_file=True)})
 inspect = rule(implementation=_inspect, attrs={"srcs": attr.label_list(), "extra": attr.label(allow_single_file=True)})`,
@@ -236,7 +239,7 @@ inspect = rule(implementation=_inspect, attrs={"srcs": attr.label_list(), "extra
 		dir := checkout()
 		writeWorkspace(t, dir, map[string]string{"version": version, "extra": extra})
 		bin := s.bazel(t, dir, "//:inspect")
-		for _, tree := range []string{"assets", "assets/sub", "types"} {
+		for _, tree := range []string{"assets", "assets/sub", "types", "summary"} {
 			if err := os.Chmod(filepath.Join(bin, tree), 0755); err != nil {
 				t.Fatal(err)
 			}
@@ -267,6 +270,26 @@ inspect = rule(implementation=_inspect, attrs={"srcs": attr.label_list(), "extra
 		}
 		check(dir, want)
 		t.Logf("%s: %d Bazel products matched; fresh HTTP worker: %+v", strategy, len(want), st)
+		// Lose the only large payload while retaining the producer's
+		// manifest and the other tree. The consumer can still be a hit
+		// once the producer has regenerated the complete output set.
+		if err := filepath.WalkDir(local, func(path string, entry os.DirEntry, err error) error {
+			if err != nil || !entry.Type().IsRegular() {
+				return err
+			}
+			info, err := entry.Info()
+			if err == nil && info.Size() > 1<<20 {
+				return os.Truncate(path, 64)
+			}
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		st = s.build(t, dir, local, flags[0], "//:inspect")
+		if !st.Hit || st.Executed != 1 || st.Restored != 1 {
+			t.Fatalf("damaged tree %s: %+v", strategy, st)
+		}
+		check(dir, want)
 		writeWorkspace(t, dir, map[string]string{"extra": "edited\n"})
 		st = s.build(t, dir, local, flags[0], "//:inspect")
 		report, err := os.ReadFile(filepath.Join(dir, "fazel-bin/report"))
