@@ -375,14 +375,8 @@ func (a *analyzer) matches(g graph, observed map[string]string) bool {
 		if !a.matchDigests(g.Registry, registryFile, false) {
 			return false
 		}
-		for raw, digest := range g.Metadata {
-			data, err := a.localMetadata(raw)
-			if digest == "" && a.offline && os.IsNotExist(err) {
-				continue
-			}
-			if err != nil || cache.Digest(data) != digest {
-				return false
-			}
+		if !a.matchMetadata(g.Metadata) {
+			return false
 		}
 		if err := g.Repositories.restore(a.repositoryCache); err != nil {
 			return false

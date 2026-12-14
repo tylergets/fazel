@@ -62,6 +62,44 @@ func (c repositoryCache) localMetadata(raw string) ([]byte, error) {
 	return nil, os.ErrNotExist
 }
 
+// A fresh worker may have the graph but none of its public release
+// manifests. Check local inputs first, then fetch only missing manifests
+// through the same URL and content checks as a cold analysis.
+func (c repositoryCache) matchMetadata(inputs map[string]string) bool {
+	var missing []string
+	for raw, digest := range inputs {
+		data, err := c.localMetadata(raw)
+		if os.IsNotExist(err) {
+			if digest == "" {
+				if !c.offline {
+					return false // retry an optional download skipped offline
+				}
+				continue
+			}
+			if c.offline {
+				return false
+			}
+			missing = append(missing, raw)
+		} else if err != nil || cache.Digest(data) != digest {
+			return false
+		}
+	}
+	if len(missing) == 0 {
+		return true
+	}
+	return parallelInputs(len(missing), min(c.jobs, 8), func(i int) error {
+		raw := missing[i]
+		data, err := c.moduleMetadata(raw)
+		if err != nil {
+			return err
+		}
+		if cache.Digest(data) != inputs[raw] {
+			return fmt.Errorf("metadata changed: %s", raw)
+		}
+		return nil
+	}) == nil
+}
+
 func (c repositoryCache) moduleMetadata(raw string) (_ []byte, err error) {
 	checksum := rustChecksum.MatchString(raw)
 	node := nodeChecksums.MatchString(raw)

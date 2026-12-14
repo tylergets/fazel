@@ -177,6 +177,18 @@ for (const file of process.argv.slice(2)) process.stdout.write(readFileSync(file
 	if !network {
 		return // the official Node ELF interpreter isn't in the Nix sandbox
 	}
+	// A fresh worker has neither the official distribution nor its checksum
+	// list. It must validate the remote graph against the public manifest
+	// without loading the extensions or evaluating any BUILD files.
+	remote := httptest.NewServer(cache.Store{Dir: local}.Handler())
+	defer remote.Close()
+	dir, worker := checkout(), t.TempDir()
+	st := s.build(t, dir, worker, append([]string{"--remote-cache=" + remote.URL}, p.targets...)...)
+	if !st.Hit || st.Evaluations != 0 || st.Executed != 0 || st.Restored != 151 {
+		t.Fatalf("Node 26 fresh network worker: %+v", st)
+	}
+	compareProducts(t, want, p.scan(t, filepath.Join(dir, "fazel-bin"), dir))
+	t.Logf("Node 26 fresh network worker: %+v", st)
 	for _, version := range []string{"", "9.3.3"} {
 		t.Setenv("USE_BAZEL_VERSION", version)
 		dir := checkout()

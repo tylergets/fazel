@@ -119,8 +119,10 @@ links in runfiles.
 
 `TestNodeRelease` selects Node.js 26.13.1 through `.nvmrc` and adds a
 `js_binary` coverage helper. It compares 821 products and reconstructs the
-SDK offline in a new checkout. To exercise automatic checksum and SDK
-downloads, then run all eight tests offline in both loader modes:
+SDK offline in a new checkout. The network test also starts a fresh HTTP
+worker without the SDK or checksum list. It fetches both, restores 151
+actions with zero BUILD evaluations and checks the products against Bazel.
+To run this check and all eight tests offline in both loader modes:
 
 ```sh
 nix develop -c env FAZEL_TEST_NETWORK=1 go test -count=1 -v -run '^TestNodeRelease$' ./integration
@@ -848,7 +850,9 @@ and repository rules can fetch versioned OpenTofu `SHA256SUMS` files from
 the project's GitHub releases. Fazel checks the list for duplicate entries
 and verifies the ZIP against the SHA-256 selected by the rule. Fazel caches
 metadata locally by URL. For offline builds, put it in the distdir
-as `metadata-<hex SHA-256 of the URL>`.
+as `metadata-<hex SHA-256 of the URL>`. A fresh worker can fetch missing
+manifests from their public origins and reuse a remote analysis graph if
+the downloaded bytes match the graph's recorded digests.
 
 With `bazel_dep(repo_name = None, ...)`, a version participates in selection
 only when another dependency brings that module into the graph. The declaration
