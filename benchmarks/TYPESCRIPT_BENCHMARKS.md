@@ -1,5 +1,36 @@
 # TypeScript 7 SDK and eight Vitest targets
 
+## Compiler-change analysis profile
+
+The three-round tree-capture comparison below showed analysis increasing
+from 998 to 1,539 ms after switching compilers. In a follow-up with seven
+alternating rounds, the gap narrowed to 103 ms. The two revisions each
+used 1.56 seconds of sampled analysis CPU in a separate profiled run.
+Their code differs only in execution and output storage. The timing gap
+varied with machine load; these runs don't establish a regression caused
+by capture.
+
+For each trial we copied a primed 7.0.2 cache using hard links, made a
+fresh checkout and changed `ts-version.json` to 5.8.2. All 28 trials
+recorded 145 BUILD evaluations, ran five actions, reused 153 and produced
+the same 957 products. Medians in milliseconds, eight jobs, Linux x86-64:
+
+| Revision | Wall | Analysis | Inputs | Execution |
+| --- | ---: | ---: | ---: | ---: |
+| `0537bdb` (before streaming capture) | 1936.867 | 842.206 | 17.764 | 1071.724 |
+| `ba1939f` (streaming capture) | 2527.094 | 945.361 | 18.669 | 1566.392 |
+| `d1d436f` (before bytecode reuse) | 2358.276 | 917.104 | 20.543 | 1322.340 |
+| Local bytecode reuse prototype | 2093.204 | 863.779 | 18.291 | 1140.330 |
+
+We profiled `analyze` separately with Go's CPU and allocation profilers.
+`compileStarlark` accounted for 240 ms of 1,500 ms sampled CPU on
+`d1d436f`. The prototype reused compiled `.bzl` files of at least 16 KiB
+from a local cache. Compilation fell to 130 ms of 1,410 ms sampled CPU,
+and allocations attributed to `loader.program`, including decoding,
+fell from 77 to 44 MiB. These are single-run samples, not peak RSS.
+[`0e32415`](https://github.com/tylergets/fazel/commit/0e32415) also
+streams writes of newly compiled bytecode to the local cache.
+
 ## Streaming tree capture
 
 [`ba1939f`](https://github.com/tylergets/fazel/commit/ba1939f) streams
@@ -62,7 +93,7 @@ reuse. Both ran on the same Ryzen 9 7940HS. Run `./scripts/benchmark.sh
 --typescript 3` with `FAZEL_BENCHMARK_BASELINE` set to an absolute path to
 the earlier Fazel binary to include the baseline rows.
 
-## Method for both comparisons
+## Method for the full SDK comparisons
 
 The [fixture](../integration/upstream_test.go) uses the TypeScript 7.0.2 SDK,
 upstream ts_project, patched Vite and eight linked Vitest targets. Each tool
