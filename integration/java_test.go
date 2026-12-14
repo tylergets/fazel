@@ -12,15 +12,35 @@ func BenchmarkStarlark(b *testing.B) {
 	benchmarkProjects(b, []project{starlarkProject}, `- Build the interpreter and four test targets from Bazel 7.6.0. Nix copies
   the original Java packages and BUILD files, provides a root module and
   binds 17 JARs from Bazel's maven_install.json using java_import.
-  Both tools use full imported JARs (Bazel --nouse_ijars), Turbine for
-  source dependencies, JavaBuilder 13.8 and the pinned OpenJDK 21.
-- The 71 files include 13 exec products, all five generated source JARs,
-  four test launchers and both platform JARs. The upstream packages
-  compile 124 distinct Java sources. Test execution is outside the timer.
-- Each edit changes a diagnostic in StarlarkMethodProcessor in a fresh
-  checkout with warm disk caches. Its compiler and four consumers must
-  rerun, with 18 other Fazel actions restored. Check all outputs against
-  the edited Bazel build, including the processor implementation JAR.
+  Both tools use Bazel's default interface JARs, Turbine for source
+  dependencies, JavaBuilder 13.8 and the pinned OpenJDK 21.
+- The 124 products include 29 native objects, the upstream ijar executable,
+  17 target and six exec interface JARs, five generated source JARs, four
+  test launchers and both platform JARs. The upstream packages compile 124
+  distinct Java sources. Test execution is outside the timer.
+- Each edit starts from the original sources in a fresh checkout with warm
+  disk caches. Changing a JUnit status message reruns one ijar action but
+  leaves its interface and all 124 outputs unchanged (75 Fazel cache hits).
+  Changing a diagnostic in StarlarkMethodProcessor reruns its compiler and
+  four consumers (71 hits). Both tools run processors from full JARs.
+`)
+}
+
+// Change a string literal in a JUnit method without changing the class API.
+// Keep the UTF-8 constant the same length so the class stays valid.
+func editJUnit(t testing.TB, dir string) {
+	t.Helper()
+	run(t, dir, "python3", "-c", `
+from zipfile import ZipFile
+jar = "third_party/junit.jar"
+with ZipFile(jar) as src:
+    files = [(entry, src.read(entry)) for entry in src.infolist()]
+with ZipFile(jar, "w") as dst:
+    for entry, data in files:
+        if entry.filename == "org/junit/internal/TextListener.class":
+            assert data.count(b"Time: ") == 1
+            data = data.replace(b"Time: ", b"Took: ")
+        dst.writestr(entry, data)
 `)
 }
 

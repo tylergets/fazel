@@ -27,7 +27,7 @@ type javaAttrs struct {
 	deps, runtime, opts, flags, exports stringList
 	plugins, exportedPlugins            stringList
 	processor, testClass                string
-	runner                              bool
+	runner, neverlink                   bool
 }
 
 type javaInfo struct {
@@ -37,6 +37,8 @@ type javaInfo struct {
 	processor              string
 	data                   []string
 	header                 *action
+	importOwner            label
+	neverlink              bool
 }
 
 func (a *analyzer) javaPlugins(pkg string, labels []string) ([]*javaInfo, error) {
@@ -91,7 +93,7 @@ func javaClasspath(deps []*javaInfo, mode javaPath) []*javaInfo {
 	var visit func([]*javaInfo)
 	visit = func(nodes []*javaInfo) {
 		for _, dep := range nodes {
-			if seen[dep] {
+			if seen[dep] || mode == javaRun && dep.neverlink {
 				continue
 			}
 			seen[dep] = true
@@ -154,6 +156,7 @@ func (a *analyzer) javaToolchain() (*javaToolchain, error) {
 	// Resolve the local runtime and compiler tools without instantiating
 	// the extension's remote JDK repositories for every host platform.
 	r.imports[repo]["remote_java_tools"] = repoImport{name: javaTools}
+	r.imports[javaTools] = r.imports[repo]
 	a.graph.Repositories[javaTools] = &repository{Root: path.Dir(tc.tools)}
 	a.graph.Repositories[javaRuntime] = &repository{Root: tc.home}
 	defs, err := a.newLoader(pkg).load(pkg, ":default_java_toolchain.bzl")
@@ -209,6 +212,45 @@ func javaMain(l label, srcs []string) (string, error) {
 	return "", fmt.Errorf("main_class was not provided and cannot be inferred from %s", name)
 }
 
+// Bazel's Java Tools package builds ijar from C++ in the exec configuration.
+// Defer it until a compiler actually needs an import. Runtime-only imports and
+// annotation processors use full JARs and need no interface extraction.
+func (a *analyzer) javaHeader(dep *javaInfo) error {
+	if dep.header != nil {
+		a.graph.Actions = append(a.graph.Actions, *dep.header)
+		dep.header = nil
+	}
+	if dep.importOwner.name == "" || dep.hjar != "" {
+		return nil
+	}
+	exec, err := a.execution()
+	if err != nil {
+		return err
+	}
+	const pkg = "external/" + javaTools
+	tool, err := exec.resolve(label{pkg, "ijar_cc_binary"}, pkg)
+	if err != nil {
+		return err
+	}
+	if len(tool.programs) != 1 {
+		return fmt.Errorf("expected an executable ijar_cc_binary")
+	}
+	ijar := tool.programs[0]
+	owner := dep.importOwner
+	rel, _ := relativeFile(dep.jar, a.binPrefix())
+	rel = strings.TrimPrefix(shortPath(rel), "../")
+	dep.hjar = a.binPrefix() + path.Join(owner.pkg, "_ijar", owner.name, strings.TrimSuffix(rel, ".jar")+"-ijar.jar")
+	stamp := owner.String()
+	if repo, sub := splitRepository(owner.pkg); repo != "" {
+		stamp = "@" + repo + "//" + sub + ":" + owner.name
+	}
+	a.graph.Actions = append(a.graph.Actions, action{
+		Inputs: []string{dep.jar, ijar}, Outputs: []string{dep.hjar},
+		Args: []string{ijar, dep.jar, dep.hjar, "--target_label", stamp},
+	})
+	return nil
+}
+
 func (a *analyzer) compileJava(l label, r *rule, srcs, runtime []string) (target, error) {
 	deps, err := a.javaDeps(l.pkg, r.java.deps)
 	if err != nil {
@@ -231,16 +273,15 @@ func (a *analyzer) compileJava(l label, r *rule, srcs, runtime []string) (target
 		if len(srcs) == 0 {
 			return target{}, fmt.Errorf("java_import requires jars")
 		}
-		// Like Bazel with --nouse_ijars, each imported JAR contributes
-		// its full contents to both compilation and runtime.
+		info.importOwner, info.neverlink = l, r.java.neverlink
 		for i, jar := range srcs {
 			if !strings.HasSuffix(jar, ".jar") {
 				return target{}, fmt.Errorf("expected a .jar, got %s", jar)
 			}
 			if i == 0 {
-				info.jar, info.hjar = jar, jar
+				info.jar = jar
 			} else {
-				info.exports = append(info.exports, &javaInfo{jar: jar, hjar: jar})
+				info.exports = append(info.exports, &javaInfo{jar: jar, importOwner: l})
 			}
 		}
 		return target{files: srcs, java: info, runfiles: runtime}, nil
@@ -261,23 +302,27 @@ func (a *analyzer) compileJava(l label, r *rule, srcs, runtime []string) (target
 		return target{}, err
 	}
 	if r.java.runner {
-		a.graph.Sources = append(a.graph.Sources, javaRunner)
-		deps = append(deps, &javaInfo{jar: javaRunner, hjar: javaRunner})
+		if a.runner == nil {
+			a.graph.Sources = append(a.graph.Sources, javaRunner)
+			a.runner = &javaInfo{jar: javaRunner, importOwner: label{"external/bazel_tools/tools/jdk", "TestRunner"}}
+		}
+		deps = append(deps, a.runner)
 	}
 	plugins, err := a.javaPlugins(l.pkg, r.java.plugins)
 	if err != nil {
 		return target{}, err
+	}
+	compile := javaClasspath(deps, javaCompile)
+	for _, dep := range compile {
+		if err := a.javaHeader(dep); err != nil {
+			return target{}, err
+		}
 	}
 	var direct, manifests []string
 	for _, dep := range javaClasspath(deps, javaDirect) {
 		plugins = append(plugins, dep.plugins...)
 		if dep.hjar == "" {
 			continue
-		}
-		// A library used only at runtime never needs its Turbine action.
-		if dep.header != nil {
-			a.graph.Actions = append(a.graph.Actions, *dep.header)
-			dep.header = nil
 		}
 		direct = append(direct, dep.hjar)
 		if dep.jdeps != "" {
@@ -286,7 +331,7 @@ func (a *analyzer) compileJava(l label, r *rule, srcs, runtime []string) (target
 	}
 	direct = unique(direct)
 	classpath := append([]string(nil), direct...)
-	for _, dep := range javaClasspath(deps, javaCompile) {
+	for _, dep := range compile {
 		if dep.hjar != "" {
 			classpath = append(classpath, dep.hjar)
 		}

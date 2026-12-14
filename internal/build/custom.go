@@ -271,8 +271,9 @@ func (p *loader) defineRule(thread *starlark.Thread, _ *starlark.Builtin, args s
 			r.kind = "custom_test"
 		}
 		var testonly starlark.Value
-		params := make([]any, 0, 8+2*len(fields))
-		params = append(params, "name", &r.name, "visibility??", &r.visibility, "tags?", &r.tags, "testonly?", &testonly)
+		var licenses stringList
+		params := make([]any, 0, 10+2*len(fields))
+		params = append(params, "name", &r.name, "visibility??", &r.visibility, "tags?", &r.tags, "testonly?", &testonly, "applicable_licenses?", &licenses)
 		if setting != nil {
 			params = append(params, "build_setting_default", &c.setting)
 		}

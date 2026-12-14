@@ -42,9 +42,8 @@
       javaArchive = download "https://mirror.bazel.build/bazel_java_tools/releases/java/v13.8/java_tools-v13.8.zip"
         "sha256-IkKH7ytYF5U5LL2LG59DBtEau5W7pB6nKBDMnHhypfg=";
       javaTools = pkgs.runCommand "fazel-java-tools-13.8" {} ''
-        mkdir "$out"
-        ${pkgs.unzip}/bin/unzip ${javaArchive.path} java_tools/JavaBuilder_deploy.jar \
-          java_tools/Runner_deploy.jar java_tools/turbine_direct_binary_deploy.jar -d "$out"
+        # Keep the upstream BUILD files and C++ sources for ijar_cc_binary.
+        ${pkgs.unzip}/bin/unzip -q ${javaArchive.path} -d "$out"
       '';
       distdir = pkgs.linkFarm "bazel-7-distdir" ([
         javaArchive

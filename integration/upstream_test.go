@@ -54,7 +54,7 @@ var starlarkProject = project{"Bazel Starlark Java 7.6.0", "MODULE_STARLARK_SRC"
 	"//src/test/java/net/starlark/java/syntax:SyntaxTests",
 	"//src/test/java/net/starlark/java/eval:EvalTests",
 	"//src/test/java/net/starlark/java/eval:ScriptTest",
-}, 71}
+}, 124}
 
 var extensionProjects = []project{
 	{"Bzlmod package manager b3cd192", "MODULE_BOOKS_SRC", []string{"//:all"}, 1},
@@ -110,7 +110,7 @@ func (p project) usesJava() bool {
 
 func (p project) actions() int {
 	if p.src == starlarkProject.src {
-		return 23 // 11 compiles, six headers, four launchers, one shared toolchain pair
+		return 76 // 23 Java actions, 29 native objects, ijar and 23 interface JARs
 	}
 	if p.src == javaProject.src {
 		return 4 // compile and run DumpPlatformClassPath, JavaBuilder, launcher
@@ -150,9 +150,6 @@ func (p project) bazelTargets() []string {
 			"--java_runtime_version=local_jdk", "--tool_java_runtime_version=local_jdk",
 			"--java_language_version=17", "--tool_java_language_version=17",
 			"--distdir="+filepath.Join(os.Getenv("BAZEL_REGISTRY"), "modules/abseil-cpp/20230802.1/patches"))
-	}
-	if p.src == starlarkProject.src {
-		args = append(args, "--nouse_ijars")
 	}
 	return append(args, p.buildArgs()...)
 }
@@ -383,6 +380,18 @@ func TestUpstream(t *testing.T) {
 						}
 					}
 					t.Log("608 JUnit tests and ScriptTest passed")
+					edited := p.checkout(t)
+					editJUnit(t, edited)
+					st := s.build(t, edited, cacheDir, p.targets...)
+					if !st.Hit || st.Executed != 1 || st.Restored != p.actions()-1 {
+						t.Fatalf("only JUnit interface extraction should rerun: %+v", st)
+					}
+					compareProducts(t, want, p.products(t, filepath.Join(edited, "fazel-bin")))
+					out := run(t, edited, s.binary, "test", "--cache-dir", cacheDir, p.targets[0])
+					if !bytes.Contains(out, []byte("Took: ")) {
+						t.Fatalf("test did not run with the edited JUnit JAR: %s", out)
+					}
+					t.Logf("JUnit edit: all %d products unchanged, %d hits, new message at runtime", len(want), st.Restored)
 				case "MODULE_JAVA_SRC":
 					want := run(t, oracle, filepath.Join(ref, "ProjectRunner"))
 					got := run(t, dir, s.binary, "run", "--cache-dir", cacheDir, "//:ProjectRunner")
@@ -673,7 +682,7 @@ func benchmarkProjects(b *testing.B, projects []project, scope string) {
 	type sample struct{ faz, baz, analysis, inputs, execution, init, build []time.Duration }
 	tiers := []string{"Cold", "Warm disk"}
 	if len(projects) == 1 && projects[0].src == starlarkProject.src {
-		tiers = append(tiers, "Processor edit")
+		tiers = append(tiers, "JUnit implementation edit", "Processor edit")
 	}
 	results := make([][]sample, len(projects))
 	for i := range results {
@@ -684,9 +693,11 @@ func benchmarkProjects(b *testing.B, projects []project, scope string) {
 			bazelCache, fazelCache := b.TempDir(), b.TempDir()
 			var want map[string]fingerprint
 			for tier := range tiers {
-				edit := tier == 2
 				hits := p.expectedHits(tier != 0)
-				if edit {
+				switch tier {
+				case 2:
+					hits-- // Both tools must still match the original build.
+				case 3:
 					hits -= 5
 					want = nil
 				}
@@ -697,7 +708,10 @@ func benchmarkProjects(b *testing.B, projects []project, scope string) {
 				}
 				for _, tool := range tools {
 					dir := p.checkout(b)
-					if edit {
+					switch tier {
+					case 2:
+						editJUnit(b, dir)
+					case 3:
 						editJavaProcessor(b, dir)
 					}
 					program := s.binary

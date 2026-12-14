@@ -165,6 +165,8 @@ func (a *analyzer) newLoader(pkg string) *loader {
 		env[name] = starlark.NewBuiltin(name, p.builtin)
 	}
 	env["label_flag"] = starlark.NewBuiltin("label_flag", p.declare)
+	env["proto_library"] = starlark.NewBuiltin("proto_library", p.declare)
+	env["cc_proto_library"] = starlark.NewBuiltin("cc_proto_library", p.declare)
 	// rules_python re-exports the runtime rule and version aspect alongside
 	// py_binary. Loading their definitions does not select a Python runtime.
 	env["py_runtime"] = starlark.NewBuiltin("py_runtime", func(_ *starlark.Thread, _ *starlark.Builtin, _ starlark.Tuple, _ []starlark.Tuple) (starlark.Value, error) {
@@ -178,9 +180,10 @@ func (a *analyzer) newLoader(pkg string) *loader {
 	}
 	env["native"] = starlarkstruct.FromStringDict(starlark.String("native"), env)
 	env["aspect"] = starlark.NewBuiltin("aspect", defineAspect)
-	for _, name := range []string{"PyInfo", "PyRuntimeInfo", "JavaInfo", "JavaPluginInfo", "OutputGroupInfo", "CcInfo", "CcToolchainConfigInfo", "DebugPackageInfo"} {
+	for _, name := range []string{"PyInfo", "PyRuntimeInfo", "JavaInfo", "JavaPluginInfo", "ProtoInfo", "OutputGroupInfo", "CcInfo", "CcToolchainConfigInfo", "DebugPackageInfo"} {
 		env[name] = &provider{key: name}
 	}
+	env["proto_common_do_not_use"] = record("proto_common", nil)
 	env["java_common"] = record("java_common", starlark.StringDict{"JavaRuntimeInfo": &provider{key: "JavaRuntimeInfo"}})
 	env["struct"] = starlark.NewBuiltin("struct", starlarkstruct.Make)
 	env["rule"] = starlark.NewBuiltin("rule", p.defineRule)
@@ -352,7 +355,7 @@ func (p *loader) declare(_ *starlark.Thread, fn *starlark.Builtin, args starlark
 		return starlark.None, p.add(r.name, r)
 	}
 	var bash, size, timeout, message string
-	var testonly, bindir, linkshared starlark.Value
+	var testonly, bindir, linkshared, neverlink starlark.Value
 	var features stringList
 	params := []any{"name", &r.name}
 	switch r.kind {
@@ -373,12 +376,19 @@ func (p *loader) declare(_ *starlark.Thread, fn *starlark.Builtin, args starlark
 		params = append(params, "tests?", &r.tests)
 	case "package_group":
 		params = append(params, "packages?", &r.packages)
+	case "proto_library", "cc_proto_library":
+		// Packages such as Java Tools declare unrelated protobuf targets.
+		// Reject them only when requested or reached as dependencies.
+		var deps stringList
+		params = append(params, "deps?", &deps)
+		r.selectErr = fmt.Errorf("%s is unsupported", r.kind)
 	case "java_binary", "java_library", "java_test", "java_plugin", "java_import":
 		j := &javaAttrs{runner: r.kind == "java_test"}
 		r.java = j
 		params = append(params, "deps?", &j.deps, "runtime_deps?", &j.runtime)
 		if r.kind == "java_import" {
-			params = append(params, "jars", &r.srcs)
+			var srcjar string
+			params = append(params, "jars", &r.srcs, "srcjar?", &srcjar, "neverlink?", &neverlink)
 		} else {
 			params = append(params, "javacopts?", &j.opts, "plugins?", &j.plugins)
 		}
@@ -426,6 +436,9 @@ func (p *loader) declare(_ *starlark.Thread, fn *starlark.Builtin, args starlark
 	}
 	if linkshared != nil && linkshared.Truth() {
 		r.selectErr = fmt.Errorf("linkshared is unsupported")
+	}
+	if neverlink != nil {
+		r.java.neverlink = bool(neverlink.Truth())
 	}
 	if r.visibility == nil {
 		r.visibility = p.visibility
