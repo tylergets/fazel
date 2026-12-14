@@ -114,14 +114,19 @@ genrule. The fixture measures startup and caching, not a Node.js build.
 ## Performance
 
 On [RE2 with Abseil and GoogleTest](REGISTRY_BENCHMARKS.md), Fazel took
-**13.206 s cold and 46 ms warm**, versus Bazel’s **17.603 s and 3.632 s**.
-These are three-run medians in fresh workspaces at `921f714`, with Bazel
+**9.806 s cold and 40 ms warm**, versus Bazel’s **14.874 s and 3.323 s**.
+These are three-run medians in fresh workspaces at `231f493`, with Bazel
 7.6.0 in batch mode. Both libraries, five test executables and all 159 object
 files matched. Fazel restored all 166 actions on every warm build.
 
-Cold analysis, including archive extraction and patching, took 198 ms.
-Warm analysis took 15 ms. Storing compiler inputs as indices into the
+Cold analysis, including archive extraction and patching, took 195 ms.
+Warm analysis took 14 ms. Storing compiler inputs as indices into the
 source list reduced the cached graph from 1,456,435 to 439,607 bytes.
+
+Fazel schedules heavier ready compilations first, estimating cost from source
+size and declared headers. In a separate comparison alternating `921f714`
+and `231f493` over three rounds with 16 workers, median cold time fell
+from 11.290 s to 9.912 s. Warm time went from 45 ms to 47 ms.
 
 ### Earlier compiler benchmarks
 

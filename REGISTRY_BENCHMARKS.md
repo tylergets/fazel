@@ -1,14 +1,14 @@
 # Upstream Bazel target benchmarks
 
-2026-12-14 13:28 UTC. Median seconds over 3 runs per tool and cache state. Each CLI invocation
+2026-12-14 13:34 UTC. Median seconds over 3 runs per tool and cache state. Each CLI invocation
 uses a fresh workspace from the sources pinned in [flake.lock](flake.lock).
 Both tools use the upstream BUILD files and macros. The harness checks regular
 file type, relative path, SHA-256 and executable bits after every build.
 
 | Package | Products | Cache | Fazel (s) | Bazel (s) | Bazel / Fazel |
 | --- | ---: | --- | ---: | ---: | ---: |
-| RE2 2023-09-01 + Abseil + GoogleTest | 166 | Cold | 13.206 | 17.603 | 1.33× |
-| RE2 2023-09-01 + Abseil + GoogleTest | 166 | Warm disk | 0.046 | 3.632 | 78.42× |
+| RE2 2023-09-01 + Abseil + GoogleTest | 166 | Cold | 9.806 | 14.874 | 1.52× |
+| RE2 2023-09-01 + Abseil + GoogleTest | 166 | Warm disk | 0.040 | 3.323 | 82.92× |
 
 ## Stage medians (ms)
 
@@ -20,8 +20,8 @@ Separate medians exclude some process overhead and need not sum to wall time.
 
 | Package | Cache | Fazel analysis | Inputs | Execution | Bazel init + patterns | Bazel load + build |
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
-| RE2 2023-09-01 + Abseil + GoogleTest | Cold | 197.804 | 12.182 | 12977.207 | 841.088 | 15691.354 |
-| RE2 2023-09-01 + Abseil + GoogleTest | Warm disk | 15.015 | 4.472 | 18.025 | 860.201 | 2074.771 |
+| RE2 2023-09-01 + Abseil + GoogleTest | Cold | 194.764 | 4.927 | 9614.016 | 783.783 | 13369.475 |
+| RE2 2023-09-01 + Abseil + GoogleTest | Warm disk | 13.577 | 6.504 | 16.953 | 768.531 | 1812.794 |
 
 ## Targets
 
