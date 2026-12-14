@@ -348,7 +348,7 @@ func analyze(targets []string, store cache.Store, stats *Stats, opts Options) (g
 	if err != nil {
 		return graph{}, err
 	}
-	keyParts := []string{"graph-v21", opts.Mode, opts.Command, os.Getenv("FAZEL_SCRIPT_SHELL")}
+	keyParts := []string{"graph-v22", opts.Mode, opts.Command, os.Getenv("FAZEL_SCRIPT_SHELL")}
 	if len(opts.Cxxopts) > 0 {
 		keyParts = append(keyParts, cache.Key("cxxopt", opts.Cxxopts))
 	}
@@ -591,6 +591,10 @@ func (a *analyzer) resolveRule(l label, r *rule) (target, error) {
 	if err != nil {
 		return target{}, err
 	}
+	vars, err := a.templateVariables(l.pkg, r.templateDeps)
+	if err != nil {
+		return target{}, err
+	}
 	switch r.kind {
 	case "filegroup", "sh_library", "py_library":
 		return target{files: srcs, runfiles: runtimeFiles}, nil
@@ -608,7 +612,7 @@ func (a *analyzer) resolveRule(l label, r *rule) (target, error) {
 		if err != nil {
 			return target{}, err
 		}
-		r.cc.copts, err = a.compileOptions(l.pkg, r.cc.copts, locations)
+		r.cc.copts, err = a.compileOptions(l.pkg, r.cc.copts, locations, vars)
 		if err != nil {
 			return target{}, err
 		}
@@ -657,7 +661,7 @@ func (a *analyzer) resolveRule(l label, r *rule) (target, error) {
 			locations[label{l.pkg, name}] = []string{out}
 		}
 	}
-	cmd, err := a.expand(r.cmd, l.pkg, binPrefix, t.files, srcs, locations)
+	cmd, err := a.expand(r.cmd, l.pkg, t.files, srcs, locations, vars)
 	if err != nil {
 		return target{}, err
 	}

@@ -87,11 +87,11 @@ func (e *executor) stageVirtualHeaders(dir string, headers map[string]string) er
 
 // Bazel expands Make variables before tokenizing copts. Quotes group text
 // but aren't passed to GCC. No shell command is executed here.
-func (a *analyzer) compileOptions(pkg string, options []string, locations map[label][]string) ([]string, error) {
+func (a *analyzer) compileOptions(pkg string, options []string, locations map[label][]string, vars map[string]string) ([]string, error) {
 	var result []string
 	for _, opt := range options {
 		if strings.Contains(opt, "$") {
-			expanded, err := a.expand(opt, pkg, a.binPrefix(), nil, nil, locations)
+			expanded, err := a.expand(opt, pkg, nil, nil, locations, vars)
 			if err != nil {
 				return nil, err
 			}

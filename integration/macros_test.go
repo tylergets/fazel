@@ -85,17 +85,25 @@ func TestExecTransition(t *testing.T) {
 	cache := t.TempDir()
 	files := map[string]string{
 		"WORKSPACE": `workspace(name="demo")`,
-		"BUILD": `load(":generate.bzl", "generate")
+		"BUILD": `load(":generate.bzl", "generate", "settings")
 config_setting(name="optimized", values={"compilation_mode": "opt"})
 genrule(name="header", outs=["mode.h"], cmd=select({
     ":optimized": "echo '#define MODE 1' > $@",
     "//conditions:default": "echo '#define MODE 0' > $@",
 }))
-cc_binary(name="generator", srcs=["main.cc", ":mode.h"])
+settings(name="settings")
+cc_binary(name="generator", srcs=["main.cc", ":mode.h"],
+          toolchains=[":settings"], copts=["-DCONFIG_$(MODE_NAME)"])
 generate(name="generate", host=":generator", target=":generator", out="generated.txt")
-genrule(name="paths", tools=[":generator"], outs=["paths.txt"],
-        cmd="echo $(execpath :generator) $(rootpath :generator) $(rlocationpath :generator) > $@")`,
-		"generate.bzl": `def _impl(ctx):
+genrule(name="paths", tools=[":generator"], toolchains=[":settings"], outs=["paths.txt"],
+        cmd="echo $(MODE_FLAG) $(execpath :generator) $(rootpath :generator) $(rlocationpath :generator) > $@")`,
+		"generate.bzl": `def _settings(ctx):
+    return [platform_common.TemplateVariableInfo({
+        "MODE_NAME": "$(COMPILATION_MODE)",
+        "MODE_FLAG": "-DCONFIG_$(MODE_NAME)",
+    })]
+settings = rule(implementation=_settings)
+def _impl(ctx):
     host = ctx.executable.host
     target = ctx.executable.target
     ctx.actions.run(executable=host, inputs=[target], outputs=[ctx.outputs.out],
@@ -107,6 +115,9 @@ generate = rule(implementation=_impl, attrs={
 })`,
 		"main.cc": `#include <cstdio>
 #include "mode.h"
+#if (MODE && !defined(CONFIG_opt)) || (!MODE && !defined(CONFIG_fastbuild))
+#error Make variable does not match the configured header
+#endif
 #ifndef PRODUCT
 #define PRODUCT 0
 #endif

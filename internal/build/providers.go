@@ -39,6 +39,18 @@ func (p *provider) Hash() (uint32, error) {
 }
 
 func (p *provider) CallInternal(_ *starlark.Thread, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+	if p == templateVariableInfo {
+		var vars *starlark.Dict
+		if err := starlark.UnpackArgs(p.Name(), args, kwargs, "vars", &vars); err != nil {
+			return nil, err
+		}
+		for _, pair := range vars.Items() {
+			if pair[0].Type() != "string" || pair[1].Type() != "string" {
+				return nil, fmt.Errorf("TemplateVariableInfo requires a string-to-string dictionary")
+			}
+		}
+		return starlarkstruct.FromStringDict(p, starlark.StringDict{"variables": vars}), nil
+	}
 	if len(args) != 0 {
 		return nil, fmt.Errorf("provider requires named fields")
 	}

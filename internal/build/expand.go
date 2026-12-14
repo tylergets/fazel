@@ -6,7 +6,28 @@ import (
 	"strings"
 )
 
-func (a *analyzer) expand(cmd, pkg, binPrefix string, outputs, inputs []string, locations map[label][]string) (string, error) {
+func (a *analyzer) expand(cmd, pkg string, outputs, inputs []string, locations map[label][]string, vars map[string]string) (string, error) {
+	if !strings.Contains(cmd, "$") {
+		return cmd, nil
+	}
+	ctx := makeContext{a, pkg, a.binPrefix(), outputs, inputs, locations, vars}
+	return ctx.expand(cmd, 0)
+}
+
+type makeContext struct {
+	*analyzer
+	pkg, binPrefix  string
+	outputs, inputs []string
+	locations       map[label][]string
+	vars            map[string]string
+}
+
+func (c *makeContext) expand(cmd string, depth int) (string, error) {
+	if depth > 10 {
+		return "", fmt.Errorf("recursive Make variable expansion in %q", cmd)
+	}
+	pkg, binPrefix := c.pkg, c.binPrefix
+	outputs, inputs := c.outputs, c.inputs
 	var result strings.Builder
 	for {
 		before, rest, found := strings.Cut(cmd, "$")
@@ -49,19 +70,45 @@ func (a *analyzer) expand(cmd, pkg, binPrefix string, outputs, inputs []string, 
 				dir = path.Dir(outputs[0])
 			}
 			result.WriteString(dir)
-		case "BINDIR", "GENDIR":
-			result.WriteString(strings.TrimSuffix(binPrefix, "/"))
 		default:
+			if value, ok := c.vars[token]; ok {
+				// Bazel's cc_helper follows only whole-variable aliases.
+				// Genrules recursively expand the entire value.
+				alias := strings.HasPrefix(value, "$(") && strings.HasSuffix(value, ")")
+				if value != token && (c.outputs != nil || alias) {
+					if c.outputs == nil && depth >= 9 {
+						return "", fmt.Errorf("recursive C++ variable expansion in %q", value)
+					}
+					var err error
+					value, err = c.expand(value, depth+1)
+					if err != nil {
+						return "", err
+					}
+				}
+				result.WriteString(value)
+				continue
+			}
+			switch token {
+			case "BINDIR", "GENDIR":
+				result.WriteString(strings.TrimSuffix(binPrefix, "/"))
+				continue
+			case "COMPILATION_MODE":
+				result.WriteString(c.opts.Mode)
+				continue
+			case "TARGET_CPU":
+				result.WriteString("k8")
+				continue
+			}
 			kind, text, _ := strings.Cut(token, " ")
 			singular := strings.TrimSuffix(kind, "s")
 			if singular != "location" && singular != "execpath" && singular != "rootpath" && singular != "rlocationpath" {
 				return "", fmt.Errorf("unsupported expansion %q", token)
 			}
-			dep, err := a.parseLabel(pkg, strings.TrimSpace(text))
+			dep, err := c.parseLabel(pkg, strings.TrimSpace(text))
 			if err != nil {
 				return "", err
 			}
-			files, ok := locations[dep]
+			files, ok := c.locations[dep]
 			if !ok {
 				return "", fmt.Errorf("%s is not a declared input", dep)
 			}
@@ -83,7 +130,7 @@ func (a *analyzer) expand(cmd, pkg, binPrefix string, outputs, inputs []string, 
 					if rest, ok := strings.CutPrefix(file, "external/"); ok {
 						file = rest
 					} else {
-						ws, err := a.graph.workspace()
+						ws, err := c.graph.workspace()
 						if err != nil {
 							return "", err
 						}

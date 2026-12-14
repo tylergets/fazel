@@ -42,6 +42,7 @@ type rule struct {
 	kind, name, actual, cmd                          string
 	srcs, tools, outs, data, tests, tags, visibility stringList
 	runtimeDeps                                      stringList
+	templateDeps                                     stringList
 	main                                             string
 	executable                                       bool
 	cc                                               *ccAttrs
@@ -240,6 +241,7 @@ func (p *loader) declare(_ *starlark.Thread, fn *starlark.Builtin, args starlark
 		params = append(params, "toolchain", &r.actual, "toolchain_type", &r.toolchainType,
 			"exec_compatible_with?", &r.execConstraints, "target_compatible_with?", &r.targetConstraints)
 	case "genrule":
+		params = append(params, "toolchains?", &r.templateDeps)
 		params = append(params, "outs", &r.outs, "cmd?", &r.cmd, "cmd_bash?", &bash, "tools?", &r.tools, "executable?", &r.executable, "message?", &message, "output_to_bindir?", &bindir)
 	case "alias":
 		params = append(params, "actual", &r.actual)
@@ -257,6 +259,7 @@ func (p *loader) declare(_ *starlark.Thread, fn *starlark.Builtin, args starlark
 		}
 	case "cc_library", "cc_binary", "cc_test":
 		r.cc = new(ccAttrs)
+		params = append(params, "toolchains?", &r.templateDeps)
 		params = append(params, r.cc.params()...)
 	}
 	if r.kind != "alias" && r.kind != "test_suite" {

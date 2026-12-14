@@ -88,6 +88,7 @@
         MODULE_LOGGING_SRC = "${generators}/bzlmod/01-depend_on_bazel_module";
         MODULE_BOOKS_SRC = "${generators}/bzlmod/05-integrate_third_party_package_manager";
         MODULE_DEV_SRC = "${generators}/bzlmod/06-specify_dev_dependency";
+        VARIABLES_SRC = "${generators}/make-variables";
         BROTLI_SRC = "${brotli}";
         FLATBUFFERS_SRC = packageTree "flatbuffers-generator" flatbuffers [ "BUILD" "build_defs.bzl" "include" "src" "tests" "grpc" ];
         SKYLIB_SRC = packageTree "skylib-template" skylib [ "lib" "rules" "tests/expand_template" ];

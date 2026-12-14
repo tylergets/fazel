@@ -173,7 +173,7 @@ func (s *ruleActions) expandLocation(_ *starlark.Thread, _ *starlark.Builtin, ar
 			return starlark.String(result.String()), nil
 		}
 		result.WriteString(input[:match[0]])
-		value, err := s.analyzer.expand(input[match[0]:match[1]], s.owner.pkg, s.analyzer.binPrefix(), nil, nil, locations)
+		value, err := s.analyzer.expand(input[match[0]:match[1]], s.owner.pkg, nil, nil, locations, nil)
 		if err != nil {
 			return nil, err
 		}

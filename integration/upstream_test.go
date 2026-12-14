@@ -59,16 +59,18 @@ var providersProject = project{"Bazel provider rules b3cd192", "MODULE_GENERATOR
 var runtimeProject = project{"Bazel executable and test rules b3cd192", "MODULE_GENERATORS_SRC",
 	[]string{"//executable:bazel_haikus", "//test_rule:80columns", "//runfiles:e", "//runfiles:bin", "//expand_template:hello"}, 9}
 
+var variablesProject = project{"Bazel Make variables b3cd192", "VARIABLES_SRC", []string{"//testapp:all"}, 10}
+
 func (p project) usesPython() bool {
 	return p.name == generatorProject.name || p.name == providersProject.name || p.src == "MODULE_FANOUT_SRC"
 }
 
 func (p project) compareExec() bool {
-	return p.usesPython() || p.src == flatbuffersProject.src || p.src == "EXEC_FIXTURE"
+	return p.usesPython() || p.src == flatbuffersProject.src || p.src == variablesProject.src || p.src == "EXEC_FIXTURE"
 }
 
 func (p project) actions() int {
-	if p.name == generatorProject.name || p.src == "BAZEL_SRC" {
+	if p.name == generatorProject.name || p.src == "BAZEL_SRC" || p.src == variablesProject.src {
 		return p.count - 1 // two generated sources share one action
 	}
 	return p.count
@@ -251,7 +253,7 @@ func TestUpstream(t *testing.T) {
 	s := setup(t)
 	t.Setenv("USE_BAZEL_VERSION", "7.6.0")
 	t.Setenv("MY_SHELL_BIN_PATH", os.Getenv("BAZEL_SH"))
-	projects := append(slices.Clone(upstreamProjects), registryProject, generatorProject, providersProject, loggingProject, runtimeProject)
+	projects := append(slices.Clone(upstreamProjects), registryProject, generatorProject, providersProject, loggingProject, runtimeProject, variablesProject)
 	for _, p := range append(projects, extensionProjects...) {
 		t.Run(p.name, func(t *testing.T) {
 			ref := s.bazel(t, p.checkout(t), p.bazelTargets()...)
@@ -425,12 +427,16 @@ func BenchmarkExtensions(b *testing.B) {
 }
 
 func BenchmarkRuntime(b *testing.B) {
-	benchmarkProjects(b, []project{runtimeProject}, `- The original bazelbuild/examples rules workspace at b3cd192 generates a
+	benchmarkProjects(b, []project{runtimeProject, variablesProject}, `- The original bazelbuild/examples rules workspace at b3cd192 generates a
   fortune script and its data, a line-length test, two shell executables and
   a library script, plus a C++ source, object and binary via rules_cc 0.0.9.
 - Bazel uses the Nix shell wrapper for the fortune rule's run_shell command.
   All nine files are compared. Fazel restores all nine actions warm.
   Program invocation and test execution are outside the build timings.
+- The complete make-variables workspace builds testapp:all. Its five genrules
+  produce six files with predefined variables, paths and a custom variable
+  from a Starlark TemplateVariableInfo provider. The comparison also checks
+  the app binary and its object in both target and exec configurations.
 `)
 }
 

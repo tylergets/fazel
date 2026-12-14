@@ -7,7 +7,10 @@ import (
 	"go.starlark.net/starlarkstruct"
 )
 
+var templateVariableInfo = &provider{key: "TemplateVariableInfo"}
+
 var platformCommon = record("platform_common", starlark.StringDict{
+	"TemplateVariableInfo": templateVariableInfo,
 	"ToolchainInfo": starlark.NewBuiltin("ToolchainInfo", func(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 		if len(args) != 0 {
 			return nil, fmt.Errorf("ToolchainInfo requires named fields")
@@ -15,6 +18,37 @@ var platformCommon = record("platform_common", starlark.StringDict{
 		return starlarkstruct.FromKeywords(starlark.String("ToolchainInfo"), kwargs), nil
 	}),
 })
+
+// The toolchains attribute names provider targets in the current configuration,
+// unlike tools, whose executable dependencies transition to the exec platform.
+func (a *analyzer) templateVariables(pkg string, deps stringList) (map[string]string, error) {
+	if len(deps) == 0 {
+		return nil, nil
+	}
+	vars := map[string]string{}
+	for _, text := range deps {
+		l, err := a.parseLabel(pkg, text)
+		if err != nil {
+			return nil, err
+		}
+		t, err := a.resolve(l, pkg)
+		if err != nil {
+			return nil, err
+		}
+		info := t.providers[templateVariableInfo.key]
+		if info == nil {
+			return nil, fmt.Errorf("%s does not provide TemplateVariableInfo", l)
+		}
+		dict, _ := info.(*starlarkstruct.Struct).Attr("variables")
+		for _, pair := range dict.(*starlark.Dict).Items() {
+			name, _ := starlark.AsString(pair[0])
+			if _, set := vars[name]; !set { // Bazel uses the first matching provider.
+				vars[name], _ = starlark.AsString(pair[1])
+			}
+		}
+	}
+	return vars, nil
+}
 
 var configCommon = record("config_common", starlark.StringDict{
 	"toolchain_type": starlark.NewBuiltin("toolchain_type", func(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
