@@ -166,6 +166,11 @@ func (sl *stringList) Unpack(v starlark.Value) error {
 	return nil
 }
 
+type configCondition struct {
+	match bool
+	err   error
+}
+
 type loader struct {
 	repoCode    string
 	repoLabels  []string
@@ -177,7 +182,7 @@ type loader struct {
 	pkg         string
 	rules       map[string]*rule
 	visibility  stringList
-	conditions  map[string]bool
+	conditions  map[string]configCondition
 	modules     map[string]starlark.StringDict
 	env         starlark.StringDict
 	pending     []pendingRule
@@ -207,7 +212,7 @@ func unsupportedBuiltin(_ *starlark.Thread, fn *starlark.Builtin, _ starlark.Tup
 }
 
 func (a *analyzer) newLoader(pkg string) *loader {
-	p := &loader{a: a, pkg: pkg, rules: make(map[string]*rule), conditions: make(map[string]bool), modules: make(map[string]starlark.StringDict)}
+	p := &loader{a: a, pkg: pkg, rules: make(map[string]*rule), conditions: make(map[string]configCondition), modules: make(map[string]starlark.StringDict)}
 	env := starlark.StringDict{}
 	for _, kind := range []string{"filegroup", "genrule", "alias", "sh_binary", "sh_test", "sh_library", "py_binary", "py_library", "py_test", "test_suite", "cc_library", "cc_binary", "cc_test", "java_binary", "java_library", "java_import", "java_plugin", "java_test", "package_group", "toolchain"} {
 		env[kind] = starlark.NewBuiltin(kind, p.declare)
@@ -300,7 +305,7 @@ func (a *analyzer) newLoader(pkg string) *loader {
 	return p
 }
 
-func (a *analyzer) evaluate(pkg, filename string, data []byte) (map[string]*rule, map[string]bool, error) {
+func (a *analyzer) evaluate(pkg, filename string, data []byte) (map[string]*rule, map[string]configCondition, error) {
 	p := a.newLoader(pkg)
 	thread := p.thread(filename, pkg)
 	// Most packages are evaluated once. Only retain compiled BUILD programs
@@ -532,7 +537,7 @@ func (p *loader) declare(_ *starlark.Thread, fn *starlark.Builtin, args starlark
 	for _, pair := range kwargs {
 		if expr, ok := pair[1].(*selectExpr); ok {
 			value, err := expr.resolve(p)
-			if errors.Is(err, errNoMatch) {
+			if errors.Is(err, errNoMatch) || errors.Is(err, errFeatureFlag) {
 				// A dependency in this package may only be reachable through
 				// a transition. Report the failure only if this variant is used.
 				r.selectErr = err
@@ -735,8 +740,8 @@ func (p *loader) condition(l label) (bool, error) {
 			}
 			conditions, rules = f.conditions, f.rules
 		}
-		if match, ok := conditions[l.name]; ok {
-			return match, nil
+		if condition, ok := conditions[l.name]; ok {
+			return condition.match, condition.err
 		}
 		r := rules[l.name]
 		if r == nil && l.pkg == p.pkg {
@@ -887,8 +892,8 @@ func (p *loader) builtin(thread *starlark.Thread, fn *starlark.Builtin, args sta
 	case "config_setting":
 		var name string
 		var values, flags, defines *starlark.Dict
-		var constraints, visibility stringList
-		if err := unpack("name", &name, "values?", &values, "constraint_values?", &constraints, "flag_values?", &flags, "define_values?", &defines, "visibility?", &visibility); err != nil {
+		var constraints, visibility, tags stringList
+		if err := unpack("name", &name, "values?", &values, "constraint_values?", &constraints, "flag_values?", &flags, "define_values?", &defines, "visibility?", &visibility, "tags?", &tags); err != nil {
 			return nil, err
 		}
 		// No --define values are set in the default configuration.
@@ -920,6 +925,12 @@ func (p *loader) builtin(thread *starlark.Thread, fn *starlark.Builtin, args sta
 						return nil, fmt.Errorf("unsupported configuration %q", key)
 					}
 					v, err := p.flagValue(key)
+					if errors.Is(err, errFeatureFlag) {
+						// Feature flags may depend on aspects unavailable until
+						// analysis. Keep unrelated targets in this package usable.
+						p.conditions[name] = configCondition{err: fmt.Errorf("%s: %w", name, err)}
+						return starlark.None, nil
+					}
 					if err != nil {
 						return p.deferRule(fn, kwargs, err)
 					}
@@ -934,7 +945,7 @@ func (p *loader) builtin(thread *starlark.Thread, fn *starlark.Builtin, args sta
 		for _, c := range constraints {
 			match = match && platformMatches(c)
 		}
-		p.conditions[name] = match
+		p.conditions[name] = configCondition{match: match}
 	case "select":
 		var choices *starlark.Dict
 		var msg string

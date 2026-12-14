@@ -147,7 +147,7 @@ use_repo(tel, "aspect_tools_telemetry_report")`,
 		"BUILD": `load("@aspect_tools_telemetry_report//:defs.bzl", "TELEMETRY")
 load("@bazel_env.bzl//:bazel_env.bzl", "bazel_env")
 exports_files(["bash.patch"])
-bazel_env(name = "env", tools = {"format": ":format"})
+bazel_env(name = "env", tools = {"format": ":format"}, toolchains = {"node": "@rules_nodejs//nodejs:toolchain_type"})
 genrule(name = "format", srcs = ["@aspect_tools_telemetry_report//:report.json"], outs = ["format.sh"],
     executable = True, cmd = """echo '#!` + os.Getenv("BAZEL_SH") + `' > $@
 echo 'sed -i "s/ *$$//" "$$BUILD_WORKSPACE_DIRECTORY/input"' >> $@

@@ -2,6 +2,7 @@ package build
 
 import (
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -121,7 +122,12 @@ func (a *analyzer) settingDefault(key string) (starlark.Value, error) {
 	return buildSetting(l, f.rules[l.name])
 }
 
+var errFeatureFlag = errors.New("unsupported feature flag")
+
 func buildSetting(l label, r *rule) (starlark.Value, error) {
+	if r != nil && r.custom != nil && r.custom.setting == nil {
+		return nil, fmt.Errorf("%w %s", errFeatureFlag, l)
+	}
 	if r == nil || r.custom == nil || r.custom.setting == nil {
 		return nil, fmt.Errorf("%s is not a build setting", l)
 	}

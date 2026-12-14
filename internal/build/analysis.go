@@ -100,7 +100,7 @@ type graph struct {
 }
 
 type packageFile struct {
-	conditions   map[string]bool
+	conditions   map[string]configCondition
 	loading      bool
 	name, digest string
 	data         []byte
