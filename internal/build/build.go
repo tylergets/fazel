@@ -2,41 +2,100 @@
 package build
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
+	"time"
 
 	"fazel/internal/cache"
 )
 
+type Options struct {
+	Command, Strategy, Cleanup, Mode string
+	Jobs                             int
+	Args                             []string
+}
+
 type Stats struct {
-	AnalysisHit      bool `json:"analysis_hit"`
-	BuildEvaluations int  `json:"build_evaluations"`
-	ExecutedActions  int  `json:"executed_actions"`
-	ActionHits       int  `json:"action_hits"`
+	AnalysisHit      bool  `json:"analysis_hit"`
+	BuildEvaluations int   `json:"build_evaluations"`
+	ExecutedActions  int   `json:"executed_actions"`
+	ActionHits       int   `json:"action_hits"`
+	AnalysisUS       int64 `json:"analysis_us"`
+	InputsUS         int64 `json:"inputs_us"`
+	ExecutionUS      int64 `json:"execution_us"`
+	StagedInputs     int64 `json:"staged_inputs"`
 }
 
 type artifact struct {
-	ready  chan struct{}
-	data   []byte
-	mode   os.FileMode
-	digest string
-	hit    bool
-	err    error
+	data     []byte
+	mode     os.FileMode
+	digest   string
+	producer *task
+	stage    sync.Once
+	stageErr error
 }
 
-// Run builds targets relative to the workspace root (the working directory).
-func Run(targets []string, store cache.Store) (Stats, error) {
+type task struct {
+	a        *action
+	pending  atomic.Int32
+	children []*task
+	hit      bool
+}
+
+type executor struct {
+	store    cache.Store
+	files    map[string]*artifact
+	local    bool
+	openRoot func() (*os.File, error)
+	staged   atomic.Int64
+}
+
+// Run builds targets relative to the current workspace.
+func Run(targets []string, store cache.Store, opts Options) (Stats, error) {
 	var stats Stats
-	g, err := analyze(targets, store, &stats)
+	if opts.Strategy != "local" && opts.Strategy != "isolated" {
+		return stats, fmt.Errorf("unsupported spawn strategy %q", opts.Strategy)
+	}
+	if opts.Cleanup != "immediate" && opts.Cleanup != "deferred" {
+		return stats, fmt.Errorf("unsupported cleanup policy %q", opts.Cleanup)
+	}
+	if opts.Jobs < 1 || opts.Jobs > 4096 {
+		return stats, fmt.Errorf("jobs must be between 1 and 4096")
+	}
+	switch opts.Mode {
+	case "fastbuild", "dbg", "opt":
+	default:
+		return stats, fmt.Errorf("unsupported compilation mode %q", opts.Mode)
+	}
+	start := time.Now()
+	g, err := analyze(targets, store, &stats, opts)
 	if err != nil {
 		return stats, err
 	}
-	files := make(map[string]*artifact)
+	stats.AnalysisUS = time.Since(start).Microseconds()
+	start = time.Now()
+	e := executor{store: store, local: opts.Strategy == "local", files: make(map[string]*artifact, len(g.Sources)+len(g.Actions))}
+	// Don't allocate an execution tree at all for a fully warm build.
+	var lease *os.File
+	e.openRoot = sync.OnceValues(func() (*os.File, error) {
+		f, err := store.ExecRoot()
+		lease = f
+		return f, err
+	})
+	defer func() {
+		if lease != nil {
+			if opts.Cleanup == "immediate" {
+				_ = os.RemoveAll(lease.Name())
+			}
+			lease.Close()
+		}
+	}()
 	for _, name := range g.Sources {
 		info, err := os.Stat(name)
 		if err != nil {
@@ -49,107 +108,108 @@ func Run(targets []string, store cache.Store) (Stats, error) {
 		if err != nil {
 			return stats, err
 		}
-		files[name] = &artifact{data: data, digest: cache.Digest(data), mode: 0444 | info.Mode()&0111}
+		e.files[name] = &artifact{data: data, digest: cache.Digest(data), mode: 0444 | info.Mode()&0111}
 	}
-	for _, a := range g.Actions {
-		files[a.Output] = &artifact{ready: make(chan struct{}), mode: 0555}
+	stats.InputsUS = time.Since(start).Microseconds()
+	start = time.Now()
+	if err := e.schedule(g.Actions, opts.Jobs, &stats); err != nil {
+		return stats, err
 	}
-	// Wait for prerequisites before taking a worker slot. A diamond's shared
-	// prerequisite runs once and closing its channel wakes both dependents.
-	slots := make(chan struct{}, runtime.GOMAXPROCS(0))
-	var wg sync.WaitGroup
-	for _, a := range g.Actions {
-		wg.Go(func() {
-			out := files[a.Output]
-			defer close(out.ready)
-			for _, name := range a.Inputs {
-				if in := files[name]; in.ready != nil {
-					<-in.ready
-					if in.err != nil {
-						out.err = in.err
-						return
-					}
-				}
-			}
-			slots <- struct{}{}
-			defer func() { <-slots }()
-			out.data, out.hit, out.err = a.execute(files, store)
-			if out.err == nil {
-				out.digest = cache.Digest(out.data)
-				name := filepath.Join("fazel-bin", strings.TrimPrefix(a.Output, binPrefix))
-				out.err = cache.WriteFile(name, out.data, out.mode)
-			}
-		})
-	}
-	wg.Wait()
-	for _, a := range g.Actions {
-		out := files[a.Output]
-		if out.err != nil {
-			return stats, fmt.Errorf("%s: %w", a.Output, out.err)
+	stats.ExecutionUS = time.Since(start).Microseconds()
+	stats.StagedInputs = e.staged.Load()
+	if opts.Command != "build" {
+		if len(g.Programs) == 0 {
+			return stats, fmt.Errorf("no runnable targets for %s", opts.Command)
 		}
-		if out.hit {
-			stats.ActionHits++
-		} else {
-			stats.ExecutedActions++
+		for _, program := range g.Programs {
+			cmd := exec.Command(outputPath(program), opts.Args...)
+			cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+			if err := cmd.Run(); err != nil {
+				return stats, fmt.Errorf("%s: %w", program, err)
+			}
 		}
 	}
 	return stats, nil
 }
 
-func (a action) execute(files map[string]*artifact, store cache.Store) ([]byte, bool, error) {
-	// The Nix shell supplies an immutable, ordered set of tools. An ambient
-	// PATH can change in place, so never reuse action outputs in that case.
-	tools := os.Getenv("FAZEL_TOOL_PATH")
-	var key string
-	shell := "bash"
-	if tools != "" {
-		shell = filepath.Join(filepath.SplitList(tools)[0], "bash")
-		parts := []any{runtime.GOOS, runtime.GOARCH, tools, a}
-		for _, name := range a.Inputs {
-			parts = append(parts, files[name].digest, files[name].mode)
+func outputPath(name string) string {
+	return filepath.Join("fazel-bin", strings.TrimPrefix(name, binPrefix))
+}
+
+// Build edges in topological order. Only runnable actions occupy worker
+// slots, so a six-figure graph doesn't require six figures of goroutines.
+func (e *executor) schedule(actions []action, jobs int, stats *Stats) error {
+	if len(actions) == 0 {
+		return nil
+	}
+	tasks := make([]task, len(actions))
+	ready := make(chan *task, len(actions))
+	for i := range actions {
+		t := &tasks[i]
+		t.a = &actions[i]
+		for _, name := range t.a.Inputs {
+			in := e.files[name]
+			if in == nil {
+				return fmt.Errorf("unknown input %s", name)
+			}
+			if p := in.producer; p != nil {
+				p.children = append(p.children, t)
+				t.pending.Add(1)
+			}
 		}
-		key = cache.Key("action", parts)
-		if data, ok := store.Get(key); ok {
-			return data, true, nil
+		for _, name := range t.a.Outputs {
+			if e.files[name] != nil || !strings.HasPrefix(name, binPrefix) || !filepath.IsLocal(strings.TrimPrefix(name, binPrefix)) {
+				return fmt.Errorf("invalid or conflicting output %s", name)
+			}
+			e.files[name] = &artifact{producer: t, mode: 0555}
 		}
-	} else {
-		tools = os.Getenv("PATH")
-	}
-	dir, err := os.MkdirTemp("", "fazel-action-*")
-	if err != nil {
-		return nil, false, err
-	}
-	defer os.RemoveAll(dir)
-	for _, name := range a.Inputs {
-		in := files[name]
-		p := filepath.Join(dir, name)
-		if err := os.MkdirAll(filepath.Dir(p), 0755); err != nil {
-			return nil, false, err
-		}
-		if err := os.WriteFile(p, in.data, in.mode); err != nil {
-			return nil, false, err
+		if t.pending.Load() == 0 {
+			ready <- t
 		}
 	}
-	out := filepath.Join(dir, a.Output)
-	if err := os.MkdirAll(filepath.Dir(out), 0755); err != nil {
-		return nil, false, err
+	ctx, cancel := context.WithCancelCause(context.Background())
+	defer cancel(nil)
+	var remaining atomic.Int64
+	remaining.Store(int64(len(tasks)))
+	var workers sync.WaitGroup
+	for range min(jobs, len(tasks)) {
+		workers.Go(func() {
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case t, ok := <-ready:
+					if !ok {
+						return
+					}
+					hit, err := e.execute(ctx, t.a)
+					if err != nil {
+						cancel(fmt.Errorf("%s: %w", t.a.Outputs[0], err))
+						return
+					}
+					t.hit = hit
+					for _, child := range t.children {
+						if child.pending.Add(-1) == 0 {
+							ready <- child
+						}
+					}
+					if remaining.Add(-1) == 0 {
+						close(ready)
+					}
+				}
+			}
+		})
 	}
-	cmd := exec.Command(shell, "-e", "-o", "pipefail", "-c", a.Command)
-	cmd.Dir = dir
-	cmd.Env = []string{"PATH=" + tools, "LC_ALL=C"}
-	if log, err := cmd.CombinedOutput(); err != nil {
-		return nil, false, fmt.Errorf("%w: %s", err, log)
+	workers.Wait()
+	if err := context.Cause(ctx); err != nil {
+		return err
 	}
-	info, err := os.Lstat(out)
-	if err != nil {
-		return nil, false, err
+	for i := range tasks {
+		if tasks[i].hit {
+			stats.ActionHits++
+		} else {
+			stats.ExecutedActions++
+		}
 	}
-	if !info.Mode().IsRegular() {
-		return nil, false, fmt.Errorf("expected regular output file")
-	}
-	data, err := os.ReadFile(out)
-	if err == nil && key != "" {
-		store.Put(key, data)
-	}
-	return data, false, err
+	return nil
 }

@@ -3,11 +3,14 @@ package build
 import (
 	"fmt"
 	"io/fs"
+	"os"
 	"path"
 	"regexp"
 	"strings"
 
+	"fazel/internal/cache"
 	"go.starlark.net/starlark"
+	"go.starlark.net/starlarkstruct"
 )
 
 type label struct{ pkg, name string }
@@ -30,15 +33,32 @@ func parseLabel(pkg, text string) (label, error) {
 		}
 	}
 	if (pkg != "" && !validPath(pkg)) || !validPath(name) {
-		return label{}, fmt.Errorf("invalid label %q", text)
+		return label{}, fmt.Errorf("invalid or external label %q", text)
 	}
 	return label{pkg, name}, nil
 }
 
 type rule struct {
-	name, out, cmd string
-	srcs           []label
-	public         bool
+	kind, name, actual, cmd                          string
+	srcs, tools, outs, data, tests, tags, visibility stringList
+	executable                                       bool
+	cc                                               *ccAttrs
+}
+
+func (r *rule) isTest() bool { return strings.HasSuffix(r.kind, "_test") || r.kind == "test_suite" }
+func (r *rule) visible(pkg string) bool {
+	for _, v := range r.visibility {
+		if v == "//visibility:public" || v == "//"+pkg+":__pkg__" {
+			return true
+		}
+		if prefix, ok := strings.CutSuffix(v, ":__subpackages__"); ok {
+			base := strings.TrimPrefix(prefix, "//")
+			if base == "" || pkg == base || strings.HasPrefix(pkg, base+"/") {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 type stringList []string
@@ -46,95 +66,276 @@ type stringList []string
 func (sl *stringList) Unpack(v starlark.Value) error {
 	list, ok := v.(*starlark.List)
 	if !ok {
-		return fmt.Errorf("expected a list, got %s", v.Type())
+		return fmt.Errorf("expected list, got %s", v.Type())
 	}
-	for i := 0; i < list.Len(); i++ {
+	*sl = make([]string, list.Len())
+	for i := range *sl {
 		s, ok := starlark.AsString(list.Index(i))
 		if !ok {
-			return fmt.Errorf("expected a string at index %d", i)
+			return fmt.Errorf("expected string at index %d", i)
 		}
-		*sl = append(*sl, s)
+		(*sl)[i] = s
 	}
 	return nil
 }
 
-func evaluate(pkg, filename string, data []byte) (map[string]*rule, error) {
-	rules := make(map[string]*rule)
-	declare := func(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
-		if len(args) != 0 {
-			return nil, fmt.Errorf("%s requires named arguments", fn.Name())
-		}
-		var r rule
-		var srcs, outs, visibility stringList
-		var executable bool
-		params := []any{"name", &r.name}
-		if fn.Name() == "genrule" {
-			params = append(params, "outs", &outs, "cmd", &r.cmd, "executable?", &executable)
-		}
-		params = append(params, "srcs?", &srcs, "visibility?", &visibility)
-		if err := starlark.UnpackArgs(fn.Name(), args, kwargs, params...); err != nil {
-			return nil, err
-		}
-		if !validPath(r.name) || rules[r.name] != nil {
-			return nil, fmt.Errorf("invalid or duplicate target %q", r.name)
-		}
-		rules[r.name] = &r
-		if fn.Name() == "genrule" {
-			if len(outs) != 1 || !validPath(outs[0]) || rules[outs[0]] != nil {
-				return nil, fmt.Errorf("%s requires one unique output", r.name)
-			}
-			r.out = outs[0]
-			rules[r.out] = &r
-		}
-		if len(visibility) > 0 {
-			if len(visibility) != 1 || (visibility[0] != "//visibility:public" && visibility[0] != "//visibility:private") {
-				return nil, fmt.Errorf("unsupported visibility: %v", visibility)
-			}
-			r.public = visibility[0] == "//visibility:public"
-		}
-		for _, text := range srcs {
-			l, err := parseLabel(pkg, text)
-			if err != nil {
-				return nil, err
-			}
-			r.srcs = append(r.srcs, l)
-		}
-		return starlark.None, nil
-	}
-	env := starlark.StringDict{
-		"filegroup": starlark.NewBuiltin("filegroup", declare),
-		"genrule":   starlark.NewBuiltin("genrule", declare),
-	}
-	_, err := starlark.ExecFile(&starlark.Thread{Name: filename}, filename, data, env)
-	if err != nil {
-		return nil, fmt.Errorf("%s: %w", filename, err)
-	}
-	return rules, nil
+type loader struct {
+	a          *analyzer
+	pkg        string
+	rules      map[string]*rule
+	visibility stringList
+	conditions map[string]bool
+	modules    map[string]starlark.StringDict
+	env        starlark.StringDict
 }
 
-func expand(cmd, output string, inputs []string) (string, error) {
-	var result strings.Builder
-	for {
-		before, rest, found := strings.Cut(cmd, "$")
-		result.WriteString(before)
-		if !found {
-			return result.String(), nil
+func (a *analyzer) evaluate(pkg, filename string, data []byte) (map[string]*rule, error) {
+	p := &loader{a: a, pkg: pkg, rules: make(map[string]*rule), conditions: make(map[string]bool), modules: make(map[string]starlark.StringDict)}
+	env := starlark.StringDict{}
+	for _, kind := range []string{"filegroup", "genrule", "alias", "sh_binary", "sh_test", "sh_library", "test_suite", "cc_library", "cc_binary", "cc_test"} {
+		env[kind] = starlark.NewBuiltin(kind, p.declare)
+	}
+	for _, name := range []string{"package", "licenses", "exports_files", "config_setting", "select", "glob", "package_name"} {
+		env[name] = starlark.NewBuiltin(name, p.builtin)
+	}
+	env["native"] = starlarkstruct.FromStringDict(starlark.String("native"), env)
+	env["struct"] = starlark.NewBuiltin("struct", starlarkstruct.Make)
+	env["cc_common"] = starlarkstruct.FromStringDict(starlark.String("cc_common"), nil)
+	p.env = env
+	thread := &starlark.Thread{Name: filename, Load: p.load}
+	if _, err := starlark.ExecFile(thread, filename, data, env); err != nil {
+		return nil, fmt.Errorf("%s: %w", filename, err)
+	}
+	return p.rules, nil
+}
+
+func (p *loader) load(thread *starlark.Thread, text string) (starlark.StringDict, error) {
+	parent := path.Dir(thread.Name)
+	if parent == "." {
+		parent = ""
+	}
+	l, err := parseLabel(parent, text)
+	if err != nil {
+		return nil, err
+	}
+	name := path.Join(l.pkg, l.name)
+	if !strings.HasSuffix(name, ".bzl") {
+		return nil, fmt.Errorf("expected .bzl module: %s", name)
+	}
+	if globals, ok := p.modules[name]; ok {
+		if globals == nil {
+			return nil, fmt.Errorf("load cycle at %s", name)
 		}
-		switch {
-		case strings.HasPrefix(rest, "$"):
-			result.WriteByte('$')
-			cmd = rest[1:]
-		case strings.HasPrefix(rest, "@"):
-			result.WriteString(output)
-			cmd = rest[1:]
-		case strings.HasPrefix(rest, "<") && len(inputs) == 1:
-			result.WriteString(inputs[0])
-			cmd = rest[1:]
-		case strings.HasPrefix(rest, "(SRCS)"):
-			result.WriteString(strings.Join(inputs, " "))
-			cmd = rest[len("(SRCS)"):]
-		default:
-			return "", fmt.Errorf("unsupported or invalid expansion at $%s", rest)
+		return globals, nil
+	}
+	if err := p.a.checkBoundary(l); err != nil {
+		return nil, err
+	}
+	f, err := p.a.lookup(l.pkg)
+	if err != nil {
+		return nil, err
+	}
+	if f.name == "" {
+		return nil, fmt.Errorf("module outside package: %s", name)
+	}
+	p.a.graph.Packages[l.pkg] = f.digest
+	data, err := os.ReadFile(name)
+	if err != nil {
+		return nil, err
+	}
+	p.a.graph.Modules[name] = cache.Digest(data)
+	p.modules[name] = nil
+	globals, err := starlark.ExecFile(&starlark.Thread{Name: name, Load: p.load}, name, data, p.env)
+	if err != nil {
+		return nil, err
+	}
+	p.modules[name] = globals
+	return globals, nil
+}
+
+func (p *loader) declare(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+	if len(args) != 0 {
+		return nil, fmt.Errorf("%s requires named arguments", fn.Name())
+	}
+	r := &rule{kind: fn.Name()}
+	var bash, size, timeout string
+	var testonly starlark.Value
+	params := []any{"name", &r.name}
+	switch r.kind {
+	case "genrule":
+		params = append(params, "outs", &r.outs, "cmd?", &r.cmd, "cmd_bash?", &bash, "tools?", &r.tools, "executable?", &r.executable)
+	case "alias":
+		params = append(params, "actual", &r.actual)
+	case "test_suite":
+		params = append(params, "tests", &r.tests)
+	case "cc_library", "cc_binary", "cc_test":
+		r.cc = new(ccAttrs)
+		params = append(params, r.cc.params()...)
+	}
+	if r.kind != "alias" && r.kind != "test_suite" {
+		params = append(params, "srcs?", &r.srcs)
+	}
+	if r.isTest() {
+		params = append(params, "size?", &size, "timeout?", &timeout)
+	}
+	params = append(params, "visibility?", &r.visibility, "tags?", &r.tags, "data?", &r.data, "testonly?", &testonly)
+	if err := starlark.UnpackArgs(fn.Name(), args, kwargs, params...); err != nil {
+		return nil, err
+	}
+	if r.visibility == nil {
+		r.visibility = p.visibility
+	}
+	if err := p.add(r.name, r); err != nil {
+		return nil, err
+	}
+	if r.kind == "genrule" {
+		if bash != "" {
+			r.cmd = bash
+		}
+		if len(r.outs) == 0 || r.cmd == "" || (r.executable && len(r.outs) != 1) {
+			return nil, fmt.Errorf("invalid genrule %s: check cmd and outs", r.name)
+		}
+		for _, out := range r.outs {
+			if err := p.add(out, r); err != nil {
+				return nil, err
+			}
 		}
 	}
+	return starlark.None, nil
+}
+
+func (p *loader) add(name string, r *rule) error {
+	if !validPath(name) || p.rules[name] != nil {
+		return fmt.Errorf("invalid or duplicate target %q", name)
+	}
+	p.rules[name] = r
+	return nil
+}
+
+func (p *loader) builtin(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+	unpack := func(params ...any) error { return starlark.UnpackArgs(fn.Name(), args, kwargs, params...) }
+	switch fn.Name() {
+	case "package":
+		var testonly starlark.Value
+		return starlark.None, unpack("default_visibility?", &p.visibility, "default_testonly?", &testonly)
+	case "package_name":
+		return starlark.String(p.pkg), unpack()
+	case "licenses":
+		var list stringList
+		return starlark.None, unpack("licenses", &list)
+	case "exports_files":
+		var files, vis, licenses stringList
+		if err := unpack("srcs", &files, "visibility?", &vis, "licenses?", &licenses); err != nil {
+			return nil, err
+		}
+		if vis == nil {
+			vis = stringList{"//visibility:public"}
+		}
+		for _, name := range files {
+			if err := p.add(name, &rule{name: name, kind: "source", visibility: vis}); err != nil {
+				return nil, err
+			}
+		}
+	case "config_setting":
+		var name string
+		var values, flags *starlark.Dict
+		var constraints, visibility stringList
+		if err := unpack("name", &name, "values?", &values, "constraint_values?", &constraints, "flag_values?", &flags, "visibility?", &visibility); err != nil {
+			return nil, err
+		}
+		match := true
+		for _, dict := range []*starlark.Dict{values, flags} {
+			if dict == nil {
+				continue
+			}
+			for _, item := range dict.Items() {
+				key, _ := starlark.AsString(item[0])
+				value, _ := starlark.AsString(item[1])
+				switch key {
+				case "cpu":
+					match = match && value == "k8"
+				case "compiler", "@bazel_tools//tools/cpp:compiler":
+					match = match && value == "gcc"
+				case "compilation_mode":
+					match = match && value == p.a.opts.Mode
+				default:
+					return nil, fmt.Errorf("unsupported configuration %q", key)
+				}
+			}
+		}
+		for _, c := range constraints {
+			match = match && platformMatches(c)
+		}
+		p.conditions[name] = match
+	case "select":
+		var choices *starlark.Dict
+		var msg string
+		if err := unpack("choices", &choices, "no_match_error?", &msg); err != nil {
+			return nil, err
+		}
+		var fallback, selected starlark.Value
+		for _, item := range choices.Items() {
+			key, ok := starlark.AsString(item[0])
+			if !ok {
+				return nil, fmt.Errorf("invalid select key")
+			}
+			if key == "//conditions:default" {
+				fallback = item[1]
+				continue
+			}
+			match := platformMatches(key)
+			if !strings.HasPrefix(key, "@platforms//") {
+				l, err := parseLabel(p.pkg, key)
+				if err != nil {
+					return nil, err
+				}
+				match, ok = p.conditions[l.name]
+				if !ok || l.pkg != p.pkg {
+					return nil, fmt.Errorf("unknown condition %s", key)
+				}
+			}
+			if match {
+				if selected != nil {
+					return nil, fmt.Errorf("ambiguous select")
+				}
+				selected = item[1]
+			}
+		}
+		if selected != nil {
+			return selected, nil
+		}
+		if fallback == nil {
+			return nil, fmt.Errorf("no matching select condition: %s", msg)
+		}
+		return fallback, nil
+	case "glob":
+		g := globRecord{Pkg: p.pkg}
+		allowEmpty := true
+		excludeDirs := 1
+		if err := unpack("include", &g.Include, "exclude?", &g.Exclude, "exclude_directories?", &excludeDirs, "allow_empty?", &allowEmpty); err != nil {
+			return nil, err
+		}
+		if excludeDirs != 1 {
+			return nil, fmt.Errorf("directory globs are unsupported")
+		}
+		files, err := g.files()
+		if err != nil {
+			return nil, err
+		}
+		if len(files) == 0 && !allowEmpty {
+			return nil, fmt.Errorf("empty glob %v", g.Include)
+		}
+		g.Digest = cache.Key("glob", files)
+		p.a.graph.Globs = append(p.a.graph.Globs, g)
+		list := make([]starlark.Value, len(files))
+		for i, name := range files {
+			list[i] = starlark.String(name)
+		}
+		return starlark.NewList(list), nil
+	}
+	return starlark.None, nil
+}
+
+func platformMatches(key string) bool {
+	return key == "@platforms//os:linux" || key == "@platforms//cpu:x86_64"
 }

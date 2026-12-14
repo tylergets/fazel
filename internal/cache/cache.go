@@ -16,7 +16,7 @@ import (
 )
 
 // Bump when analysis semantics, the execution environment or the wire format changes.
-const version = "v1"
+const version = "v2"
 
 type Store struct {
 	Dir, Remote string
@@ -24,7 +24,8 @@ type Store struct {
 }
 
 func Digest(data []byte) string {
-	return fmt.Sprintf("%x", sha256.Sum256(data))
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:])
 }
 
 func Key(kind string, value any) string {
@@ -113,7 +114,6 @@ func WriteFile(name string, data []byte, mode os.FileMode) error {
 	if err != nil {
 		return err
 	}
-	defer os.Remove(f.Name())
 	_, err = f.Write(data)
 	if err == nil {
 		err = f.Chmod(mode)
@@ -121,10 +121,13 @@ func WriteFile(name string, data []byte, mode os.FileMode) error {
 	if closeErr := f.Close(); err == nil {
 		err = closeErr
 	}
-	if err != nil {
-		return err
+	if err == nil {
+		err = os.Rename(f.Name(), name)
 	}
-	return os.Rename(f.Name(), name)
+	if err != nil {
+		_ = os.Remove(f.Name())
+	}
+	return err
 }
 
 // Handler serves a cache directory. Workers sharing a directory need no

@@ -4,27 +4,30 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path"
+	"slices"
 	"strings"
 
 	"fazel/internal/cache"
 )
 
-// Use Bazel's Linux fastbuild exec paths inside genrules. Neither the local
-// output directory nor the absolute checkout path belongs in a graph.
 const binPrefix = "bazel-out/k8-fastbuild/bin/"
 
 type action struct {
-	Inputs  []string
-	Output  string
-	Command string
+	Inputs, Outputs []string
+	Command         string   `json:",omitempty"`
+	Args            []string `json:",omitempty"`
 }
 
 type graph struct {
 	Packages map[string]string // empty digest means a checked non-package directory
+	Modules  map[string]string
+	Globs    []globRecord
 	Sources  []string
 	Actions  []action // topological order
+	Programs []string
 }
 
 type packageFile struct {
@@ -33,11 +36,18 @@ type packageFile struct {
 	rules        map[string]*rule
 }
 
+type target struct {
+	files    []string
+	programs []string
+	cc       *ccInfo
+}
+
 type analyzer struct {
 	files  map[string]*packageFile
-	done   map[label][]string
+	done   map[label]target
 	active map[label]bool
 	graph  graph
+	opts   Options
 }
 
 func (a *analyzer) lookup(pkg string) (*packageFile, error) {
@@ -68,32 +78,95 @@ func (a *analyzer) matches(g graph) bool {
 			return false
 		}
 	}
+	for name, digest := range g.Modules {
+		src, err := os.ReadFile(name)
+		if err != nil || cache.Digest(src) != digest {
+			return false
+		}
+	}
+	for _, pattern := range g.Globs {
+		matches, err := pattern.files()
+		if err != nil || cache.Key("glob", matches) != pattern.Digest {
+			return false
+		}
+	}
 	return true
 }
 
-func analyze(targets []string, store cache.Store, stats *Stats) (graph, error) {
-	a := analyzer{
-		files:  make(map[string]*packageFile),
-		done:   make(map[label][]string),
-		active: make(map[label]bool),
-		graph:  graph{Packages: make(map[string]string)},
-	}
-	roots := make([]label, len(targets))
-	keyParts := make([]string, 0, 2*len(targets))
-	for i, target := range targets {
-		l, err := parseLabel("", target)
-		if err != nil {
-			return graph{}, err
+func workspaceOutput(name string) bool {
+	return name == ".git" || name == "fazel-bin" || strings.HasPrefix(name, "bazel-")
+}
+
+func (a *analyzer) roots(targets []string) ([]label, error) {
+	var roots []label
+	for _, text := range targets {
+		if prefix, ok := strings.CutSuffix(text, "/..."); ok && strings.HasPrefix(text, "//") {
+			base := strings.TrimPrefix(prefix, "//")
+			if text == "//..." {
+				base = ""
+			}
+			if base != "" && !validPath(base) {
+				return nil, fmt.Errorf("invalid target pattern %q", text)
+			}
+			if base == "" {
+				base = "."
+			}
+			err := fs.WalkDir(os.DirFS("."), base, func(name string, d fs.DirEntry, err error) error {
+				if err != nil || !d.IsDir() {
+					return err
+				}
+				if workspaceOutput(d.Name()) {
+					return fs.SkipDir
+				}
+				if name == "." {
+					name = ""
+				}
+				f, err := a.lookup(name)
+				if err != nil {
+					return err
+				}
+				if f.name != "" {
+					roots = append(roots, label{name, "all"})
+				}
+				return nil
+			})
+			if err != nil {
+				return nil, err
+			}
+			continue
 		}
+		if prefix, ok := strings.CutSuffix(text, ":*"); ok {
+			text = prefix + ":all"
+		}
+		l, err := parseLabel("", text)
+		if err != nil {
+			return nil, err
+		}
+		roots = append(roots, l)
+	}
+	if len(roots) == 0 {
+		return nil, fmt.Errorf("no matching packages")
+	}
+	return roots, nil
+}
+
+func analyze(targets []string, store cache.Store, stats *Stats, opts Options) (graph, error) {
+	a := analyzer{
+		files: make(map[string]*packageFile), done: make(map[label]target), active: make(map[label]bool), opts: opts,
+		graph: graph{Packages: make(map[string]string), Modules: make(map[string]string)},
+	}
+	roots, err := a.roots(targets)
+	if err != nil {
+		return graph{}, err
+	}
+	keyParts := []string{opts.Mode, opts.Command}
+	for _, l := range roots {
 		f, err := a.lookup(l.pkg)
 		if err != nil {
 			return graph{}, err
 		}
-		roots[i] = l
 		keyParts = append(keyParts, l.String(), f.digest)
 	}
-	// A single lookup yields the full action graph. Validate the transitive
-	// BUILD manifest against this worktree before trusting it.
 	key := cache.Key("analysis", keyParts)
 	if data, ok := store.Get(key); ok {
 		var hit graph
@@ -102,10 +175,40 @@ func analyze(targets []string, store cache.Store, stats *Stats) (graph, error) {
 			return hit, nil
 		}
 	}
-	for _, l := range roots {
-		if _, err := a.resolve(l, l.pkg); err != nil {
-			return graph{}, fmt.Errorf("%s: %w", l, err)
+	for _, root := range roots {
+		f, err := a.load(root.pkg)
+		if err != nil {
+			return graph{}, err
 		}
+		names := []string{root.name}
+		if root.name == "all" && f.rules["all"] == nil {
+			names = nil
+			for name, r := range f.rules {
+				if name != r.name || r.kind == "source" || slices.Contains(r.tags, "manual") {
+					continue
+				}
+				if opts.Command == "test" && !r.isTest() {
+					continue
+				}
+				names = append(names, name)
+			}
+			slices.Sort(names)
+		}
+		for _, name := range names {
+			l := label{root.pkg, name}
+			t, err := a.resolve(l, root.pkg)
+			if err != nil {
+				return graph{}, fmt.Errorf("%s: %w", l, err)
+			}
+			if opts.Command == "test" && (f.rules[name] == nil || !f.rules[name].isTest()) {
+				continue
+			}
+			a.graph.Programs = append(a.graph.Programs, t.programs...)
+		}
+	}
+	a.graph.Programs = unique(a.graph.Programs)
+	if opts.Command == "run" && len(a.graph.Programs) != 1 {
+		return graph{}, fmt.Errorf("run requires one executable")
 	}
 	for _, f := range a.files {
 		if f.rules != nil {
@@ -120,7 +223,24 @@ func analyze(targets []string, store cache.Store, stats *Stats) (graph, error) {
 	return a.graph, nil
 }
 
-// A new BUILD below a package changes which files that package can own.
+func (a *analyzer) load(pkg string) (*packageFile, error) {
+	f, err := a.lookup(pkg)
+	if err != nil {
+		return nil, err
+	}
+	if f.name == "" {
+		return nil, fmt.Errorf("no BUILD file for //%s", pkg)
+	}
+	if f.rules == nil {
+		f.rules, err = a.evaluate(pkg, f.name, f.data)
+		if err != nil {
+			return nil, err
+		}
+		a.graph.Packages[pkg] = f.digest
+	}
+	return f, nil
+}
+
 func (a *analyzer) checkBoundary(l label) error {
 	for dir := path.Dir(l.name); dir != "."; dir = path.Dir(dir) {
 		pkg := path.Join(l.pkg, dir)
@@ -136,74 +256,147 @@ func (a *analyzer) checkBoundary(l label) error {
 	return nil
 }
 
-func (a *analyzer) resolve(l label, from string) ([]string, error) {
-	f, err := a.lookup(l.pkg)
-	if err != nil {
-		return nil, err
+func unique(files []string) []string {
+	if len(files) < 2 {
+		return files
 	}
-	if f.name == "" {
-		return nil, fmt.Errorf("no BUILD file for %s", l)
-	}
-	if f.rules == nil {
-		f.rules, err = evaluate(l.pkg, f.name, f.data)
-		if err != nil {
-			return nil, err
+	seen := make(map[string]bool, len(files))
+	out := files[:0]
+	for _, name := range files {
+		if !seen[name] {
+			seen[name] = true
+			out = append(out, name)
 		}
-		a.graph.Packages[l.pkg] = f.digest
+	}
+	return out
+}
+
+func (a *analyzer) resolve(l label, from string) (target, error) {
+	f, err := a.load(l.pkg)
+	if err != nil {
+		return target{}, err
 	}
 	r := f.rules[l.name]
-	if from != l.pkg && (r == nil || !r.public) {
-		return nil, fmt.Errorf("%s is not visible to //%s", l, from)
+	if from != l.pkg && (r == nil || !r.visible(from)) {
+		return target{}, fmt.Errorf("%s is not visible to //%s", l, from)
 	}
-	if r != nil {
-		l.name = r.name // a generated-file label aliases its producing rule
+	if r != nil && r.name != l.name {
+		if _, err := a.resolve(label{l.pkg, r.name}, from); err != nil {
+			return target{}, err
+		}
+		return target{files: []string{binPrefix + path.Join(l.pkg, l.name)}}, nil
 	}
-	if files, ok := a.done[l]; ok {
-		return files, nil
+	if t, ok := a.done[l]; ok {
+		return t, nil
 	}
 	if a.active[l] {
-		return nil, fmt.Errorf("dependency cycle at %s", l)
+		return target{}, fmt.Errorf("dependency cycle at %s", l)
 	}
 	a.active[l] = true
 	defer delete(a.active, l)
-	var files []string
-	if r == nil {
+	var t target
+	if r == nil || r.kind == "source" {
 		if err := a.checkBoundary(l); err != nil {
-			return nil, err
+			return target{}, err
 		}
 		src := path.Join(l.pkg, l.name)
 		if strings.HasPrefix(src, binPrefix) {
-			return nil, fmt.Errorf("reserved source path %s", src)
+			return target{}, fmt.Errorf("reserved source path %s", src)
 		}
 		a.graph.Sources = append(a.graph.Sources, src)
-		files = []string{src}
+		t.files = []string{src}
 	} else {
-		seen := make(map[string]bool)
-		for _, dep := range r.srcs {
-			inputs, err := a.resolve(dep, l.pkg)
-			if err != nil {
-				return nil, err
-			}
-			for _, input := range inputs {
-				if !seen[input] {
-					files = append(files, input)
-					seen[input] = true
-				}
-			}
-		}
-		if r.out != "" {
-			if err := a.checkBoundary(label{l.pkg, r.out}); err != nil {
-				return nil, err
-			}
-			out := binPrefix + path.Join(l.pkg, r.out)
-			cmd, err := expand(r.cmd, out, files)
-			if err != nil {
-				return nil, fmt.Errorf("%s: %w", l, err)
-			}
-			a.graph.Actions = append(a.graph.Actions, action{Inputs: files, Output: out, Command: cmd})
-			files = []string{out}
+		t, err = a.resolveRule(l, r)
+		if err != nil {
+			return target{}, fmt.Errorf("%s: %w", l, err)
 		}
 	}
-	a.done[l] = files
-	return files, nil
+	a.done[l] = t
+	return t, nil
+}
+
+func (a *analyzer) resolveRule(l label, r *rule) (target, error) {
+	locations := make(map[label][]string)
+	get := func(labels []string) ([]string, error) {
+		var files []string
+		for _, text := range labels {
+			dep, err := parseLabel(l.pkg, text)
+			if err != nil {
+				return nil, err
+			}
+			t, err := a.resolve(dep, l.pkg)
+			if err != nil {
+				return nil, err
+			}
+			locations[dep] = t.files
+			files = append(files, t.files...)
+		}
+		return unique(files), nil
+	}
+	if r.kind == "alias" {
+		dep, err := parseLabel(l.pkg, r.actual)
+		if err != nil {
+			return target{}, err
+		}
+		return a.resolve(dep, l.pkg)
+	}
+	if r.kind == "test_suite" {
+		var t target
+		for _, text := range r.tests {
+			test, err := parseLabel(l.pkg, text)
+			if err != nil {
+				return target{}, err
+			}
+			child, err := a.resolve(test, l.pkg)
+			if err != nil {
+				return target{}, err
+			}
+			t.programs = append(t.programs, child.programs...)
+		}
+		return t, nil
+	}
+	srcs, err := get(r.srcs)
+	if err != nil {
+		return target{}, err
+	}
+	if _, err := get(r.data); err != nil {
+		return target{}, err
+	}
+	switch r.kind {
+	case "filegroup", "sh_library":
+		return target{files: srcs}, nil
+	case "sh_binary", "sh_test":
+		if len(srcs) != 1 {
+			return target{}, fmt.Errorf("expected one script")
+		}
+		out := binPrefix + path.Join(l.pkg, l.name)
+		a.graph.Actions = append(a.graph.Actions, action{Inputs: srcs, Outputs: []string{out}, Args: []string{"cp", srcs[0], out}})
+		return target{files: []string{out}, programs: []string{out}}, nil
+	case "cc_binary", "cc_library", "cc_test":
+		hdrs, err := get(r.cc.hdrs)
+		if err != nil {
+			return target{}, err
+		}
+		return a.compile(l, r, srcs, hdrs)
+	}
+	tools, err := get(r.tools)
+	if err != nil {
+		return target{}, err
+	}
+	var t target
+	for _, name := range r.outs {
+		if err := a.checkBoundary(label{l.pkg, name}); err != nil {
+			return target{}, err
+		}
+		t.files = append(t.files, binPrefix+path.Join(l.pkg, name))
+	}
+	cmd, err := expand(r.cmd, l.pkg, t.files, srcs, locations)
+	if err != nil {
+		return target{}, err
+	}
+	a.graph.Actions = append(a.graph.Actions, action{Inputs: unique(append(srcs, tools...)), Outputs: t.files, Command: cmd})
+	if r.executable {
+		t.programs = t.files
+	}
+	return t, nil
 }

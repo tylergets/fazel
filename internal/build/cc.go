@@ -1,0 +1,160 @@
+package build
+
+import (
+	"fmt"
+	"path"
+	"slices"
+	"strings"
+
+	"go.starlark.net/starlark"
+)
+
+type ccAttrs struct {
+	hdrs, deps, copts, linkopts, includes, defines, localDefines stringList
+	strip                                                        string
+	linkstatic                                                   starlark.Value
+}
+
+func (c *ccAttrs) params() []any {
+	return []any{"hdrs?", &c.hdrs, "deps?", &c.deps, "copts?", &c.copts, "linkopts?", &c.linkopts,
+		"includes?", &c.includes, "defines?", &c.defines, "local_defines?", &c.localDefines,
+		"strip_include_prefix?", &c.strip, "linkstatic?", &c.linkstatic}
+}
+
+// Keep the dependency DAG rather than copying the full link closure into
+// every library. Consumers propagate only compilation inputs, not sources.
+type ccInfo struct {
+	headers, flags, objects, linkopts []string
+	deps                              []*ccInfo
+}
+
+// Reverse postorder gives dependents before dependencies, even in diamonds.
+func (c *ccInfo) linkOrder() []*ccInfo {
+	var order []*ccInfo
+	seen := map[*ccInfo]bool{}
+	var visit func(*ccInfo)
+	visit = func(dep *ccInfo) {
+		if seen[dep] {
+			return
+		}
+		seen[dep] = true
+		for i := len(dep.deps) - 1; i >= 0; i-- {
+			visit(dep.deps[i])
+		}
+		order = append(order, dep)
+	}
+	visit(c)
+	slices.Reverse(order)
+	return order[1:]
+}
+
+func (a *analyzer) compile(l label, r *rule, srcs, hdrs []string) (target, error) {
+	opts := r.cc
+	info := &ccInfo{headers: hdrs, linkopts: opts.linkopts}
+	for _, dep := range opts.deps {
+		d, err := parseLabel(l.pkg, dep)
+		if err != nil {
+			return target{}, err
+		}
+		t, err := a.resolve(d, l.pkg)
+		if err != nil {
+			return target{}, err
+		}
+		if t.cc == nil {
+			return target{}, fmt.Errorf("%s does not provide C/C++ headers and libraries", d)
+		}
+		info.deps = append(info.deps, t.cc)
+		info.headers = append(info.headers, t.cc.headers...)
+		info.flags = append(info.flags, t.cc.flags...)
+	}
+	for _, d := range opts.defines {
+		info.flags = append(info.flags, "-D"+d)
+	}
+	for _, dir := range opts.includes {
+		base := path.Join(l.pkg, dir)
+		info.flags = append(info.flags, "-isystem"+base, "-isystem"+path.Join(binPrefix, base))
+	}
+	if opts.strip != "" {
+		base := path.Join(l.pkg, opts.strip)
+		if strings.HasPrefix(opts.strip, "/") {
+			base = strings.TrimPrefix(opts.strip, "/")
+		}
+		info.flags = append(info.flags, "-I"+base, "-I"+path.Join(binPrefix, base))
+	}
+	info.flags = unique(info.flags)
+	var sources []string
+	count := make(map[string]int)
+	for _, file := range srcs {
+		switch path.Ext(file) {
+		case ".c", ".cc", ".cxx", ".cpp", ".C", ".s", ".S":
+			sources = append(sources, file)
+			count[strings.TrimSuffix(path.Base(file), path.Ext(file))]++
+		case ".h", ".hh", ".hpp", ".hxx", ".inc", ".inl", ".ipp", ".tcc":
+			info.headers = append(info.headers, file)
+		default:
+			return target{}, fmt.Errorf("unsupported C/C++ source %s", file)
+		}
+	}
+	info.headers = unique(info.headers)
+	for i, src := range sources {
+		stem := strings.TrimSuffix(path.Base(src), path.Ext(src))
+		if count[stem] > 1 {
+			stem = fmt.Sprintf("%d/%s", i, stem)
+		}
+		obj := binPrefix + path.Join(l.pkg, "_objs", l.name, stem+".pic.o")
+		args := []string{"gcc", "-U_FORTIFY_SOURCE", "-fstack-protector", "-Wall", "-Wunused-but-set-parameter", "-Wno-free-nonheap-object", "-fno-omit-frame-pointer"}
+		switch a.opts.Mode {
+		case "opt":
+			args = append(args, "-O2", "-DNDEBUG", "-ffunction-sections", "-fdata-sections")
+		case "dbg":
+			args = append(args, "-g", "-fdebug-prefix-map=/proc/self/cwd=.")
+		}
+		if ext := path.Ext(src); ext != ".c" && ext != ".s" && ext != ".S" {
+			args = append(args, "-std=c++14")
+		}
+		args = append(args, "-frandom-seed="+obj, "-fPIC", "-iquote", ".", "-iquote", strings.TrimSuffix(binPrefix, "/"))
+		args = append(args, info.flags...)
+		for _, d := range opts.localDefines {
+			args = append(args, "-D"+d)
+		}
+		args = append(args, opts.copts...)
+		args = append(args, "-fno-canonical-system-headers", "-Wno-builtin-macro-redefined", `-D__DATE__="redacted"`, `-D__TIMESTAMP__="redacted"`, `-D__TIME__="redacted"`, "-c", src, "-o", obj)
+		a.graph.Actions = append(a.graph.Actions, action{Inputs: append([]string{src}, info.headers...), Outputs: []string{obj}, Args: args})
+		info.objects = append(info.objects, obj)
+	}
+	if r.kind == "cc_library" {
+		t := target{cc: info}
+		if len(info.objects) > 0 {
+			archive := binPrefix + path.Join(l.pkg, "lib"+l.name+".a")
+			t.files = []string{archive}
+			args := append([]string{"ar", "rcsD", archive}, info.objects...)
+			a.graph.Actions = append(a.graph.Actions, action{Inputs: info.objects, Outputs: t.files, Args: args})
+		}
+		return t, nil
+	}
+	bin := binPrefix + path.Join(l.pkg, l.name)
+	args := []string{"gcc", "-o", bin}
+	if a.opts.Mode != "dbg" {
+		args = append(args, "-Wl,-S")
+	}
+	args = append(args, "-fuse-ld=gold", "-Wl,-no-as-needed", "-Wl,-z,relro,-z,now", "-pass-exit-codes")
+	args = append(args, info.objects...)
+	objects := slices.Clone(info.objects)
+	order := info.linkOrder()
+	for _, dep := range order {
+		if len(dep.objects) == 0 {
+			continue
+		}
+		objects = append(objects, dep.objects...)
+		args = append(args, "-Wl,--start-lib")
+		args = append(args, dep.objects...)
+		args = append(args, "-Wl,--end-lib")
+	}
+	args = append(args, info.linkopts...)
+	for _, dep := range order {
+		args = append(args, dep.linkopts...)
+	}
+	args = append(args, "-Wl,--push-state,-as-needed", "-lstdc++", "-Wl,--pop-state", "-Wl,--push-state,-as-needed", "-lm", "-Wl,--pop-state")
+	a.graph.Actions = append(a.graph.Actions, action{Inputs: objects, Outputs: []string{bin}, Args: args})
+	return target{files: []string{bin}, programs: []string{bin}}, nil
+}
