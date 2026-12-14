@@ -328,7 +328,7 @@ func (a *analyzer) matches(g graph) bool {
 		}
 		for _, repo := range g.Repositories {
 			if repo.Archive != nil {
-				if err := repo.materializeArchive(a.cacheDir); err != nil {
+				if err := repo.materializeArchive(a.cacheDir, a.opts.Jobs); err != nil {
 					return false
 				}
 			} else if repo.Generated != nil {

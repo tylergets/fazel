@@ -3,6 +3,7 @@ package build
 import (
 	"archive/tar"
 	"archive/zip"
+	"bufio"
 	"bytes"
 	"compress/gzip"
 	"crypto/sha256"
@@ -101,7 +102,7 @@ func (r *resolver) httpArchive(namespace string) builtinFunc {
 			}
 			r.pending[full] = func() error {
 				repo := &repository{Archive: source}
-				if err := repo.materializeArchive(r.a.cacheDir); err != nil {
+				if err := repo.materializeArchive(r.a.cacheDir, r.a.opts.Jobs); err != nil {
 					return err
 				}
 				_, err := r.register(namespace, name, repo)
@@ -205,7 +206,7 @@ func (r *resolver) moduleSource(name, version string) (*archiveSource, error) {
 // Only publish a complete, verified repository. Concurrent requests may
 // extract independently, but the first rename wins and future hits need
 // neither the distdir nor another decompression pass.
-func (r *repository) materializeArchive(cacheDir string) error {
+func (r *repository) materializeArchive(cacheDir string, jobs int) error {
 	src := r.Archive
 	base := path.Join(cacheDir, "repositories")
 	r.localRoot = path.Join(base, cache.Key("archive-v1", src))
@@ -235,7 +236,11 @@ func (r *repository) materializeArchive(cacheDir string) error {
 	if src.Zip || strings.HasSuffix(src.File, ".zip") {
 		extractErr = src.extractZip(stream, temp)
 	} else {
-		extractErr = src.extract(stream, temp)
+		info, err := f.Stat()
+		if err != nil {
+			return err
+		}
+		extractErr = src.extract(stream, temp, jobs > 1 && info.Size() >= 512<<10)
 	}
 	if _, err := io.Copy(io.Discard, stream); err != nil {
 		return err
@@ -387,7 +392,7 @@ func writeMember(parent *os.Root, name string, mode os.FileMode, src io.Reader, 
 	return err
 }
 
-func (s *archiveSource) extract(stream io.Reader, dir string) error {
+func (s *archiveSource) extract(stream io.Reader, dir string, pipeline bool) error {
 	switch {
 	case strings.HasSuffix(s.File, ".tar.gz"), strings.HasSuffix(s.File, ".tgz"):
 		gz, err := gzip.NewReader(stream)
@@ -396,6 +401,27 @@ func (s *archiveSource) extract(stream io.Reader, dir string) error {
 		}
 		defer gz.Close()
 		stream = gz
+		if pipeline {
+			// Overlap decompression with filesystem writes. Transfer several
+			// DEFLATE windows per handoff instead of blocking on tar headers.
+			const block = 256 << 10
+			r, w := io.Pipe()
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				out := bufio.NewWriterSize(w, block)
+				_, err := out.ReadFrom(gz)
+				if err == nil {
+					err = out.Flush()
+				}
+				w.CloseWithError(err)
+			}()
+			defer func() {
+				r.Close()
+				<-done // the caller resumes hashing the compressed input
+			}()
+			stream = bufio.NewReaderSize(r, block)
+		}
 	case strings.HasSuffix(s.File, ".tar"):
 	default:
 		return fmt.Errorf("unsupported archive type: %s", s.File)

@@ -3,6 +3,7 @@ package integration_test
 import (
 	"archive/tar"
 	"bytes"
+	"compress/gzip"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
@@ -54,12 +55,13 @@ func TestHTTPArchive(t *testing.T) {
 	link := [2]string{"pkg/e2e/bzlmod/.bazelversion", "../../.bazelversion"}
 	unused := [2]string{"pkg/e2e/smoke/tools/downloader.cfg", "../../../tools/downloader.cfg"}
 	sum := writeArchive(t, dist, "sample.tar", files, link, unused)
+	archive := "sample.tar"
 	checkout := func(digest [32]byte) string {
 		dir := t.TempDir()
 		writeWorkspace(t, dir, map[string]string{
 			"WORKSPACE": fmt.Sprintf(`workspace(name="demo")
 load("@bazel_tools//tools/build_defs/repo:http.bzl", "http_archive")
-http_archive(name="assets", urls=["https://example.invalid/sample.tar"], strip_prefix="pkg", sha256="%x")`, digest),
+http_archive(name="assets", urls=["https://example.invalid/%s"], strip_prefix="pkg", sha256="%x")`, archive, digest),
 			"BUILD": `genrule(name="read",srcs=["@assets//:e2e/bzlmod/.bazelversion"],outs=["result"],cmd="cat $< > $@")`,
 		})
 		return dir
@@ -71,7 +73,7 @@ http_archive(name="assets", urls=["https://example.invalid/sample.tar"], strip_p
 	runBuild := func(digest [32]byte, message string) {
 		t.Helper()
 		dir := checkout(digest)
-		cmd := exec.CommandContext(t.Context(), s.binary, "build", "--cache-dir="+local, "//:read")
+		cmd := exec.CommandContext(t.Context(), s.binary, "build", "--jobs=2", "--cache-dir="+local, "//:read")
 		cmd.Dir = dir
 		if log, err := cmd.CombinedOutput(); err == nil || !bytes.Contains(log, []byte(message)) {
 			t.Fatalf("want %s: %v %s", message, err, log)
@@ -90,6 +92,33 @@ http_archive(name="assets", urls=["https://example.invalid/sample.tar"], strip_p
 	dir := checkout(sum)
 	s.build(t, dir, local, "//:read")
 	compareProducts(t, want, p.products(t, filepath.Join(dir, "fazel-bin")))
+
+	// An intact tar end marker and a matching archive digest must not
+	// hide a corrupt gzip trailer, even when decompressing ahead of tar.
+	files["pkg/padding"] = string(make([]byte, 1<<20))
+	writeArchive(t, dist, archive, files, link)
+	raw, err := os.ReadFile(filepath.Join(dist, archive))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var compressed bytes.Buffer
+	gz, err := gzip.NewWriterLevel(&compressed, gzip.NoCompression)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := gz.Write(raw); err != nil {
+		t.Fatal(err)
+	}
+	if err := gz.Close(); err != nil {
+		t.Fatal(err)
+	}
+	archive = "sample.tar.gz"
+	data := compressed.Bytes()
+	data[len(data)-8] ^= 1 // CRC32
+	if err := os.WriteFile(filepath.Join(dist, archive), data, 0644); err != nil {
+		t.Fatal(err)
+	}
+	runBuild(sha256.Sum256(data), "gzip: invalid checksum")
 }
 
 func TestDirectRepoRules(t *testing.T) {

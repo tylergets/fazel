@@ -496,7 +496,7 @@ func (r *resolver) resolve(from, alias string) (string, error) {
 			return "", fmt.Errorf("no source for @%s", alias)
 		}
 		repos[name] = &repository{Archive: source}
-		if err := repos[name].materializeArchive(r.a.cacheDir); err != nil {
+		if err := repos[name].materializeArchive(r.a.cacheDir, r.a.opts.Jobs); err != nil {
 			return "", fmt.Errorf("@%s: %w", alias, err)
 		}
 	}
