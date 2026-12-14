@@ -80,6 +80,44 @@ http_archive(name="assets", urls=["https://example.invalid/sample.tar"], strip_p
 	compareProducts(t, want, p.products(t, filepath.Join(dir, "fazel-bin")))
 }
 
+func TestDirectRepoRules(t *testing.T) {
+	s := setup(t)
+	dist := t.TempDir()
+	sum := writeArchive(t, dist, "sample.tar", map[string]string{"data": "from archive\n"})
+	p := project{"Direct repository rules", "MODULE_DIRECT", []string{"//:read"}, 1}
+	checkout := func() string {
+		dir := t.TempDir()
+		writeWorkspace(t, dir, map[string]string{
+			"MODULE.bazel": fmt.Sprintf(`module(name="demo")
+archive = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_archive")
+archive(name="assets", url="https://example.invalid/sample.tar", sha256="%x",
+        build_file_content='filegroup(name="assets", srcs=["data"], visibility=["//visibility:public"])')
+generate = use_repo_rule("//:local.bzl", "generate")
+generate(name="first")
+generate(name="second")`, sum),
+			"local.bzl": `def _generate(ctx):
+    ctx.file("BUILD", 'exports_files(["name"])')
+    ctx.file("name", ctx.name + "\n")
+generate = repository_rule(implementation=_generate)`,
+			"BUILD": `genrule(name="read", srcs=["@assets","@first//:name","@second//:name"],
+    outs=["result"], cmd="cat $(SRCS) > $@")`,
+		})
+		return dir
+	}
+	ref := s.bazel(t, checkout(), append([]string{"--distdir=" + dist}, p.bazelTargets()...)...)
+	want := p.products(t, ref)
+	t.Setenv("BAZEL_DISTDIR", dist)
+	cache := t.TempDir()
+	for _, warm := range []bool{false, true} {
+		dir := checkout()
+		st := s.build(t, dir, cache, p.targets...)
+		if st.Hit != warm || st.Restored != p.expectedHits(warm) {
+			t.Fatalf("warm=%v: %+v", warm, st)
+		}
+		compareProducts(t, want, p.products(t, filepath.Join(dir, "fazel-bin")))
+	}
+}
+
 func TestRegistrySelection(t *testing.T) {
 	s := setup(t)
 	registry, dist := t.TempDir(), t.TempDir()

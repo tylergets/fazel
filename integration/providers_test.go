@@ -18,18 +18,20 @@ func TestProviderOutputs(t *testing.T) {
 		"WORKSPACE": "",
 		"lib/BUILD": `load(":rules.bzl", "library")
 library(name="data", public="unused", private="used", visibility=["//visibility:public"])`,
-		"lib/rules.bzl": `Files = provider(fields=["inputs"])
+		"lib/rules.bzl": `def _init(file):
+    return {"inputs": depset([file])}
+Files, _raw_files = provider(fields=["inputs"], init=_init)
 def _library(ctx):
     ctx.actions.write(ctx.outputs.public, "unused")
     ctx.actions.write(ctx.outputs.private, "private\n")
-    return [DefaultInfo(files=depset([ctx.outputs.public])), Files(inputs=depset([ctx.outputs.private]))]
+    return [DefaultInfo(files=depset([ctx.outputs.public])), Files(ctx.outputs.private)]
 library = rule(implementation=_library, attrs={"public": attr.output(), "private": attr.output()})
 
 def _consume(ctx):
     dep = ctx.attr.dep
     args = ctx.actions.args().add(ctx.outputs.out).add(dep.label.name)
     args.add(dep[DefaultInfo].files.to_list()[0].basename)
-    args.add_all(dep[Files].inputs)
+    args.add_all(_raw_files(inputs=dep[Files].inputs).inputs)
     ctx.actions.run_shell(inputs=dep[Files].inputs, outputs=[ctx.outputs.out], arguments=[args],
         use_default_shell_env=True, command='echo "$2 $3" > "$1"; cat "$4" >> "$1"')
 consume = rule(implementation=_consume, attrs={"dep": attr.label(providers=[Files]), "out": attr.output()})`,

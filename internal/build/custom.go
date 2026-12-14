@@ -74,6 +74,7 @@ var attributes = func() starlark.Value {
 			var mandatory, single, executable bool
 			var allowFiles starlark.Value
 			var required, aspects *starlark.List
+			var flags, allowRules stringList
 			var allowed *starlark.List
 			var cfg starlark.Value
 			var def starlark.Value
@@ -86,6 +87,7 @@ var attributes = func() starlark.Value {
 			}
 			if kind == "label" || kind == "label_list" {
 				params = append(params, "allow_files?", &allowFiles, "cfg?", &cfg, "providers?", &required, "aspects?", &aspects)
+				params = append(params, "flags?", &flags, "allow_rules??", &allowRules)
 			}
 			if kind != "output" && kind != "output_list" {
 				params = append(params, "default?", &def)
@@ -137,6 +139,12 @@ var attributes = func() starlark.Value {
 			}
 			if required != nil {
 				fields["providers"] = required
+			}
+			if len(allowRules) > 0 {
+				fields["allow_rules"] = starlark.True
+			}
+			if len(flags) > 0 {
+				fields["flags"] = starlark.True
 			}
 			if aspects != nil && aspects.Len() > 0 {
 				fields["aspects"] = aspects
@@ -213,6 +221,10 @@ func (p *loader) defineRule(thread *starlark.Thread, _ *starlark.Builtin, args s
 		}
 		if providers, _ := attr.Attr("providers"); providers != nil {
 			for item := range providers.(*starlark.List).Elements() {
+				if _, ok := item.(*starlark.List); ok {
+					f.unsupported = "alternative provider lists"
+					continue
+				}
 				if item == defaultInfoBuiltin {
 					continue // all configured targets supply DefaultInfo
 				}
@@ -223,7 +235,7 @@ func (p *loader) defineRule(thread *starlark.Thread, _ *starlark.Builtin, args s
 				f.required = append(f.required, provider)
 			}
 		}
-		for _, opt := range []string{"aspects", "extensions"} {
+		for _, opt := range []string{"aspects", "extensions", "flags", "allow_rules"} {
 			if v, _ := attr.Attr(opt); v != nil {
 				f.unsupported = opt
 			}
@@ -231,6 +243,9 @@ func (p *loader) defineRule(thread *starlark.Thread, _ *starlark.Builtin, args s
 		required, _ := attr.Attr("mandatory")
 		if !required.Truth() {
 			f.def, _ = attr.Attr("default")
+			if v, ok := f.def.(*starlarkstruct.Struct); ok && v.Constructor() == starlark.String("configuration_field") {
+				f.unsupported = "configuration_field"
+			}
 		}
 		if name == "_allowlist_function_transition" {
 			if f.kind != "files" || f.def != starlark.String("@bazel_tools//tools/allowlists/function_transition_allowlist") {

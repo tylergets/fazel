@@ -52,12 +52,17 @@ func (a *analyzer) templateVariables(pkg string, deps stringList) (map[string]st
 
 var configCommon = record("config_common", starlark.StringDict{
 	"toolchain_type": starlark.NewBuiltin("toolchain_type", func(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
-		var name string
+		var name starlark.Value
 		mandatory := true
 		if err := starlark.UnpackArgs("toolchain_type", args, kwargs, "name", &name, "mandatory?", &mandatory); err != nil {
 			return nil, err
 		}
-		return record("toolchain_type", starlark.StringDict{"name": starlark.String(name), "mandatory": starlark.Bool(mandatory)}), nil
+		switch name.(type) {
+		case labelValue, starlark.String:
+			return record("toolchain_type", starlark.StringDict{"name": name, "mandatory": starlark.Bool(mandatory)}), nil
+		default:
+			return nil, fmt.Errorf("expected a toolchain label, got %s", name)
+		}
 	}),
 })
 

@@ -63,11 +63,15 @@
         "bazel_skylib/1.7.1" "platforms/0.0.10" "glog/0.5.0" "gflags/2.2.2"
         "platforms/0.0.11" "sqlite3/3.49.1"
         "rules_java/7.11.1" "rules_proto/5.3.0-21.7" "abseil-cpp/20230802.1"
+        "abseil-cpp/20240722.0" "zlib/1.3.1.bcr.3" "rules_python/0.33.2"
+        "rules_proto/6.0.0-rc1" "apple_support/1.15.1"
       ]);
       bazelTools = pkgs.runCommand "fazel-bazel-tools" {} ''
         mkdir -p "$out/tools"
         cp ${bazelSrc}/src/MODULE.tools "$out/MODULE.bazel"
         cp -R ${bazelSrc}/tools/{sh,python,windows} "$out/tools/"
+        mkdir -p "$out/tools/build_defs/repo"
+        cp ${bazelSrc}/tools/build_defs/repo/{BUILD,utils.bzl} "$out/tools/build_defs/repo/"
         mkdir -p "$out/tools/jdk"
         sed '1c#!${scriptBash}/bin/bash' \
           ${bazelSrc}/src/main/java/com/google/devtools/build/lib/bazel/rules/java/java_stub_template.txt \
@@ -108,7 +112,9 @@
         FAZEL_JAVA_HOME = pkgs.jdk21_headless.home;
         FAZEL_JAVA_TOOLS = "${javaTools}/java_tools";
         FAZEL_PROTOBUF = proto.toolchain;
+        FAZEL_PROTOBUF_27 = proto.glopToolchain;
         MODULE_ORTOOLS_SRC = proto.workspace;
+        MODULE_GLOP_SRC = proto.glop;
         MODULE_DATA_SRC = "${examples}/bzlmod/03-introduce_dependencies_with_module_extension";
         MODULE_SHELL_SRC = "${examples}/bzlmod/04-local_config_and_register_toolchains";
         FAZEL_TOOL_PATH = toolPath;
@@ -174,6 +180,7 @@
             --set FAZEL_JAVA_HOME "${env.FAZEL_JAVA_HOME}" \
             --set FAZEL_JAVA_TOOLS "${env.FAZEL_JAVA_TOOLS}" \
             --set FAZEL_PROTOBUF "${env.FAZEL_PROTOBUF}" \
+            --set FAZEL_PROTOBUF_27 "${env.FAZEL_PROTOBUF_27}" \
             --set FAZEL_BAZEL_TOOLS "${bazelTools}"
         '';
         meta.mainProgram = "fazel";

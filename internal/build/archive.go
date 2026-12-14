@@ -24,6 +24,7 @@ import (
 
 type archiveSource struct {
 	File, SHA256, Prefix string
+	Zip                  bool `json:",omitempty"`
 	PatchStrip           int
 	Patches              [][]byte          `json:",omitempty"`
 	Overlay              map[string][]byte `json:",omitempty"`
@@ -49,41 +50,71 @@ func archiveFromURL(raw, digest, prefix string) (*archiveSource, error) {
 	return &archiveSource{File: path.Base(u.Path), SHA256: strings.ToLower(digest), Prefix: prefix}, nil
 }
 
-func (r *resolver) httpArchive(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
-	var name, raw, digest, integrity, prefix string
-	var urls stringList
-	if err := starlark.UnpackArgs("http_archive", args, kwargs, "name", &name, "url?", &raw, "urls?", &urls, "sha256?", &digest, "integrity?", &integrity, "strip_prefix?", &prefix); err != nil {
-		return nil, err
-	}
-	if !validRepo(name) {
-		return nil, fmt.Errorf("invalid repository @%s", name)
-	}
-	if _, exists := r.imports[""][name]; exists {
-		return nil, fmt.Errorf("duplicate repository @%s", name)
-	}
-	if raw == "" && len(urls) > 0 {
-		raw = urls[0]
-	}
-	if integrity != "" {
-		if digest != "" {
-			return nil, fmt.Errorf("specify only one of sha256 and integrity")
+func (r *resolver) httpArchive(namespace string) builtinFunc {
+	return func(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+		var name, raw, digest, integrity, prefix, format, build string
+		var urls stringList
+		if err := starlark.UnpackArgs("http_archive", args, kwargs, "name", &name, "url?", &raw, "urls?", &urls, "sha256?", &digest, "integrity?", &integrity, "strip_prefix?", &prefix, "type?", &format, "build_file_content?", &build); err != nil {
+			return nil, err
 		}
-		var err error
-		digest, err = integritySHA256(integrity)
+		if !validRepo(name) {
+			return nil, fmt.Errorf("invalid repository @%s", name)
+		}
+		if _, exists := r.imports[""][name]; namespace == "" && exists {
+			return nil, fmt.Errorf("duplicate repository @%s", name)
+		}
+		if raw == "" && len(urls) > 0 {
+			raw = urls[0]
+		}
+		if integrity != "" {
+			if digest != "" {
+				return nil, fmt.Errorf("specify only one of sha256 and integrity")
+			}
+			var err error
+			digest, err = integritySHA256(integrity)
+			if err != nil {
+				return nil, err
+			}
+		}
+		source, err := archiveFromURL(raw, digest, prefix)
 		if err != nil {
 			return nil, err
 		}
+		switch format {
+		case "zip":
+			source.Zip = true
+		case "", "tar.gz", "tgz":
+		default:
+			return nil, fmt.Errorf("unsupported archive type %q", format)
+		}
+		if build != "" {
+			source.Overlay = map[string][]byte{"BUILD.bazel": []byte(build)}
+		}
+		if namespace != "" {
+			full := namespace + name
+			if r.pending[full] != nil || r.a.graph.Repositories[full] != nil {
+				return nil, fmt.Errorf("duplicate repository @%s", name)
+			}
+			if r.pending == nil {
+				r.pending = map[string]func() error{}
+			}
+			r.pending[full] = func() error {
+				repo := &repository{Archive: source}
+				if err := repo.materializeArchive(r.a.cacheDir); err != nil {
+					return err
+				}
+				_, err := r.register(namespace, name, repo)
+				return err
+			}
+			return starlark.None, nil
+		}
+		if r.archives == nil {
+			r.archives = map[string]*archiveSource{}
+		}
+		r.archives[name] = source
+		r.imports[""][name] = repoImport{name: name}
+		return starlark.None, nil
 	}
-	source, err := archiveFromURL(raw, digest, prefix)
-	if err != nil {
-		return nil, err
-	}
-	if r.archives == nil {
-		r.archives = map[string]*archiveSource{}
-	}
-	r.archives[name] = source
-	r.imports[""][name] = repoImport{name: name}
-	return starlark.None, nil
 }
 
 func (r *resolver) registryInput(dir, filename, integrity string) ([]byte, error) {
@@ -199,7 +230,7 @@ func (r *repository) materializeArchive(cacheDir string) error {
 	sum := sha256.New()
 	stream := io.TeeReader(f, sum)
 	var extractErr error
-	if strings.HasSuffix(src.File, ".zip") {
+	if src.Zip || strings.HasSuffix(src.File, ".zip") {
 		extractErr = src.extractZip(stream, temp)
 	} else {
 		extractErr = src.extract(stream, temp)

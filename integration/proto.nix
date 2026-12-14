@@ -1,15 +1,17 @@
 { pkgs, ortools }:
 let
-  protobuf = pkgs.protobuf_21;
   # Bind Bazel's default @com_google_protobuf labels to one Nix build of
   # protoc, its matching schemas, headers and C++ runtime.
-  toolchain = pkgs.runCommand "fazel-protobuf-${protobuf.version}" {} ''
+  mkToolchain = protobuf: withAbsl: pkgs.runCommand "fazel-protobuf-${protobuf.version}" {} ''
     mkdir "$out"
     cd "$out"
     cp ${protobuf}/bin/protoc .
     cp -R ${protobuf.dev}/include .
     cp -R ${protobuf.proto}/include/google .
-    echo 'module(name = "protobuf", version = "21.12")' > MODULE.bazel
+    echo 'module(name = "protobuf", version = "${protobuf.version}")' > MODULE.bazel
+    ${pkgs.lib.optionalString withAbsl ''
+      echo 'bazel_dep(name = "abseil-cpp", version = "20240722.0")' >> MODULE.bazel
+    ''}
     cat > BUILD <<'EOF'
     package(default_visibility = ["//visibility:public"])
     exports_files(["protoc"])
@@ -17,6 +19,19 @@ let
         name = "protobuf",
         hdrs = glob(["include/**/*.h", "include/**/*.inc"]),
         includes = ["include"],
+        ${pkgs.lib.optionalString withAbsl ''
+        deps = [
+            "@abseil-cpp//absl/container:btree",
+            "@abseil-cpp//absl/container:flat_hash_map",
+            "@abseil-cpp//absl/container:flat_hash_set",
+            "@abseil-cpp//absl/log:absl_check",
+            "@abseil-cpp//absl/log:absl_log",
+            "@abseil-cpp//absl/status:statusor",
+            "@abseil-cpp//absl/strings:cord",
+            "@abseil-cpp//absl/synchronization",
+            "@abseil-cpp//absl/utility:if_constexpr",
+        ],
+        ''}
         linkopts = ["-L${protobuf.lib}/lib", "-lprotobuf"],
     )
     TYPES = ["any", "duration", "empty", "timestamp", "wrappers", "descriptor", "field_mask", "struct"]
@@ -29,8 +44,28 @@ let
     )
     EOF
   '';
-in {
-  inherit toolchain;
+in rec {
+  toolchain = mkToolchain pkgs.protobuf_21 false;
+  # OR-Tools' text-format error collector uses the newer RecordError API.
+  glopToolchain = mkToolchain pkgs.protobuf_27 true;
+  glop = pkgs.runCommand "ortools-glop-9.11" {} ''
+    mkdir "$out"
+    cd ${ortools}
+    mkdir "$out/ortools"
+    cp -R ortools/{algorithms,base,glop,graph,linear_solver,lp_data,port,util} "$out/ortools/"
+    cat > "$out/MODULE.bazel" <<'EOF'
+    module(name = "ortools")
+    bazel_dep(name = "rules_proto", version = "6.0.0-rc1")
+    bazel_dep(name = "rules_cc", version = "0.0.9")
+    bazel_dep(name = "rules_python", version = "0.33.2")
+    bazel_dep(name = "rules_java", version = "7.6.5")
+    bazel_dep(name = "bazel_skylib", version = "1.6.1")
+    bazel_dep(name = "protobuf", version = "${pkgs.protobuf_27.version}", repo_name = "com_google_protobuf")
+    local_path_override(module_name = "protobuf", path = "${glopToolchain}")
+    bazel_dep(name = "abseil-cpp", version = "20240722.0", repo_name = "com_google_absl")
+    bazel_dep(name = "zlib", version = "1.3.1.bcr.3")
+    EOF
+  '';
   workspace = pkgs.runCommand "ortools-protos-9.11" {} ''
     mkdir "$out"
     cd ${ortools}

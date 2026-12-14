@@ -14,9 +14,10 @@ func defineAspect(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, 
 	var attrs stringList
 	var fields *starlark.Dict
 	var required, provides *starlark.List
+	var toolchains toolchainRequirements
 	var doc string
 	if err := starlark.UnpackArgs("aspect", args, kwargs, "implementation", &impl, "attr_aspects?", &attrs, "doc?", &doc,
-		"attrs?", &fields, "required_providers?", &required, "provides?", &provides); err != nil {
+		"attrs?", &fields, "required_providers?", &required, "provides?", &provides, "toolchains?", &toolchains); err != nil {
 		return nil, err
 	}
 	return starlarkstruct.FromKeywords(starlark.String("aspect"), kwargs), nil
@@ -27,6 +28,7 @@ func defineAspect(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, 
 type provider struct {
 	key    string
 	fields map[string]bool
+	init   starlark.Callable
 }
 
 func (p *provider) String() string     { return p.key }
@@ -41,7 +43,22 @@ func (p *provider) Hash() (uint32, error) {
 	return starlark.String(p.key).Hash()
 }
 
-func (p *provider) CallInternal(_ *starlark.Thread, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+func (p *provider) CallInternal(thread *starlark.Thread, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+	if p.init != nil {
+		v, err := starlark.Call(thread, p.init, args, kwargs)
+		if err != nil {
+			return nil, err
+		}
+		dict, ok := v.(*starlark.Dict)
+		if !ok {
+			return nil, fmt.Errorf("%s: provider initializer must return a dictionary", p)
+		}
+		args, kwargs = nil, dict.Items()
+	}
+	return p.construct(args, kwargs)
+}
+
+func (p *provider) construct(args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 	if p == templateVariableInfo {
 		var vars *starlark.Dict
 		if err := starlark.UnpackArgs(p.Name(), args, kwargs, "vars", &vars); err != nil {
@@ -58,7 +75,8 @@ func (p *provider) CallInternal(_ *starlark.Thread, args starlark.Tuple, kwargs 
 		return nil, fmt.Errorf("provider requires named fields")
 	}
 	for _, pair := range kwargs {
-		if p.fields != nil && !p.fields[string(pair[0].(starlark.String))] {
+		name, ok := starlark.AsString(pair[0])
+		if !ok || p.fields != nil && !p.fields[name] {
 			return nil, fmt.Errorf("%s: unknown field %s", p, pair[0])
 		}
 	}
@@ -68,10 +86,10 @@ func (p *provider) CallInternal(_ *starlark.Thread, args starlark.Tuple, kwargs 
 func defineProvider(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 	var doc string
 	var fields starlark.Iterable
-	if err := starlark.UnpackArgs("provider", args, kwargs, "doc?", &doc, "fields??", &fields); err != nil {
+	p := new(provider)
+	if err := starlark.UnpackArgs("provider", args, kwargs, "doc?", &doc, "fields??", &fields, "init??", &p.init); err != nil {
 		return nil, err
 	}
-	p := new(provider)
 	if fields != nil {
 		p.fields = make(map[string]bool)
 		for v := range starlark.Elements(fields) {
@@ -81,6 +99,12 @@ func defineProvider(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple
 			}
 			p.fields[name] = true
 		}
+	}
+	if p.init != nil {
+		raw := starlark.NewBuiltin("raw_constructor", func(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+			return p.construct(args, kwargs)
+		})
+		return starlark.Tuple{p, raw}, nil
 	}
 	return p, nil
 }

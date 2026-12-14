@@ -115,6 +115,10 @@ func (a *analyzer) parseLabel(pkg, text string) (label, error) {
 	repo, _ := splitRepository(pkg)
 	if raw, ok := strings.CutPrefix(text, "@"); ok {
 		name, rest, ok := strings.Cut(raw, "//")
+		if !ok && name != "" {
+			// @foo is shorthand for @foo//:foo, using the apparent name.
+			rest, ok = ":"+name, true
+		}
 		if !ok || name != "" && !validRepo(name) {
 			return label{}, fmt.Errorf("invalid repository label %q", text)
 		}
@@ -151,6 +155,7 @@ type extension struct {
 	resolving    bool
 	ignored      bool
 	tags         []extensionTag
+	direct       []starlark.Tuple // use_repo_rule invocation, evaluated on first reference
 }
 
 type extensionTag struct {
@@ -291,6 +296,31 @@ func (r *resolver) declarations(m *module, repo, filename string, data []byte) e
 				name += "~"
 			}
 			r.overrides[name] = dir
+		case "use_repo_rule":
+			var file, symbol string
+			if err := unpack("repo_rule_bzl_file", &file, "repo_rule_name", &symbol); err != nil {
+				return nil, err
+			}
+			return starlark.NewBuiltin(symbol, func(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+				if len(args) != 0 {
+					return nil, fmt.Errorf("%s requires named arguments", symbol)
+				}
+				ext := &extension{file: file, symbol: symbol}
+				var name string
+				for _, pair := range kwargs {
+					switch pair[0] {
+					case starlark.String("name"):
+						name, _ = starlark.AsString(pair[1])
+					case starlark.String("dev_dependency"):
+						if pair[1].Truth() && repo != "" {
+							return starlark.None, nil
+						}
+						continue
+					}
+					ext.direct = append(ext.direct, pair)
+				}
+				return starlark.None, add(name, repoImport{name, ext})
+			}), nil
 		case "use_extension":
 			ext := &extension{Struct: record("extension_proxy", nil)}
 			if err := unpack("extension_bzl_file", &ext.file, "extension_name", &ext.symbol, "dev_dependency?", &dev); err != nil {
@@ -349,7 +379,7 @@ func (r *resolver) declarations(m *module, repo, filename string, data []byte) e
 	env := starlark.StringDict{}
 	names := []string{"workspace", "local_repository", "register_toolchains"}
 	if path.Base(filename) == "MODULE.bazel" {
-		names = []string{"module", "bazel_dep", "local_path_override", "use_extension", "use_repo", "register_toolchains", "single_version_override"}
+		names = []string{"module", "bazel_dep", "local_path_override", "use_extension", "use_repo", "use_repo_rule", "register_toolchains", "single_version_override"}
 	}
 	for _, name := range names {
 		env[name] = starlark.NewBuiltin(name, call)
@@ -360,7 +390,7 @@ func (r *resolver) declarations(m *module, repo, filename string, data []byte) e
 			if text != "@bazel_tools//tools/build_defs/repo:http.bzl" {
 				return nil, fmt.Errorf("unsupported WORKSPACE load %s", text)
 			}
-			return starlark.StringDict{"http_archive": starlark.NewBuiltin("http_archive", r.httpArchive)}, nil
+			return starlark.StringDict{"http_archive": starlark.NewBuiltin("http_archive", r.httpArchive(""))}, nil
 		}
 	}
 	_, err := starlark.ExecFile(thread, filename, data, env)
@@ -432,37 +462,53 @@ func (r *resolver) extend(from string, imp repoImport) (string, error) {
 		return "", err
 	}
 	owner, _ := splitRepository(l.pkg)
+	symbol := ext.symbol
+	if ext.direct != nil {
+		// Bazel's innate extension belongs to the calling module, even
+		// when the rule is defined in a different repository.
+		owner, symbol = from, "_repo_rules"
+	}
 	if owner == "" {
 		owner = "_main"
 	}
-	prefix := owner + "~" + ext.symbol + "~"
+	prefix := owner + "~" + symbol + "~"
 	name := prefix + imp.name
-	if !r.extensions[prefix] {
-		r.extensions[prefix] = true
+	key := prefix
+	if ext.direct != nil {
+		key = name
+	}
+	if !r.extensions[key] {
+		r.extensions[key] = true
 		p := r.a.newLoader(parent)
 		p.env["json"] = json.Module
 		p.env["tag_class"] = starlark.NewBuiltin("tag_class", tagClass)
 		p.env["module_extension"] = starlark.NewBuiltin("module_extension", moduleExtension)
 		p.env["repository_rule"] = starlark.NewBuiltin("repository_rule", r.repositoryRule(prefix))
-		p.httpFile = starlark.NewBuiltin("http_file", r.httpFile(prefix))
+		p.httpRules = starlark.StringDict{
+			"http_file":    starlark.NewBuiltin("http_file", r.httpFile(prefix)),
+			"http_archive": starlark.NewBuiltin("http_archive", r.httpArchive(prefix)),
+		}
+		native := starlark.StringDict{}
+		p.env["native"].(*starlarkstruct.Struct).ToStringDict(native)
+		native["existing_rule"] = starlark.NewBuiltin("existing_rule", func(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+			var name string
+			if err := starlark.UnpackArgs("existing_rule", args, kwargs, "name", &name); err != nil {
+				return nil, err
+			}
+			if r.pending[prefix+name] == nil && r.a.graph.Repositories[prefix+name] == nil {
+				return starlark.None, nil
+			}
+			d := starlark.NewDict(1)
+			d.SetKey(starlark.String("name"), starlark.String(name))
+			d.Freeze()
+			return d, nil
+		})
+		p.env["native"] = record("native", native)
 		mod, err := p.load(parent, ext.file)
 		if err != nil {
 			return "", err
 		}
-		def, ok := mod[ext.symbol].(*starlarkstruct.Struct)
-		if !ok || def.Constructor() != starlark.String("module_extension") {
-			return "", fmt.Errorf("unknown extension %s", ext.symbol)
-		}
-		impl, _ := def.Attr("implementation")
-		classes, _ := def.Attr("tag_classes")
-		modules, err := r.extensionModules(l, ext.symbol, classes.(*starlark.Dict))
-		if err != nil {
-			return "", err
-		}
-		work := repoWork{resolver: r}
-		defer work.close()
-		ctx := work.context("module_ctx", starlark.StringDict{"modules": modules})
-		if _, err := starlark.Call(p.thread(ext.symbol, l.pkg), impl.(starlark.Callable), starlark.Tuple{ctx}, nil); err != nil {
+		if err := r.invokeExtension(p, l, ext, mod); err != nil {
 			return "", err
 		}
 	}
@@ -476,6 +522,32 @@ func (r *resolver) extend(from string, imp repoImport) (string, error) {
 		return "", fmt.Errorf("%s did not generate @%s", ext.symbol, imp.name)
 	}
 	return name, nil
+}
+
+func (r *resolver) invokeExtension(p *loader, l label, ext *extension, mod starlark.StringDict) error {
+	if ext.direct != nil {
+		fn, ok := mod[ext.symbol].(starlark.Callable)
+		if !ok {
+			return fmt.Errorf("unknown repository rule %s", ext.symbol)
+		}
+		_, err := starlark.Call(p.thread(ext.symbol, l.pkg), fn, nil, ext.direct)
+		return err
+	}
+	def, ok := mod[ext.symbol].(*starlarkstruct.Struct)
+	if !ok || def.Constructor() != starlark.String("module_extension") {
+		return fmt.Errorf("unknown extension %s", ext.symbol)
+	}
+	impl, _ := def.Attr("implementation")
+	classes, _ := def.Attr("tag_classes")
+	modules, err := r.extensionModules(l, ext.symbol, classes.(*starlark.Dict))
+	if err != nil {
+		return err
+	}
+	work := repoWork{resolver: r}
+	defer work.close()
+	ctx := work.context("module_ctx", starlark.StringDict{"modules": modules})
+	_, err = starlark.Call(p.thread(ext.symbol, l.pkg), impl.(starlark.Callable), starlark.Tuple{ctx}, nil)
+	return err
 }
 
 func moduleExtension(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {

@@ -37,6 +37,12 @@ func (a *analyzer) protoTools() (*protoToolchain, error) {
 		return nil, err
 	}
 	root := os.Getenv("FAZEL_PROTOBUF")
+	if override := r.overrides["protobuf~"]; override != "" {
+		a.graph.RepoEnv["FAZEL_PROTOBUF_27"] = environmentKey("FAZEL_PROTOBUF_27")
+		if override == os.Getenv("FAZEL_PROTOBUF_27") {
+			root = override
+		}
+	}
 	if !path.IsAbs(root) {
 		return nil, fmt.Errorf("set FAZEL_PROTOBUF to the pinned protobuf toolchain")
 	}

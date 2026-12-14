@@ -127,7 +127,7 @@ func (sl *stringList) Unpack(v starlark.Value) error {
 }
 
 type loader struct {
-	httpFile   *starlark.Builtin
+	httpRules  starlark.StringDict
 	a          *analyzer
 	pkg        string
 	rules      map[string]*rule
@@ -174,8 +174,13 @@ func (a *analyzer) newLoader(pkg string) *loader {
 	env["py_runtime"] = starlark.NewBuiltin("py_runtime", func(_ *starlark.Thread, _ *starlark.Builtin, _ starlark.Tuple, _ []starlark.Tuple) (starlark.Value, error) {
 		return nil, fmt.Errorf("custom py_runtime is unsupported")
 	})
+	env["bazel_version"] = starlark.String("7.6.0")
 	env["native"] = starlarkstruct.FromStringDict(starlark.String("native"), env)
+	delete(env, "bazel_version")
 	env["aspect"] = starlark.NewBuiltin("aspect", defineAspect)
+	env["testing"] = record("testing", starlark.StringDict{"ExecutionInfo": &provider{key: "ExecutionInfo"}})
+	env["coverage_common"] = record("coverage_common", nil)
+	env["RunEnvironmentInfo"] = &provider{key: "RunEnvironmentInfo"}
 	for _, name := range []string{"PyInfo", "PyRuntimeInfo", "JavaInfo", "JavaPluginInfo", "ProtoInfo", "OutputGroupInfo", "CcInfo", "CcToolchainConfigInfo", "DebugPackageInfo"} {
 		env[name] = &provider{key: name}
 	}
@@ -185,6 +190,13 @@ func (a *analyzer) newLoader(pkg string) *loader {
 	env["rule"] = starlark.NewBuiltin("rule", p.defineRule)
 	env["transition"] = starlark.NewBuiltin("transition", defineTransition)
 	env["config"] = config
+	env["configuration_field"] = starlark.NewBuiltin("configuration_field", func(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+		var fragment, name string
+		if err := starlark.UnpackArgs("configuration_field", args, kwargs, "fragment", &fragment, "name", &name); err != nil {
+			return nil, err
+		}
+		return starlarkstruct.FromKeywords(starlark.String("configuration_field"), kwargs), nil
+	})
 	env["attr"] = attributes
 	env["provider"] = starlark.NewBuiltin("provider", defineProvider)
 	env["depset"] = starlark.NewBuiltin("depset", newFileSet)
@@ -267,8 +279,8 @@ func (p *loader) thread(filename, pkg string) *starlark.Thread {
 }
 
 func (p *loader) load(parent, text string) (starlark.StringDict, error) {
-	if p.httpFile != nil && text == "@bazel_tools//tools/build_defs/repo:http.bzl" {
-		return starlark.StringDict{"http_file": p.httpFile}, nil
+	if p.httpRules != nil && text == "@bazel_tools//tools/build_defs/repo:http.bzl" {
+		return p.httpRules, nil
 	}
 	l, err := p.a.parseLabel(parent, text)
 	if err != nil {
@@ -350,7 +362,7 @@ func (p *loader) declare(_ *starlark.Thread, fn *starlark.Builtin, args starlark
 		}
 		return starlark.None, p.add(r.name, r)
 	}
-	var bash, size, timeout, message string
+	var bash, bat, size, timeout, message string
 	var testonly, bindir, linkshared, neverlink starlark.Value
 	var features stringList
 	params := []any{"name", &r.name}
@@ -360,7 +372,7 @@ func (p *loader) declare(_ *starlark.Thread, fn *starlark.Builtin, args starlark
 			"exec_compatible_with?", &r.execConstraints, "target_compatible_with?", &r.targetConstraints)
 	case "genrule":
 		params = append(params, "toolchains?", &r.templateDeps)
-		params = append(params, "outs", &r.outs, "cmd?", &r.cmd, "cmd_bash?", &bash, "tools?", &r.tools, "executable?", &r.executable, "message?", &message, "output_to_bindir?", &bindir)
+		params = append(params, "outs", &r.outs, "cmd?", &r.cmd, "cmd_bash?", &bash, "cmd_bat?", &bat, "tools?", &r.tools, "executable?", &r.executable, "message?", &message, "output_to_bindir?", &bindir)
 	case "alias":
 		params = append(params, "actual", &r.actual)
 	case "label_flag":
@@ -478,7 +490,11 @@ func checkFeatures(features []string, cc *ccAttrs) error {
 			cc.noDefaultLibs = true
 			continue
 		}
-		if feature != "-layering_check" && feature != "-parse_headers" && feature != "parse_headers" {
+		// Bazel's local GCC toolchain does not enable Clang header modules
+		// or layering checks, even when a package requests them.
+		switch strings.TrimPrefix(feature, "-") {
+		case "layering_check", "parse_headers", "header_modules":
+		default:
 			return fmt.Errorf("unsupported feature %q", feature)
 		}
 	}
