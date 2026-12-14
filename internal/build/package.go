@@ -112,6 +112,7 @@ func (a *analyzer) newLoader(pkg string) *loader {
 	for _, name := range []string{"package", "licenses", "exports_files", "config_setting", "select", "glob", "package_name", "repository_name"} {
 		env[name] = starlark.NewBuiltin(name, p.builtin)
 	}
+	env["label_flag"] = starlark.NewBuiltin("label_flag", p.declare)
 	// rules_python re-exports the runtime rule and version aspect alongside
 	// py_binary. Loading their definitions does not select a Python runtime.
 	env["py_runtime"] = starlark.NewBuiltin("py_runtime", func(_ *starlark.Thread, _ *starlark.Builtin, _ starlark.Tuple, _ []starlark.Tuple) (starlark.Value, error) {
@@ -119,7 +120,7 @@ func (a *analyzer) newLoader(pkg string) *loader {
 	})
 	env["native"] = starlarkstruct.FromStringDict(starlark.String("native"), env)
 	env["aspect"] = starlark.NewBuiltin("aspect", defineAspect)
-	for _, name := range []string{"PyInfo", "PyRuntimeInfo", "OutputGroupInfo"} {
+	for _, name := range []string{"PyInfo", "PyRuntimeInfo", "OutputGroupInfo", "CcInfo", "CcToolchainConfigInfo", "DebugPackageInfo"} {
 		env[name] = &provider{key: name}
 	}
 	env["struct"] = starlark.NewBuiltin("struct", starlarkstruct.Make)
@@ -131,6 +132,7 @@ func (a *analyzer) newLoader(pkg string) *loader {
 	env["Label"] = starlark.NewBuiltin("Label", p.labelValue)
 	env["cc_common"] = starlarkstruct.FromStringDict(starlark.String("cc_common"), nil)
 	env["platform_common"] = platformCommon
+	env["config_common"] = configCommon
 	p.env = env
 	return p
 }
@@ -241,6 +243,11 @@ func (p *loader) declare(_ *starlark.Thread, fn *starlark.Builtin, args starlark
 		params = append(params, "outs", &r.outs, "cmd?", &r.cmd, "cmd_bash?", &bash, "tools?", &r.tools, "executable?", &r.executable, "message?", &message, "output_to_bindir?", &bindir)
 	case "alias":
 		params = append(params, "actual", &r.actual)
+	case "label_flag":
+		// Without a command-line override, a label flag forwards the
+		// providers of its default target just like an alias.
+		r.kind = "alias"
+		params = append(params, "build_setting_default", &r.actual)
 	case "test_suite":
 		params = append(params, "tests?", &r.tests)
 	case "sh_library", "sh_binary", "sh_test", "py_library", "py_binary", "py_test":

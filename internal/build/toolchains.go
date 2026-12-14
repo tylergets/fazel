@@ -16,9 +16,49 @@ var platformCommon = record("platform_common", starlark.StringDict{
 	}),
 })
 
-func (a *analyzer) resolveToolchains(pkg string, types []string) (*starlark.Dict, error) {
+var configCommon = record("config_common", starlark.StringDict{
+	"toolchain_type": starlark.NewBuiltin("toolchain_type", func(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+		var name string
+		mandatory := true
+		if err := starlark.UnpackArgs("toolchain_type", args, kwargs, "name", &name, "mandatory?", &mandatory); err != nil {
+			return nil, err
+		}
+		return record("toolchain_type", starlark.StringDict{"name": starlark.String(name), "mandatory": starlark.Bool(mandatory)}), nil
+	}),
+})
+
+type toolchainRequirement struct {
+	name      string
+	mandatory bool
+}
+
+type toolchainRequirements []toolchainRequirement
+
+func (types *toolchainRequirements) Unpack(v starlark.Value) error {
+	list, ok := v.(*starlark.List)
+	if !ok {
+		return fmt.Errorf("expected list of toolchains")
+	}
+	for item := range list.Elements() {
+		mandatory := true
+		if req, ok := item.(*starlarkstruct.Struct); ok && req.Constructor() == starlark.String("toolchain_type") {
+			item, _ = req.Attr("name")
+			m, _ := req.Attr("mandatory")
+			mandatory = bool(m.Truth())
+		}
+		name, ok := starlark.AsString(item)
+		if !ok {
+			return fmt.Errorf("expected toolchain label or config_common.toolchain_type")
+		}
+		*types = append(*types, toolchainRequirement{name, mandatory})
+	}
+	return nil
+}
+
+func (a *analyzer) resolveToolchains(pkg string, types toolchainRequirements) (*starlark.Dict, error) {
 	result := starlark.NewDict(len(types))
-	for _, text := range types {
+	for _, req := range types {
+		text := req.name
 		r, err := a.resolver()
 		if err != nil {
 			return nil, err
@@ -30,6 +70,12 @@ func (a *analyzer) resolveToolchains(pkg string, types []string) (*starlark.Dict
 		value, err := a.toolchain(r, want)
 		if err != nil {
 			return nil, err
+		}
+		if value == nil {
+			if req.mandatory {
+				return nil, fmt.Errorf("no compatible registered toolchain for %s", want)
+			}
+			value = starlark.None
 		}
 		if err := result.SetKey(starlark.String(text), value); err != nil {
 			return nil, err
@@ -78,7 +124,7 @@ func (a *analyzer) toolchain(r *resolver, want label) (starlark.Value, error) {
 		a.selected[want] = t.toolchain
 		return t.toolchain, nil
 	}
-	return nil, fmt.Errorf("no compatible registered toolchain for %s", want)
+	return nil, nil
 }
 
 func compatible(constraints []string) bool {

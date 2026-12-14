@@ -12,7 +12,7 @@ import (
 // Keep rule implementation functions in analysis only. The reusable graph
 // contains ordinary actions with fully resolved, workspace-relative paths.
 type customRule struct {
-	toolchains stringList
+	toolchains toolchainRequirements
 	impl       starlark.Callable
 	values     starlark.StringDict
 	inputs     map[string]inputAttr
@@ -132,7 +132,8 @@ func (p *loader) defineRule(_ *starlark.Thread, _ *starlark.Builtin, args starla
 	var attrs *starlark.Dict
 	var doc string
 	var genfiles bool
-	var toolchains, fragments stringList
+	var toolchains toolchainRequirements
+	var fragments stringList
 	if err := starlark.UnpackArgs("rule", args, kwargs, "implementation", &impl, "attrs", &attrs, "doc?", &doc, "output_to_genfiles?", &genfiles, "toolchains?", &toolchains, "fragments?", &fragments); err != nil {
 		return nil, err
 	}

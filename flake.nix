@@ -57,6 +57,9 @@
         mkdir -p "$out/tools"
         cp ${bazelSrc}/src/MODULE.tools "$out/MODULE.bazel"
         cp -R ${bazelSrc}/tools/{sh,python,windows} "$out/tools/"
+        mkdir -p "$out/tools/cpp"
+        cp ${bazelSrc}/tools/cpp/BUILD.tools "$out/tools/cpp/BUILD"
+        cp ${bazelSrc}/tools/cpp/toolchain_utils.bzl "$out/tools/cpp/"
         mkdir -p "$out/src/conditions"
         cp ${bazelSrc}/src/conditions/BUILD.tools "$out/src/conditions/BUILD"
       '';
