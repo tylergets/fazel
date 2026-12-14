@@ -187,7 +187,7 @@ func (a *analyzer) resolveToolchains(pkg string, types toolchainRequirements) (s
 			}
 		}
 		declared := want
-		want, err = a.toolchainType(want)
+		want, err = a.followAliases(want)
 		if err != nil {
 			return nil, err
 		}
@@ -219,9 +219,12 @@ func (a *analyzer) resolveToolchains(pkg string, types toolchainRequirements) (s
 
 // A compatibility alias can be declared by one module while another
 // module indexes ctx.toolchains using the underlying type's Label.
-func (a *analyzer) toolchainType(l label) (label, error) {
+func (a *analyzer) followAliases(l label) (label, error) {
 	var seen []label
 	for !strings.HasPrefix(l.pkg, "external/bazel_tools/") {
+		if strings.HasPrefix(constraintLabel(l).pkg, "external/platforms/") {
+			break
+		}
 		f, err := a.load(l.pkg)
 		if err != nil {
 			return label{}, err
@@ -231,7 +234,7 @@ func (a *analyzer) toolchainType(l label) (label, error) {
 			break
 		}
 		if slices.Contains(seen, l) {
-			return label{}, fmt.Errorf("toolchain type alias cycle at %s", l)
+			return label{}, fmt.Errorf("alias cycle at %s", l)
 		}
 		seen = append(seen, l)
 		l, err = a.parseLabel(l.pkg, r.actual)
@@ -385,11 +388,30 @@ candidate:
 		if err != nil {
 			return nil, err
 		}
-		if !compatible(rule.execConstraints) || !a.targetCompatible(l.pkg, rule.targetConstraints) {
+		if !a.targetCompatible(l.pkg, rule.targetConstraints) {
 			continue
 		}
+		for _, constraint := range rule.execConstraints {
+			if platformMatches(constraint) {
+				continue
+			}
+			dep, err := a.parseLabelMode(l.pkg, constraint, true)
+			if err != nil {
+				return nil, err
+			}
+			if strings.HasPrefix(constraintLabel(dep).pkg, "external/platforms/") {
+				continue candidate
+			}
+			dep, err = a.followAliases(dep)
+			if err != nil {
+				return nil, err
+			}
+			if !platformMatches(labelValue{dep}.String()) {
+				continue candidate
+			}
+		}
 		if typ != want {
-			typ, err = a.toolchainType(typ)
+			typ, err = a.followAliases(typ)
 			if err != nil {
 				return nil, err
 			}
@@ -402,7 +424,7 @@ candidate:
 			if err != nil {
 				return nil, err
 			}
-			p := loader{a: a, pkg: l.pkg, conditions: f.conditions, rules: f.rules}
+			p := loader{a: a, pkg: l.pkg, conditions: f.conditions, rules: f.rules, configured: true}
 			matches, err := p.condition(setting)
 			if err != nil {
 				return nil, err

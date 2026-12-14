@@ -70,9 +70,14 @@ func (w *repoWork) close() {
 	if w.endStatus != nil {
 		w.endStatus()
 	}
+	w.closeRoot()
+}
+
+func (w *repoWork) closeRoot() {
 	if w.root != nil {
 		dir := w.root.Name()
 		w.root.Close()
+		w.root = nil
 		os.RemoveAll(dir)
 	}
 }
@@ -132,7 +137,18 @@ func (w *repoWork) downloadAndExtract(_ *starlark.Thread, fn *starlark.Builtin, 
 		return nil, err
 	}
 	if w.root != nil {
-		return nil, fmt.Errorf("download_and_extract requires an archive-backed repository")
+		// Merely asking for ctx.path before extracting (download_utils)
+		// opens a scratch directory. Only switch to an immutable recipe
+		// if doing so cannot drop earlier writes or pending downloads.
+		w.transfers.Wait()
+		entries, err := os.ReadDir(w.root.Name())
+		if err != nil {
+			return nil, err
+		}
+		if w.commandTree != nil || len(entries) != 0 {
+			return nil, fmt.Errorf("download_and_extract requires an archive-backed repository")
+		}
+		w.closeRoot()
 	}
 	for name := range w.files {
 		if output == "" || strings.HasPrefix(output+"/", name+"/") {

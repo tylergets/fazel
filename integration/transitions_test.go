@@ -2,15 +2,18 @@ package integration_test
 
 import (
 	"fmt"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"fazel/internal/cache"
 )
 
 // bazel_env distinguishes resolved toolchains from toolchain types with
-// an aspect, FeatureFlagInfo and a config_setting for each entry. Request
-// the generated selection helpers independently of the environment binary.
+// an aspect, FeatureFlagInfo and a config_setting for each entry. Its
+// launcher also applies a second aspect to the transitioned executable.
 func TestBazelEnvSelection(t *testing.T) {
 	s := setup(t)
 	t.Setenv("USE_BAZEL_VERSION", "9.3.3")
@@ -21,10 +24,22 @@ func TestBazelEnvSelection(t *testing.T) {
 	checkout := func() string {
 		dir := vitestSDKProject.checkout(t)
 		writeWorkspace(t, dir, map[string]string{
-			"MODULE.bazel": string(module) + "\n" + `bazel_dep(name = "bazel_env.bzl", version = "0.11.1")`,
+			"MODULE.bazel": string(module) + "\n" + `bazel_dep(name = "bazel_env.bzl", version = "0.11.1")
+bazel_dep(name = "rules_coreutils", version = "1.0.2")
+register_toolchains("@rules_coreutils//coreutils/toolchain/sha256sum:coreutils-amd64-linux-musl",
+                    "@rules_coreutils//coreutils/toolchain/chmod:coreutils-amd64-linux-musl")`,
+			"format.bzl": `def _formatter(ctx):
+    out = ctx.actions.declare_file("format.sh")
+    ctx.actions.write(out, "#!/bin/sh\necho " + ctx.var["COMPILATION_MODE"] + "\n", is_executable = True)
+    return [DefaultInfo(executable = out, runfiles = ctx.runfiles(files = ctx.files.data))]
+formatter = rule(implementation = _formatter, executable = True, attrs = {"data": attr.label_list(allow_files = True)})`,
 			"BUILD": `load("@bazel_env.bzl//:bazel_env.bzl", "bazel_env")
+load(":format.bzl", "formatter")
 exports_files(["bash.patch"])
 bazel_env(name = "env", toolchains = {"node": "@rules_nodejs//nodejs:toolchain_type", "local": ":sdk"})
+bazel_env(name = "dev", tools = {"format": ":formatter"})
+formatter(name = "formatter", data = ["version"],
+          args = ["--mode=$(COMPILATION_MODE)", "$(location :version)", "two words", "\"don't\""])
 filegroup(name = "sdk", srcs = ["version"])
 genrule(
     name = "report",
@@ -40,20 +55,44 @@ genrule(
 		return dir
 	}
 	ref := checkout()
-	run(t, ref, os.Getenv("BAZEL_9"), bazel9Args(t.TempDir(), "build", "//:report")...)
-	p := project{name: "bazel_env selection", count: 1}
-	want := p.products(t, filepath.Join(ref, "bazel-bin"))
-	if data, err := os.ReadFile(filepath.Join(ref, "bazel-bin/resolved")); err != nil || string(data) != "type\nlocal SDK\n" {
+	run(t, ref, os.Getenv("BAZEL_9"), bazel9Args(t.TempDir(), "build", "//:report", "//:dev")...)
+	out, err := filepath.EvalSymlinks(filepath.Join(ref, "bazel-out"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Bazel protects the generated tree even from TempDir cleanup.
+	t.Cleanup(func() { os.Chmod(filepath.Join(out, "bazel_env-opt/bin/dev/bin"), 0755) })
+	products := func(dir, tool, repos string) map[string]fingerprint {
+		got := map[string]fingerprint{}
+		for _, config := range []string{"k8-fastbuild", "bazel_env-opt", "k8-opt-exec", "k8-opt-ST-f7ead6e6535a", "k8-opt-exec-ST-f7ead6e6535a"} {
+			bin := filepath.Join(dir, tool+"-out", config, "bin")
+			if tool == "fazel" && config == "k8-fastbuild" {
+				bin = filepath.Join(dir, "fazel-bin")
+			}
+			for name, file := range (project{}).scanWithRepositories(t, bin, dir, repos) {
+				got[config+"/"+name] = file
+			}
+		}
+		if len(got) != 9 {
+			t.Fatalf("%s: expected nine environment and selection products: %v", tool, got)
+		}
+		return got
+	}
+	want := products(ref, "bazel", filepath.Join(out, "../../..", "external"))
+	if data, err := os.ReadFile(filepath.Join(out, "k8-fastbuild/bin/resolved")); err != nil || string(data) != "type\nlocal SDK\n" {
 		t.Fatalf("Bazel selection: %q: %v", data, err)
 	}
-	local := t.TempDir()
+	remote := httptest.NewServer(cache.Store{Dir: t.TempDir()}.Handler())
+	defer remote.Close()
 	for _, warm := range []bool{false, true} {
-		dir := checkout()
-		st := s.build(t, dir, local, "--repository_disable_download", "//:report")
-		if st.Hit != warm || st.Executed+st.Restored != 1 || (st.Restored == 1) != warm {
+		dir, local := checkout(), t.TempDir()
+		st := s.build(t, dir, local, "--remote-cache="+remote.URL, "--remote-upload", "--repository_disable_download", "//:report", "//:dev")
+		// The upstream dev_all_tools action explicitly sets no-cache.
+		if st.Hit != warm || st.Executed+st.Restored != 8 || warm && (st.Restored != 7 || st.Evaluations != 0) {
 			t.Fatalf("warm=%v: %+v", warm, st)
 		}
-		compareProducts(t, want, p.products(t, filepath.Join(dir, "fazel-bin")))
+		compareProducts(t, want, products(dir, "fazel", filepath.Join(local, "repositories")))
+		t.Logf("nine products match Bazel: %+v", st)
 	}
 }
 

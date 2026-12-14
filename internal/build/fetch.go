@@ -100,6 +100,16 @@ func (c repositoryCache) archivePath(src *archiveSource) (string, error) {
 		if _, err := os.Stat(local); !os.IsNotExist(err) {
 			return local, err
 		}
+		// Bazel can search several --distdir roots for a shared basename
+		// such as src.tar.gz. Mirror the registry layout under one root.
+		dir := path.Dir(src.RegistrySource)
+		module := path.Join(path.Base(path.Dir(dir)), path.Base(dir))
+		if validPath(module) && strings.Count(module, "/") == 1 {
+			scoped := path.Join(path.Dir(local), "modules", module, src.File)
+			if _, err := os.Stat(scoped); !os.IsNotExist(err) {
+				return scoped, err
+			}
+		}
 	}
 	// Only fetch a URL present in local registry metadata, with the same
 	// pin as the recipe. Never take a fetch URL from a remote action cache.

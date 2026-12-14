@@ -53,7 +53,7 @@
         "aspect_rules_ts/3.9.2"
         "buildifier_prebuilt/10.3.0.1"
         "rules_multitool/1.11.1"
-        "bazel_env.bzl/0.11.1" "rules_coreutils/1.0.2"
+        "bazel_env.bzl/0.11.1"
         "aspect_rules_js/3.6.1" "bazel_lib/3.7.0" "rules_nodejs/6.7.7"
         "tar.bzl/0.10.4" "hermetic_launcher/0.0.17" "bazel_skylib/1.9.2"
         "protobuf/36.2" "bazel_features/1.55.0" "rules_cc/0.2.18" "platforms/1.1.0"
@@ -66,6 +66,12 @@
         "jq.bzl/0.4.0" "yq.bzl/0.3.4" "rules_kotlin/2.3.20" "rules_rust/0.69.0"
         "rules_go/0.59.0" "rules_android/0.7.1" "toml.bzl/0.4.1" "package_metadata/0.0.7"
       ];
+      # These registry archives are all called src.tar.gz. Give Bazel
+      # separate --distdir entries and Fazel the same module/version paths.
+      scopedModules = [ "rules_coreutils/1.0.2" "ape/1.0.1" "toolchain_utils/1.0.2" "download_utils/1.0.1" ];
+      scopedArchive = module:
+        let archive = moduleArchive module;
+        in archive // { name = "modules/${module}/${archive.name}"; };
       launcherRelease = "https://github.com/hermeticbuild/hermetic-launcher/releases/download/binaries-20261025";
       vitestSDK = import ./integration/js.nix { inherit pkgs; vitest = true; upstreamNode = true; };
       npm = import ./integration/npm.nix {
@@ -115,6 +121,8 @@
           "sha256-3Dztb6jqY/IGQLTLYQAXxK+o/a9jGMmYFhu69ee/yDA=")
         (download "https://github.com/uutils/coreutils/releases/download/0.1.0/coreutils-0.1.0-x86_64-unknown-linux-musl.tar.gz"
           "sha256-RjZINHsfwzdBSoZL2pYMnL0b1KVA80TAEP9bs1GZ5tc=")
+        (download "https://github.com/uutils/coreutils/releases/download/0.0.28/coreutils-0.0.28-x86_64-unknown-linux-musl.tar.gz"
+          "sha256-TTUsIpXa8imHQfzQVlzU4H1T3ltjUpcvJHMYHvid7Gw=")
         (download "${launcherRelease}/runfiles-stub-x86_64-linux" "sha256-0/MHKfB0fv+HOHTNCKERz6GSfPWtx4Yrroku+gRQ12o=")
         (download "${launcherRelease}/finalize-stub-x86_64-linux" "sha256-x6CcZg+ZgVAwWzK9xhmCDsHHtKi+FTkByx4yw7oOROk=")
         # Registered by aspect_bazel_lib even for builds that only use Node.
@@ -127,7 +135,7 @@
           "sha256-TSRpcpvmG1X8x1irFr9ZAZZzP/mfHIDjYWI97LNKw10=")
         (download "https://raw.githubusercontent.com/datasets/emojis/4b470b8f873e47e7443b38ab1a1d8875d6f7253f/data/emojis.csv"
           "sha256-l2jtIS0jZodJx0xqZNBo7YGP2h7LeqZWFlXVgZLbY4I=")
-      ] ++ npm.archives ++ map moduleArchive bazel9Modules ++ map moduleArchive [
+      ] ++ npm.archives ++ map scopedArchive scopedModules ++ map moduleArchive bazel9Modules ++ map moduleArchive [
         "platforms/0.0.9" "rules_python/0.22.1" "rules_java/7.6.5"
         "apple_support/1.5.0" "bazel_features/1.11.0" "rules_license/0.0.7"
         "abseil-cpp/20230802.0" "googletest/1.14.0" "rules_python/0.25.0"
@@ -197,8 +205,10 @@
         BAZEL_DISTDIR = "${distdir}";
         BAZEL_REGISTRY = "${registry}";
         BAZEL_9 = "${pkgs.bazel_9}/bin/bazel";
-        BAZEL_9_PATCHES = builtins.concatStringsSep ":" (map (m: "${registry}/modules/${m}/patches")
-          (builtins.filter (m: builtins.pathExists "${registry}/modules/${m}/patches") bazel9Modules));
+        BAZEL_9_PATCHES = builtins.concatStringsSep ":" (
+          map (m: "${distdir}/modules/${m}") scopedModules ++
+          map (m: "${registry}/modules/${m}/patches")
+            (builtins.filter (m: builtins.pathExists "${registry}/modules/${m}/patches") bazel9Modules));
         FAZEL_BAZEL_TOOLS = "${bazelTools}";
         FAZEL_BAZEL_TOOLS_9 = "${bazel9Tools}";
         FAZEL_PYTHON = "${pkgs.python3}/bin/python3";

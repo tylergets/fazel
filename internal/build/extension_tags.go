@@ -135,7 +135,8 @@ func (r *resolver) repoAttributes(pkg, fn string, schema *starlark.Dict, args st
 			return nil, fmt.Errorf("%s: invalid attribute %s", fn, pair[0])
 		}
 		from, siblings := pkg, prefix
-		if values[k] == nil || values[k] == starlark.None {
+		supplied := values[k] != nil && values[k] != starlark.None
+		if !supplied {
 			siblings = ""
 			required, _ := attr.Attr("mandatory")
 			if required.Truth() {
@@ -146,7 +147,7 @@ func (r *resolver) repoAttributes(pkg, fn string, schema *starlark.Dict, args st
 				from, _ = starlark.AsString(origin)
 			}
 		}
-		value, err := r.a.typedAttributeWithSiblings(from, fn, k, attr, values[k], siblings)
+		value, err := r.a.typedAttributeWithSiblings(from, fn, k, attr, values[k], siblings, supplied)
 		if err != nil {
 			return nil, err
 		}
@@ -158,12 +159,12 @@ func (r *resolver) repoAttributes(pkg, fn string, schema *starlark.Dict, args st
 // Tags, repository rules and symbolic macros all coerce label strings at
 // their call site, except for defaults relative to the attribute declaration.
 func (a *analyzer) typedAttribute(from, fn, k string, attr *starlarkstruct.Struct, value starlark.Value) (starlark.Value, error) {
-	return a.typedAttributeWithSiblings(from, fn, k, attr, value, "")
+	return a.typedAttributeWithSiblings(from, fn, k, attr, value, "", true)
 }
 
-func (a *analyzer) typedAttributeWithSiblings(from, fn, k string, attr *starlarkstruct.Struct, value starlark.Value, prefix string) (starlark.Value, error) {
+func (a *analyzer) typedAttributeWithSiblings(from, fn, k string, attr *starlarkstruct.Struct, value starlark.Value, prefix string, supplied bool) (starlark.Value, error) {
 	kind, _ := attr.Attr("kind")
-	if allowed, _ := attr.Attr("values"); allowed != nil {
+	if allowed, _ := attr.Attr("values"); supplied && allowed != nil {
 		if err := checkAllowed(k, value, allowed.(*starlark.List)); err != nil {
 			return nil, fmt.Errorf("%s: %w", fn, err)
 		}

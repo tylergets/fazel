@@ -715,8 +715,13 @@ func (r *resolver) extend(from string, imp repoImport, lazy bool) (string, error
 		}
 	}
 	if ext.resolving {
-		if !lazy || ext.loading == nil || ext.direct != nil {
+		if !lazy || ext.loading == nil {
 			return "", fmt.Errorf("repository cycle loading %s", ext.file)
+		}
+		if ext.direct != nil {
+			// A rule can construct a Label in its own repository while
+			// loading. Its name is independent of the implementation.
+			return r.directPrefix(from, ext.symbol) + imp.name, nil
 		}
 		// rules_python names its own generated repositories while loading
 		// config.bzl. Label construction only needs the canonical mapping.
@@ -739,13 +744,11 @@ func (r *resolver) extend(from string, imp repoImport, lazy bool) (string, error
 	ext.loading = &l
 	owner, _ := splitRepository(l.pkg)
 	symbol := ext.symbol
+	prefix := r.extensionPrefix(owner, symbol)
 	if ext.direct != nil {
-		// Bazel's innate extension belongs to the calling module, even
-		// when the rule is defined in a different repository.
-		owner, symbol = from, "_repo_rules"
+		owner, prefix = from, r.directPrefix(from, symbol)
 	}
 	ownerImports := r.imports[owner]
-	prefix := r.extensionPrefix(owner, symbol)
 	name := prefix + imp.name
 	key := prefix
 	if ext.direct != nil {
@@ -802,6 +805,15 @@ func (r *resolver) extend(from string, imp repoImport, lazy bool) (string, error
 		return "", fmt.Errorf("%s did not generate @%s", ext.symbol, imp.name)
 	}
 	return r.resolveName(name, imp.name, lazy)
+}
+
+// The innate extension belongs to the calling module. Bazel 9 splits
+// direct repositories by the exported rule name rather than _repo_rules.
+func (r *resolver) directPrefix(owner, symbol string) string {
+	if r.separator != "+" {
+		symbol = "_repo_rules"
+	}
+	return r.extensionPrefix(owner, symbol)
 }
 
 func (r *resolver) extensionPrefix(owner, symbol string) string {

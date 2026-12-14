@@ -301,11 +301,12 @@ func (s *ruleActions) runShell(_ *starlark.Thread, _ *starlark.Builtin, args sta
 	var outputs, arguments *starlark.List
 	var inputs, tools starlark.Value = starlark.Tuple{}, starlark.Tuple{}
 	var command, progress, mnemonic string
+	var toolchain labelText
 	var useEnv bool
 	var requirements *starlark.Dict
 	if err := starlark.UnpackArgs("run_shell", args, kwargs, "outputs", &outputs, "command", &command,
 		"inputs?", &inputs, "arguments?", &arguments, "progress_message?", &progress, "use_default_shell_env?", &useEnv,
-		"tools?", &tools, "mnemonic?", &mnemonic, "execution_requirements??", &requirements); err != nil {
+		"tools?", &tools, "mnemonic?", &mnemonic, "execution_requirements??", &requirements, "toolchain??", &toolchain); err != nil {
 		return nil, err
 	}
 	files, err := sequence(inputs)
@@ -395,7 +396,7 @@ func (s *ruleActions) run(_ *starlark.Thread, _ *starlark.Builtin, args starlark
 	var outputs, arguments *starlark.List
 	var env, requirements *starlark.Dict
 	var progress, mnemonic string
-	var toolchain starlark.Value
+	var toolchain labelText
 	var unusedInputs *ruleFile
 	var resourceSet starlark.Callable
 	act := action{Run: new(runAction)}
@@ -408,14 +409,6 @@ func (s *ruleActions) run(_ *starlark.Thread, _ *starlark.Builtin, args starlark
 	}
 	if unusedInputs != nil {
 		return nil, fmt.Errorf("unused_inputs_list is unsupported")
-	}
-	if toolchain != nil {
-		switch toolchain.(type) {
-		case starlark.String, labelValue:
-			// All actions execute on the local Linux x86-64 platform.
-		default:
-			return nil, fmt.Errorf("expected a toolchain label, got %s", toolchain)
-		}
 	}
 	if err := act.requirements(requirements); err != nil {
 		return nil, err

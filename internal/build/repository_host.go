@@ -137,11 +137,24 @@ func (p workspacePath) String() string {
 func (p workspacePath) Freeze()               {}
 func (p workspacePath) Truth() starlark.Bool  { return true }
 func (p workspacePath) Hash() (uint32, error) { return starlark.String(p.String()).Hash() }
-func (p workspacePath) AttrNames() []string   { return []string{"basename", "exists", "get_child"} }
+func (p workspacePath) AttrNames() []string {
+	return []string{"basename", "dirname", "exists", "get_child"}
+}
 func (p workspacePath) Attr(name string) (starlark.Value, error) {
 	switch name {
 	case "basename":
 		return starlark.String(filepath.Base(p.String())), nil
+	case "dirname":
+		if p.name == "" {
+			// Allow lexical traversal to the filesystem root without
+			// granting repository reads outside the workspace.
+			return parentPath(p.String()).Attr(name)
+		}
+		dir := filepath.Dir(p.name)
+		if dir == "." {
+			dir = ""
+		}
+		return workspacePath{p.work, dir}, nil
 	case "exists":
 		if p.name == "" {
 			return starlark.True, nil
@@ -168,6 +181,28 @@ func (p workspacePath) Attr(name string) (starlark.Value, error) {
 			}
 			return p.work.workspacePath(filepath.Join(p.name, child))
 		}), nil
+	}
+	return nil, nil
+}
+
+type parentPath string
+
+func (p parentPath) String() string        { return string(p) }
+func (parentPath) Type() string            { return "path" }
+func (parentPath) Freeze()                 {}
+func (parentPath) Truth() starlark.Bool    { return true }
+func (p parentPath) Hash() (uint32, error) { return starlark.String(p).Hash() }
+func (parentPath) AttrNames() []string     { return []string{"basename", "dirname"} }
+func (p parentPath) Attr(name string) (starlark.Value, error) {
+	switch name {
+	case "basename":
+		return starlark.String(filepath.Base(string(p))), nil
+	case "dirname":
+		dir := filepath.Dir(string(p))
+		if dir == string(p) {
+			return starlark.None, nil
+		}
+		return parentPath(dir), nil
 	}
 	return nil, nil
 }

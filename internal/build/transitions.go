@@ -233,7 +233,7 @@ type branch struct {
 }
 
 func (a *analyzer) transition(t *transition, attrs starlark.StringDict, incoming bool) ([]branch, error) {
-	if a == a.exec {
+	if a.isExec() {
 		return nil, fmt.Errorf("custom transitions in the exec configuration are unsupported")
 	}
 	settings := starlark.NewDict(len(t.inputs))

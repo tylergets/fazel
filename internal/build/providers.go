@@ -94,6 +94,76 @@ func defineAspect(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, 
 	return record("aspect", def), nil
 }
 
+func (a *analyzer) dependency(dep label, child target) *dependency {
+	d := &dependency{labelValue: labelValue{dep}, files: child.defaults, providers: child.providers}
+	if d.files == nil {
+		d.files = &fileSet{}
+		for _, file := range child.files {
+			rel, _ := relativeFile(file, a.binPrefix())
+			f := &ruleFile{name: file, short: shortPath(rel), owner: dep}
+			if producer := a.producers[file]; producer != nil {
+				f.directory = producer.isTree(file)
+				f.symlink = producer.LinkTarget != ""
+			}
+			d.files.direct = append(d.files.direct, f)
+		}
+		// Singleton filegroups expose their file without making it a
+		// top-level program or adding it to default_runfiles.
+		if len(d.files.direct) == 1 {
+			switch child.class {
+			case "source file", "generated file", "filegroup":
+				d.fileTool = d.files.direct[0].(*ruleFile)
+			}
+		}
+	}
+	if len(child.programs) == 1 || len(child.runfiles)+len(child.roots) != 0 || child.defaultSet != nil || child.dataSet != nil {
+		d.runtime = &dependencyRuntime{bin: a.binPrefix(), native: child.runfiles, roots: child.roots, defaults: child.defaultSet, data: child.dataSet}
+		if len(child.programs) == 1 {
+			d.runtime.program = child.programs[0]
+		}
+	}
+	return d
+}
+
+func (s stringList) list() *starlark.List {
+	items := make([]starlark.Value, len(s))
+	for i, text := range s {
+		items[i] = starlark.String(text)
+	}
+	return starlark.NewList(items)
+}
+
+func (a *analyzer) aspectAttributes(l label, r *rule) (starlark.Value, error) {
+	attrs := starlark.StringDict{"name": starlark.String(l.name), "tags": r.tags.list()}
+	if r.executable || len(r.args) > 0 {
+		attrs["args"] = r.args.list()
+	}
+	if r.custom != nil {
+		maps.Copy(attrs, r.custom.values)
+	} else {
+		for key, labels := range map[string]stringList{"srcs": r.srcs, "data": r.data, "toolchains": r.templateDeps} {
+			if labels == nil {
+				continue
+			}
+			deps := make([]starlark.Value, 0, len(labels))
+			for _, text := range labels {
+				dep, err := a.parseLabel(l.pkg, text)
+				if err != nil {
+					return nil, err
+				}
+				t, err := a.resolve(dep, l.pkg)
+				if err != nil {
+					return nil, err
+				}
+				deps = append(deps, a.dependency(dep, t))
+			}
+			attrs[key] = starlark.NewList(deps)
+		}
+	}
+	attrs.Freeze()
+	return record("attr", attrs), nil
+}
+
 // Direct provider-only aspects decorate this edge, not the cached target
 // or other attributes that depend on it. Each sees the original providers.
 func (a *analyzer) applyAspects(d *dependency, child target, aspects *starlark.List) error {
@@ -120,11 +190,32 @@ func (a *analyzer) applyAspects(d *dependency, child target, aspects *starlark.L
 		if fn == nil {
 			return fmt.Errorf("unsupported aspect configuration")
 		}
+		l, err := a.followAliases(d.label)
+		if err != nil {
+			return err
+		}
+		f, err := a.load(l.pkg)
+		if err != nil {
+			return err
+		}
+		r := f.rules[l.name]
+		if r == nil {
+			return fmt.Errorf("missing aspect target %s", l)
+		}
+		attrs, err := a.aspectAttributes(l, r)
+		if err != nil {
+			return err
+		}
+		actions := ruleActions{analyzer: a, owner: l}
 		ctx := record("aspect_ctx", starlark.StringDict{
-			"label": d.labelValue,
-			"rule":  record("rule", starlark.StringDict{"kind": starlark.String(child.class)}),
+			"label":                 labelValue{l},
+			"rule":                  record("rule", starlark.StringDict{"kind": starlark.String(child.class), "attr": attrs}),
+			"expand_location":       starlark.NewBuiltin("expand_location", actions.expandLocation),
+			"expand_make_variables": starlark.NewBuiltin("expand_make_variables", actions.expandMakeVariables),
 		})
-		result, err := starlark.Call(a.thread(d.label.String()), fn, starlark.Tuple{d, ctx}, nil)
+		base := *d
+		base.label = l
+		result, err := starlark.Call(a.thread(l.String()), fn, starlark.Tuple{&base, ctx}, nil)
 		if err != nil {
 			return err
 		}
@@ -367,7 +458,7 @@ type filesToRun struct {
 	runtime *dependencyRuntime
 }
 
-func (d *dependency) defaultInfo() starlark.Value {
+func (d *dependency) defaultInfo() *starlarkstruct.Struct {
 	files := d.defaultRunfiles()
 	data := files
 	var executable starlark.Value = starlark.None
@@ -392,14 +483,20 @@ func (d *dependency) defaultInfo() starlark.Value {
 	})
 }
 
-func (*dependency) Type() string        { return "Target" }
-func (*dependency) AttrNames() []string { return []string{"files", "label"} }
+func (*dependency) Type() string { return "Target" }
+func (*dependency) AttrNames() []string {
+	return []string{"data_runfiles", "default_runfiles", "files", "files_to_run", "label"}
+}
 func (d *dependency) Attr(name string) (starlark.Value, error) {
 	switch name {
 	case "files":
 		return d.files, nil
 	case "label":
 		return d.labelValue, nil
+	case "default_runfiles":
+		return d.defaultRunfiles(), nil
+	case "data_runfiles", "files_to_run":
+		return d.defaultInfo().Attr(name)
 	}
 	return nil, nil
 }

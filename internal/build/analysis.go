@@ -23,14 +23,14 @@ func (opts Options) binPrefix() string {
 // Bazel 7.6's default host platform resolves to different canonical labels
 // in WORKSPACE and Bzlmod. The mnemonic also enters GCC's -frandom-seed.
 var (
-	legacyExec = executionBin("@@internal_platforms_do_not_use//host:host")
-	moduleExec = executionBin("@@platforms//host:host")
+	legacyExec = executionBin(platformsOption, "@@internal_platforms_do_not_use//host:host")
+	moduleExec = executionBin(platformsOption, "@@platforms//host:host")
 )
 
-func executionBin(platform string) string {
+func executionBin(key, platform string) string {
 	// OutputPathMnemonicComputer hashes length-prefixed option differences
 	// from the exec baseline. Mode and CPU are already in the directory name.
-	option := "//command_line_option:platforms=[" + platform + "]"
+	option := key + "=[" + platform + "]"
 	encoded := binary.AppendUvarint(nil, uint64(len(option)))
 	return "bazel-out/k8-opt-exec-ST-" + cache.Digest(append(encoded, option...))[:12] + "/bin/"
 }
@@ -191,6 +191,7 @@ type analysisState struct {
 	graph             graph
 	base              *analyzer
 	exec              *analyzer
+	hostExec          *analyzer
 	configs           map[string]*analyzer
 	evaluations       int
 }
@@ -233,10 +234,26 @@ func (a *analyzer) execPrefix() (string, error) {
 	return legacyExec, nil
 }
 
-// The exec transition is idempotent: a tool's own tools reuse this same
-// configuration. Evaluate BUILD files separately because select() observes
-// compilation_mode, even when the target and tool share a label.
+func (a *analyzer) isExec() bool {
+	return a == a.exec || a == a.hostExec
+}
+
+// The exec transition is idempotent. Bazel 9 retains an explicit host
+// priority in the execution configuration's option fingerprint, even
+// when it selects exactly the same Linux execution platform.
 func (a *analyzer) execution() (*analyzer, error) {
+	if a.isExec() {
+		return a, nil
+	}
+	if extra := a.settings[extraPlatformsOption]; extra != nil && strings.HasPrefix(a.bazelVersion, "9.") {
+		if a.hostExec == nil {
+			cfg := newAnalyzer(a.analysisState, Options{Mode: "opt", Command: "build"})
+			cfg.settings = starlark.StringDict{extraPlatformsOption: extra}
+			cfg.prefix = executionBin(extraPlatformsOption, extra.(*starlark.List).Index(0).String())
+			a.hostExec = cfg
+		}
+		return a.hostExec, nil
+	}
 	if a.exec == nil {
 		prefix, err := a.execPrefix()
 		if err != nil {
@@ -500,7 +517,7 @@ func analyze(targets []string, store cache.Store, stats *Stats, opts Options) (g
 	if err != nil {
 		return graph{}, err
 	}
-	keyParts := []string{"graph-v69", runtime.GOOS, runtime.GOARCH, version, opts.Mode, opts.Command, os.Getenv("FAZEL_SCRIPT_SHELL"), ignoreDigest}
+	keyParts := []string{"graph-v70", runtime.GOOS, runtime.GOARCH, version, opts.Mode, opts.Command, os.Getenv("FAZEL_SCRIPT_SHELL"), ignoreDigest}
 	// Worktrees often build identical labels with different SDK versions.
 	// Keep their analysis records side by side rather than overwriting the
 	// last graph whenever a checkout changes the root module.

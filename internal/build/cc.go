@@ -315,7 +315,7 @@ func (a *analyzer) link(bin string, info *ccInfo, shared bool) action {
 		args = append(args, "-shared")
 	}
 	args = append(args, "-o", bin)
-	if a.opts.Mode == "fastbuild" || a == a.exec {
+	if a.opts.Mode == "fastbuild" || a.isExec() {
 		args = append(args, "-Wl,-S")
 	}
 	args = append(args, "-fuse-ld=gold", "-Wl,-no-as-needed", "-Wl,-z,relro,-z,now", "-pass-exit-codes")

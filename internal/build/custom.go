@@ -464,6 +464,9 @@ func (p *loader) defineRule(thread *starlark.Thread, _ *starlark.Builtin, args s
 	// Computed defaults see the configured attribute values, before labels
 	// turn into Targets. Declaration order must not affect the selected deps.
 	fields = append(fields, computed...)
+	// The common toolchains attribute exposes configured provider targets
+	// on ctx.attr, separate from toolchain types declared by rule().
+	_, declaresTools, _ := attrs.Get(starlark.String("toolchains"))
 	ruleFn := starlark.NewBuiltin(impl.Name(), func(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 		if len(args) != 0 {
 			return nil, fmt.Errorf("rules require named arguments")
@@ -503,6 +506,10 @@ func (p *loader) defineRule(thread *starlark.Thread, _ *starlark.Builtin, args s
 		// Built-in attributes such as args are unpacked directly, unlike
 		// user fields which keep selects until after the incoming transition.
 		for _, pair := range kwargs {
+			if !declaresTools && pair[0] == starlark.String("toolchains") {
+				// Avoid creating an empty input edge for every custom rule.
+				params = append(params, "toolchains??", (*labelList)(&r.templateDeps))
+			}
 			if expr, ok := pair[1].(*selectExpr); ok {
 				if _, custom, _ := attrs.Get(pair[0]); !custom {
 					v, err := expr.resolve(p)
@@ -515,6 +522,11 @@ func (p *loader) defineRule(thread *starlark.Thread, _ *starlark.Builtin, args s
 		}
 		if err := starlark.UnpackArgs(fn.Name(), args, omitNone(kwargs), params...); err != nil {
 			return nil, err
+		}
+		if r.templateDeps != nil {
+			if err := r.bindAttr(p, &ruleField{name: "toolchains", kind: "label_list"}, r.templateDeps.list()); err != nil {
+				return nil, err
+			}
 		}
 		// Execution properties describe remote scheduling. Local actions
 		// inherit no environment variables from them.
@@ -848,21 +860,23 @@ func (a *analyzer) resolveCustom(l label, r *rule) (target, error) {
 				cfg := branch.cfg
 				start := len(deps)
 				for _, item := range in.labels {
+					from := l.pkg
+					if strings.HasPrefix(key, "_") {
+						// Implicit dependencies are visible from the defining
+						// .bzl package, including its private tools and templates.
+						from = c.defPkg
+					}
 					var dep label
 					if v, ok := item.(labelValue); ok {
 						dep = v.label
 					} else {
 						var err error
-						from := l.pkg
-						if strings.HasPrefix(key, "_") {
-							from = c.defPkg
-						}
 						dep, err = a.parseLabel(from, string(item.(starlark.String)))
 						if err != nil {
 							return target{}, err
 						}
 					}
-					child, err := cfg.resolve(dep, l.pkg)
+					child, err := cfg.resolve(dep, from)
 					if err != nil {
 						return target{}, err
 					}
@@ -880,35 +894,8 @@ func (a *analyzer) resolveCustom(l label, r *rule) (target, error) {
 					if child.cc != nil {
 						cfg.materialize(child)
 					}
-					set := child.defaults
-					if set == nil {
-						set = &fileSet{}
-						for _, file := range child.files {
-							rel, _ := relativeFile(file, cfg.binPrefix())
-							f := &ruleFile{name: file, short: shortPath(rel), owner: dep}
-							if producer := cfg.producers[file]; producer != nil {
-								f.directory = producer.isTree(file)
-								f.symlink = producer.LinkTarget != ""
-							}
-							set.direct = append(set.direct, f)
-						}
-					}
-					d := &dependency{labelValue: labelValue{dep}, files: set, providers: child.providers}
-					// File targets (including aliases) and singleton filegroups
-					// expose their File without adding it to default_runfiles
-					// or making it a top-level test program.
-					if len(set.direct) == 1 && child.defaults == nil {
-						switch child.class {
-						case "source file", "generated file", "filegroup":
-							d.fileTool = set.direct[0].(*ruleFile)
-						}
-					}
-					if len(child.programs) == 1 || len(child.runfiles)+len(child.roots) != 0 || child.defaultSet != nil || child.dataSet != nil {
-						d.runtime = &dependencyRuntime{bin: cfg.binPrefix(), native: child.runfiles, roots: child.roots, defaults: child.defaultSet, data: child.dataSet}
-						if len(child.programs) == 1 {
-							d.runtime.program = child.programs[0]
-						}
-					}
+					d := cfg.dependency(dep, child)
+					set := d.files
 					if in.aspects != nil {
 						if err := cfg.applyAspects(d, child, in.aspects); err != nil {
 							return target{}, fmt.Errorf("%s: %s: %w", key, dep, err)
@@ -1059,7 +1046,7 @@ func (a *analyzer) resolveCustom(l label, r *rule) (target, error) {
 	// Validation outputs of target dependencies are built independently
 	// of the default outputs. Never introduce an input edge to the test
 	// or run validations for tools in the execution configuration.
-	if groups, ok := t.providers["OutputGroupInfo"].(starlark.HasAttrs); ok && a != a.exec {
+	if groups, ok := t.providers["OutputGroupInfo"].(starlark.HasAttrs); ok && !a.isExec() {
 		value, _ := groups.Attr("_validation")
 		if checks, ok := value.(*fileSet); ok {
 			a.materializeFiles(checks.appendNames(nil))
@@ -1092,9 +1079,20 @@ func (a *analyzer) resolveCustom(l label, r *rule) (target, error) {
 			return target{}, err
 		}
 	}
-	// Subsequent edges reuse the configured target. Keep only the fields
-	// needed before that lookup, not every attribute's dependency wrappers.
-	*c = customRule{class: c.class, cfg: c.cfg, incoming: c.incoming, setting: c.setting}
+	// Binary-argument aspects can visit an already analyzed target. Retain
+	// its location attributes only when there are arguments to expand.
+	var locations starlark.StringDict
+	if len(r.args) != 0 {
+		for _, key := range []string{"srcs", "deps", "data"} {
+			if v := c.values[key]; v != nil {
+				if locations == nil {
+					locations = starlark.StringDict{}
+				}
+				locations[key] = v
+			}
+		}
+	}
+	*c = customRule{class: c.class, cfg: c.cfg, incoming: c.incoming, setting: c.setting, values: locations}
 	return t, nil
 }
 

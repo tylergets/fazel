@@ -456,7 +456,7 @@ func (a *analyzer) javaLauncher(l label, r *rule, srcs []string, base, jar strin
 	for i, file := range jars {
 		entries[i] = "${RUNPATH}" + shortPath(strings.TrimPrefix(file, a.binPrefix()))
 	}
-	if a == a.exec {
+	if a.isExec() {
 		flags = append(flags, "-XX:ErrorFile=/dev/stderr")
 	}
 	a.graph.Actions = append(a.graph.Actions, action{

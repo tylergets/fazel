@@ -147,8 +147,11 @@ func (l *labelText) Unpack(v starlark.Value) error {
 type labelList stringList
 
 func (sl *labelList) Unpack(v starlark.Value) error {
-	list, ok := v.(*starlark.List)
-	if !ok {
+	var list starlark.Indexable
+	switch v := v.(type) {
+	case *starlark.List, starlark.Tuple:
+		list = v.(starlark.Indexable)
+	default:
 		return fmt.Errorf("expected list, got %s", v.Type())
 	}
 	*sl = make(labelList, list.Len())
@@ -1213,7 +1216,9 @@ func (p *loader) choose(choices *starlark.Dict, msg string) (starlark.Value, err
 }
 
 func platformMatches(key string) bool {
-	if rest, ok := strings.CutPrefix(key, "@@platforms~//"); ok {
+	if rest, ok := strings.CutPrefix(key, "@@platforms+//"); ok {
+		key = "@platforms//" + rest
+	} else if rest, ok := strings.CutPrefix(key, "@@platforms~//"); ok {
 		key = "@platforms//" + rest
 	} else if strings.HasPrefix(key, "@@platforms//") {
 		key = key[1:]
