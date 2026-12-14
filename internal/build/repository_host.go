@@ -83,7 +83,7 @@ func findRepoTool(search, name, cacheDir string) (string, string, error) {
 func (w *repoWork) lookupTool(name string) (string, error) {
 	w.dynamicInputs = true
 	g := &w.a.graph
-	tool, digest, err := findRepoTool(repositoryToolPath(g.RepoEnv), name, w.a.cacheDir)
+	tool, digest, err := findRepoTool(repositoryToolPath(g.RepoEnv), name, w.a.store.Dir)
 	if err != nil {
 		return "", err
 	}

@@ -269,7 +269,7 @@ func (r *resolver) moduleSource(name, version string) (*archiveSource, error) {
 // extract independently, but the first rename wins and future hits need
 // neither the distdir nor another decompression pass.
 func (r *repository) materializeArchive(c repositoryCache) error {
-	if r.archiveReady(c.cacheDir) {
+	if r.archiveReady(c.store.Dir) {
 		return nil
 	}
 	return r.extractArchive(c)
@@ -368,6 +368,12 @@ func (src *archiveSource) populate(temp string, c repositoryCache) error {
 			if err := root.Remove(name); err != nil && !os.IsNotExist(err) {
 				return err
 			}
+			if file.Blob != "" {
+				if err := file.restoreBlob(root, name, c); err != nil {
+					return err
+				}
+				continue
+			}
 			data, err := file.contents(c)
 			if err != nil {
 				return err
@@ -411,7 +417,7 @@ func (src *archiveSource) unpackPrimary(dest string, c repositoryCache) error {
 	base := *src
 	base.Files, base.Additional = nil, nil
 	snapshot := repository{Archive: &base}
-	if !snapshot.archiveReady(c.cacheDir) {
+	if !snapshot.archiveReady(c.store.Dir) {
 		return src.unpack(dest, c)
 	}
 	if c.progress != nil {

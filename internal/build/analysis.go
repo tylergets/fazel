@@ -353,7 +353,7 @@ func (a *analyzer) matches(g graph, observed map[string]string) bool {
 			}
 		}
 		for name, want := range g.RepoWhich {
-			_, got, err := findRepoTool(repositoryToolPath(g.RepoEnv), name, a.cacheDir)
+			_, got, err := findRepoTool(repositoryToolPath(g.RepoEnv), name, a.store.Dir)
 			if err != nil || got != want {
 				return false
 			}
@@ -387,7 +387,7 @@ func (a *analyzer) matches(g graph, observed map[string]string) bool {
 			}
 		}
 		for name, digest := range g.RepoTools {
-			if got, err := g.Repositories.toolDigest(name, a.cacheDir); err != nil || got != digest {
+			if got, err := g.Repositories.toolDigest(name, a.store.Dir); err != nil || got != digest {
 				return false
 			}
 		}
@@ -482,7 +482,7 @@ func analyze(targets []string, store cache.Store, stats *Stats, opts Options) (g
 	}
 	a := newAnalyzer(&analysisState{
 		bazelVersion:    version,
-		repositoryCache: repositoryCache{cacheDir: store.Dir, jobs: opts.Jobs, offline: opts.DisableDownloads, progress: opts.Progress},
+		repositoryCache: repositoryCache{store: store, jobs: opts.Jobs, offline: opts.DisableDownloads, progress: opts.Progress},
 		graph:           graph{Packages: make(map[string]string), Modules: make(map[string]string), RepoEnv: make(map[string]string)},
 	}, opts)
 	ignoreDigest, err := a.readIgnore()
@@ -493,7 +493,7 @@ func analyze(targets []string, store cache.Store, stats *Stats, opts Options) (g
 	if err != nil {
 		return graph{}, err
 	}
-	keyParts := []string{"graph-v61", runtime.GOOS, runtime.GOARCH, version, opts.Mode, opts.Command, os.Getenv("FAZEL_SCRIPT_SHELL"), ignoreDigest}
+	keyParts := []string{"graph-v62", runtime.GOOS, runtime.GOARCH, version, opts.Mode, opts.Command, os.Getenv("FAZEL_SCRIPT_SHELL"), ignoreDigest}
 	// Worktrees often build identical labels with different SDK versions.
 	// Keep their analysis records side by side rather than overwriting the
 	// last graph whenever a checkout changes the root module.

@@ -56,7 +56,7 @@ func (c repositoryCache) localMetadata(raw string) ([]byte, error) {
 			return data, err
 		}
 	}
-	if data, ok := (cache.Store{Dir: c.cacheDir}).Get(cache.Key("module-metadata", raw)); ok {
+	if data, ok := (cache.Store{Dir: c.store.Dir}).Get(cache.Key("module-metadata", raw)); ok {
 		return data, nil
 	}
 	return nil, os.ErrNotExist
@@ -156,7 +156,7 @@ func (c repositoryCache) moduleMetadata(raw string) (_ []byte, err error) {
 	} else if !json.Valid(data) {
 		return nil, fmt.Errorf("invalid JSON metadata: %s", raw)
 	}
-	cache.Store{Dir: c.cacheDir}.Put(cache.Key("module-metadata", raw), data)
+	cache.Store{Dir: c.store.Dir}.Put(cache.Key("module-metadata", raw), data)
 	return data, nil
 }
 

@@ -902,7 +902,10 @@ Repository rules can write top-level files before extracting an archive into
 a separate directory. After extraction, `repository_ctx.execute` runs in a
 private tree. Commands can add files and directories. Fazel rejects changes
 to existing files and records the additions so fresh workers can reconstruct
-the repository without rerunning the command.
+the repository without rerunning the command. Files of 1 MiB or more, such
+as OpenTofu provider ZIPs, get separate cache records. The graph stores
+their SHA-256 digests. A worker that already has the extracted repository
+can reuse the graph without reading the ZIPs.
 
 Extension and repository rules can read source labels, including the
 `node_version_from_nvmrc` tag in `rules_nodejs`. Fazel checks the file

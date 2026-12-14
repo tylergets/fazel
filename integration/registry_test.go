@@ -743,13 +743,19 @@ def _unpack(ctx):
         fail("missing primary archive")
     ctx.download_and_extract(url="https://example.invalid/sample.tar", output="sdk/extra", sha256=ctx.attr.digest)
     ctx.symlink(src, "bin/nested/data")
-    ctx.file("BUILD", 'exports_files(["bin/nested/data", "sdk/extra/data", "receipt", "sdk/lib/generated"])')
+    ctx.file("BUILD", 'exports_files(["bin/nested/data", "sdk/extra/data", "receipt", "sdk/lib/generated", "mirror/tool"])')
     ctx.template("receipt", ctx.path(Label("//:receipt.in")), {
         "{pin}": "{sha256}",
         "{sha256}": result.sha256,
         "{text}": ctx.read(src),
     }, executable=False)
-    cmd = ctx.execute(["bash", "-c", 'cat receipt > "$(dirname "$1")/generated"', "_", str(src)])
+    cmd = ctx.execute(["bash", "-ec", """
+cat receipt > "$(dirname "$1")/generated"
+mkdir mirror
+head -c 1048576 /dev/zero > mirror/tool
+cat receipt >> mirror/tool
+chmod +x mirror/tool
+""", "_", str(src)])
     if cmd.return_code:
         fail(cmd.stderr)
 unpack = repository_rule(implementation=_unpack, attrs={"digest": attr.string()})`,
@@ -760,7 +766,12 @@ unpack = repository_rule(implementation=_unpack, attrs={"digest": attr.string()}
 			"receipt.in":           "{pin}\n{text}",
 			"BUILD": `genrule(name="read", srcs=["@assets","@first//:name","@second//:name",
     "@nested//:bin/nested/data","@nested//:sdk/extra/data","@nested//:receipt","@nested//:sdk/lib/generated"],
-    outs=["result"], cmd="test ! -x $(location @nested//:receipt) && cat $(SRCS) > $@")`,
+    tools=["@nested//:mirror/tool"], outs=["result"], cmd="""
+test ! -x $(location @nested//:receipt)
+test -x $(location @nested//:mirror/tool)
+sha256sum < $(location @nested//:mirror/tool) > $@
+cat $(SRCS) >> $@
+""")`,
 		})
 		return dir
 	}
@@ -785,7 +796,7 @@ unpack = repository_rule(implementation=_unpack, attrs={"digest": attr.string()}
 	writeWorkspace(t, dir, map[string]string{"patches/second.diff": "--- a/data\n+++ b/data\n@@ -1 +1 @@\n-first\n+edited\n"})
 	st := s.build(t, dir, local, p.targets...)
 	got, err := os.ReadFile(filepath.Join(dir, "fazel-bin/result"))
-	if err != nil || st.Hit || st.Executed != 1 || !bytes.HasPrefix(got, []byte("edited\npost\n")) {
+	if err != nil || st.Hit || st.Executed != 1 || !bytes.Contains(got, []byte("\nedited\npost\n")) {
 		t.Fatalf("archive patch edit: %+v: %q: %v", st, got, err)
 	}
 	writeWorkspace(t, dir, map[string]string{"receipt.in": "edited {text}"})

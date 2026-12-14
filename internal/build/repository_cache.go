@@ -86,7 +86,7 @@ func (w *repoWork) remember(key string, repo *repository) {
 	}
 	data, err := json.Marshal(repoRecord{w.inputs, repo.Generated})
 	if err == nil {
-		cache.Store{Dir: w.a.cacheDir}.Put(key, data)
+		cache.Store{Dir: w.a.store.Dir}.Put(key, data)
 	}
 }
 
@@ -94,7 +94,7 @@ func (w *repoWork) reuse(key string) *repository {
 	if key == "" {
 		return nil
 	}
-	data, ok := cache.Store{Dir: w.a.cacheDir}.Get(key)
+	data, ok := cache.Store{Dir: w.a.store.Dir}.Get(key)
 	var cached repoRecord
 	if !ok || json.Unmarshal(data, &cached) != nil || len(cached.Files) == 0 {
 		return nil

@@ -72,7 +72,7 @@ var registryClient = http.Client{
 // Share the request's download policy across configurations and restores.
 // It controls where to look for bytes, never the resulting graph or keys.
 type repositoryCache struct {
-	cacheDir string
+	store    cache.Store
 	jobs     int
 	offline  bool
 	progress Progress
@@ -151,7 +151,7 @@ func (c repositoryCache) downloadPath(pin *downloadedFile) (string, error) {
 	if local, err := distPath(pin.File); err == nil {
 		if info, err := os.Stat(local); err == nil && info.Mode().IsRegular() {
 			if algorithm == crypto.SHA256 {
-				actual, err = fileDigest(local, info, c.cacheDir)
+				actual, err = fileDigest(local, info, c.store.Dir)
 			} else {
 				f, openErr := os.Open(local)
 				if openErr != nil {
@@ -212,7 +212,7 @@ func (c repositoryCache) pinnedPath(file, raw, digest, integrity string) (string
 }
 
 func (c repositoryCache) fetch(client *http.Client, namespace, key, file, raw string, algorithm crypto.Hash, want []byte) (_ string, err error) {
-	dir := path.Join(c.cacheDir, namespace)
+	dir := path.Join(c.store.Dir, namespace)
 	dest := path.Join(dir, key)
 	if _, err := os.Stat(dest); !os.IsNotExist(err) {
 		return dest, err

@@ -526,7 +526,7 @@ func (w *repoWork) resolveTool(l labelValue) (string, error) {
 		w.a.graph.RepoTools = map[string]string{}
 	}
 	if _, seen := w.a.graph.RepoTools[name]; !seen {
-		digest, err := w.a.graph.Repositories.toolDigest(name, w.a.cacheDir)
+		digest, err := w.a.graph.Repositories.toolDigest(name, w.a.store.Dir)
 		if err != nil {
 			return "", err
 		}
@@ -648,6 +648,7 @@ func execResult(code int, stdout, stderr string) starlark.Value {
 // executable bits. A remote hit can reconstruct them without rerunning tools.
 type repoFile struct {
 	Data      []byte
+	Blob      string          `json:",omitempty"` // large archive command output, by SHA-256
 	Exec      os.FileMode     `json:",omitempty"`
 	Download  *downloadedFile `json:",omitempty"`
 	Link      string          `json:",omitempty"`
@@ -747,7 +748,7 @@ func (w *repoWork) finish() (*repository, error) {
 }
 
 func (r *repository) materializeGenerated(c repositoryCache) error {
-	base := path.Join(c.cacheDir, "repositories")
+	base := path.Join(c.store.Dir, "repositories")
 	r.localRoot = path.Join(base, cache.Key("generated-repo", r.Generated))
 	if info, err := os.Stat(r.localRoot); err == nil && info.IsDir() {
 		return nil

@@ -370,7 +370,7 @@ func (e *executor) stageInput(dir, name string, seen map[string]bool) error {
 				}
 				return nil
 			}
-			return e.repos[repo].writeGenerated(p, rel+"/", repositoryCache{cacheDir: e.store.Dir, offline: true})
+			return e.repos[repo].writeGenerated(p, rel+"/", repositoryCache{store: cache.Store{Dir: e.store.Dir}, offline: true})
 		}
 		if in.producer != nil && in.producer.a.Directory {
 			if err := os.Mkdir(p, 0755); err != nil {

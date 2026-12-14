@@ -106,7 +106,7 @@ func (repos repositories) restore(c repositoryCache) error {
 	}
 	var pending []extraction
 	for _, repo := range repos {
-		if src := repo.Archive; src != nil && !repo.archiveReady(c.cacheDir) {
+		if src := repo.Archive; src != nil && !repo.archiveReady(c.store.Dir) {
 			// Start the largest archives first so other workers can finish
 			// the smaller ones while a large dependency is unpacking.
 			var size int64
