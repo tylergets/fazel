@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -92,6 +93,71 @@ writeFileSync(process.env.JS_BINARY__EXECROOT + "/" + out,
 		t.Fatalf("generator input edit: %+v: %s: %v", st, data, err)
 	}
 	t.Logf("input edit: %+v", st)
+}
+
+// rules_ts generates main_types and main_transitive_typecheck as separate
+// filegroups. The latter must include checks from upstream projects even
+// when their declaration-only output was already materialized.
+func TestTypeScriptDeclarations(t *testing.T) {
+	s := setup(t)
+	fixture := patchedViteFixture(t)
+	checkout := func() string {
+		dir := fixture()
+		root, err := os.ReadFile(filepath.Join(dir, "BUILD"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		const config = `{"compilerOptions":{"target":"ES2022","module":"CommonJS","strict":true,"declaration":true,"emitDeclarationOnly":true,"isolatedDeclarations":true}}`
+		writeWorkspace(t, dir, map[string]string{
+			"BUILD": strings.ReplaceAll(string(root), `data = [":compile",`, `data = ["//architect/datum:main_types", ":compile",`),
+			// A shared execution tree can also contain the sibling projects.
+			"tsconfig.json": `{"files":["src/add.ts"],"compilerOptions":{"target":"ES2022","module":"CommonJS","strict":true}}`,
+			"architect/schema/BUILD": `load("@aspect_rules_ts//ts:defs.bzl", "ts_project")
+ts_project(name = "base", srcs = ["base.ts"], tsconfig = "tsconfig.json", out_dir = "types",
+    declaration = True, emit_declaration_only = True, isolated_typecheck = True,
+    visibility = ["//visibility:public"])`,
+			"architect/schema/tsconfig.json": strings.Replace(config, `"strict":true`, `"strict":true,"outDir":"types"`, 1),
+			"architect/schema/base.ts":       "export const id = 42;\n",
+			"architect/datum/BUILD": `load("@aspect_rules_ts//ts:defs.bzl", "ts_project")
+ts_project(name = "main", srcs = ["main.ts"], tsconfig = "tsconfig.json",
+    declaration = True, emit_declaration_only = True, isolated_typecheck = True,
+    deps = ["//architect/schema:base"], visibility = ["//visibility:public"])`,
+			"architect/datum/tsconfig.json": config,
+			"architect/datum/main.ts":       "import { id } from '../schema/types/base';\nexport const datum: number = id;\n",
+		})
+		return dir
+	}
+	targets := append([]string{}, vitestProject.targets...)
+	targets = append(targets, "//architect/datum:main_transitive_typecheck")
+	oracle := checkout()
+	run(t, oracle, os.Getenv("BAZEL_9"), bazel9Args(t.TempDir(), "build", targets...)...)
+	want := viteProducts(t, oracle, "bazel")
+	for _, name := range []string{"architect/schema/base.typecheck", "architect/datum/main.typecheck", "architect/datum/main.d.ts"} {
+		if _, ok := want[name]; !ok {
+			t.Fatalf("missing Bazel output %s", name)
+		}
+	}
+	local := t.TempDir()
+	args := append([]string{"--repository_disable_download"}, targets...)
+	for _, version := range []string{"", "9.3.3"} {
+		t.Setenv("USE_BAZEL_VERSION", version)
+		dir := checkout()
+		st := s.build(t, dir, local, args...)
+		t.Logf("version=%q: %+v", version, st)
+		if version != "" {
+			got := viteProducts(t, dir, "fazel")
+			compareProducts(t, want, got)
+			compareProducts(t, got, want)
+			t.Logf("%d Bazel products matched", len(want))
+		}
+	}
+	dir := checkout()
+	writeWorkspace(t, dir, map[string]string{"architect/schema/base.ts": "export const id = 'bad';\n"})
+	cmd := exec.CommandContext(t.Context(), s.binary, append([]string{"build", "--cache-dir=" + local}, args...)...)
+	cmd.Dir = dir
+	if log, err := cmd.CombinedOutput(); err == nil || !bytes.Contains(log, []byte("TS2322")) {
+		t.Fatalf("expected transitive type error: %v: %s", err, log)
+	}
 }
 
 // Node 26.13.1 postdates the built-in rules_nodejs release table. Bazel

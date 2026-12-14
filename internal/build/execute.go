@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 
@@ -488,9 +489,54 @@ func (e *executor) runAction(ctx context.Context, a *action, dir string) error {
 		cmd.Env = append(cmd.Env, "PWD=/proc/self/cwd")
 	}
 	if log, err := cmd.CombinedOutput(); err != nil {
+		if a.Run != nil && cmd.ProcessState != nil {
+			log = a.appendCapturedLog(dir, log)
+		}
 		return fmt.Errorf("%w: %s", err, log)
 	}
 	return nil
+}
+
+// rules_ts runs isolated type checks through the rules_js launcher, which
+// redirects diagnostics into a declared marker file. A failed action never
+// publishes that file, so include its text before discarding the tree.
+func (a *action) appendCapturedLog(dir string, log []byte) []byte {
+	var bin string
+	for _, entry := range a.Run.Env {
+		if value, ok := strings.CutPrefix(entry, "BAZEL_BINDIR="); ok {
+			bin = value
+		}
+	}
+	for _, entry := range a.Run.Env {
+		key, name, _ := strings.Cut(entry, "=")
+		if key != "JS_BINARY__STDOUT_OUTPUT_FILE" && key != "JS_BINARY__STDERR_OUTPUT_FILE" {
+			continue
+		}
+		if !strings.HasPrefix(name, "bazel-out/") {
+			name = filepath.Join(bin, name)
+		}
+		if !slices.Contains(a.Outputs, name) {
+			continue
+		}
+		path := filepath.Join(dir, name)
+		info, err := os.Lstat(path)
+		if err != nil || !info.Mode().IsRegular() || info.Size() == 0 {
+			continue
+		}
+		f, err := os.Open(path)
+		if err != nil {
+			continue
+		}
+		text, err := io.ReadAll(io.LimitReader(f, 64<<10))
+		f.Close()
+		if err == nil && !bytes.ContainsRune(text, 0) {
+			if len(log) != 0 && log[len(log)-1] != '\n' {
+				log = append(log, '\n')
+			}
+			log = append(log, text...)
+		}
+	}
+	return log
 }
 
 func (e *executor) publish(a *action, files [][]byte, dir string) error {
