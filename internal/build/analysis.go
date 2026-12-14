@@ -1,7 +1,6 @@
 package build
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -244,7 +243,7 @@ func analyze(targets []string, store cache.Store, stats *Stats, opts Options) (g
 	if err != nil {
 		return graph{}, err
 	}
-	keyParts := []string{"graph-v11", opts.Mode, opts.Command, os.Getenv("FAZEL_SCRIPT_SHELL")}
+	keyParts := []string{"graph-v12", opts.Mode, opts.Command, os.Getenv("FAZEL_SCRIPT_SHELL")}
 	if len(opts.Cxxopts) > 0 {
 		keyParts = append(keyParts, cache.Key("cxxopt", opts.Cxxopts))
 	}
@@ -257,8 +256,7 @@ func analyze(targets []string, store cache.Store, stats *Stats, opts Options) (g
 	}
 	key := cache.Key("analysis", keyParts)
 	if data, ok := store.Get(key); ok {
-		var hit graph
-		if json.Unmarshal(data, &hit) == nil && a.matches(hit) {
+		if hit, ok := decodeGraph(data); ok && a.matches(hit) {
 			stats.AnalysisHit = true
 			return hit, nil
 		}
@@ -304,7 +302,7 @@ func analyze(targets []string, store cache.Store, stats *Stats, opts Options) (g
 			stats.BuildEvaluations++
 		}
 	}
-	data, err := json.Marshal(a.graph)
+	data, err := encodeGraph(a.graph)
 	if err != nil {
 		return graph{}, err
 	}
