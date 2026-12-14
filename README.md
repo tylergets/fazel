@@ -74,6 +74,21 @@ explicitly. The tests run RE2's `re2_test` and compare Brotli compression output
 Another test links a consumer against an external RE2 checkout through
 `local_repository`, compares the executable with Bazel and runs it.
 
+RE2 2023-09-01 adds [registry dependencies](REGISTRY_BENCHMARKS.md). The
+original `MODULE.bazel` requests Abseil and GoogleTest. Fazel resolves their
+transitive dependencies, extracts the archives it needs and runs the upstream
+Skylib configuration macros. To build the same six targets in the Nix shell:
+
+```sh
+cp -R "$MODULE_RE2_SRC" "$demo/re2-modules"
+chmod u+w "$demo/re2-modules"
+(cd "$demo/re2-modules" && "$fazel" build --stats --cxxopt=-include --cxxopt=cstdint \
+  //:re2 //:re2_test //:dfa_test //:parse_test //:set_test //:regexp_test)
+```
+
+Both tools use `-include cstdint` because this Abseil release uses `uintptr_t`
+without including its header under GCC 16. The checkout stays unmodified.
+
 Two unmodified [Bzlmod examples](https://github.com/bazelbuild/examples/tree/c511c5d8659148c4d6ef715f24864c90cc25a6ab/bzlmod)
 use their own `MODULE.bazel` files. One imports two checksummed CSV files
 through module extensions, a local module and a repository alias. The other
@@ -97,6 +112,18 @@ four packages of Bazel rule examples, and a small `rules_nodejs` fixture
 genrule. The fixture measures startup and caching, not a Node.js build.
 
 ## Performance
+
+On [RE2 with Abseil and GoogleTest](REGISTRY_BENCHMARKS.md), Fazel took
+**13.206 s cold and 46 ms warm**, versus Bazel’s **17.603 s and 3.632 s**.
+These are three-run medians in fresh workspaces at `921f714`, with Bazel
+7.6.0 in batch mode. Both libraries, five test executables and all 159 object
+files matched. Fazel restored all 166 actions on every warm build.
+
+Cold analysis, including archive extraction and patching, took 198 ms.
+Warm analysis took 15 ms. Storing compiler inputs as indices into the
+source list reduced the cached graph from 1,456,435 to 439,607 bytes.
+
+### Earlier compiler benchmarks
 
 These are medians of three builds per compiler workload at `8d6c646` in fresh
 workspaces on a Ryzen 9 7940HS. Bazel starts a fresh JVM in batch mode; the warm numbers
@@ -165,14 +192,14 @@ With this file in `docs/BUILD`, `fazel build //docs:manual` writes
 | Supported | Outside the current subset |
 | --- | --- |
 | `build`, `run`, `test`, `//:all`, `//...`, `--jobs` | Query commands, test sharding and runfiles manifests |
-| `.bzl` macros, `native`, `glob`, `package`, `exports_files`, `alias`, `local_repository` | General WORKSPACE macros and `http_archive` |
-| `bazel_dep` with `local_path_override`, `use_extension`, `use_repo` and offline `http_file` | Registry version selection, network fetches and extension tags |
+| `.bzl` macros, `native`, `glob`, `package`, `exports_files`, `alias`, `local_repository`, offline WORKSPACE `http_archive` | General WORKSPACE macros and network fetches |
+| `bazel_dep`, local registry version selection, `local_path_override`, `use_extension`, `use_repo` and offline `http_file` | Multiple compatibility levels, version overrides and extension tags |
 | Explicit `register_toolchains` labels, Linux x86-64 constraints, `ToolchainInfo` and `ctx.toolchains` | Toolchain patterns and cross-compilation |
 | Custom `rule` implementations with single-file inputs, `attr.output`, `attr.output_list`, `DefaultInfo(files=…)` and direct file depsets | Custom providers, aspects and transitive depsets |
 | `ctx.actions.write`, `expand_template`, `declare_file`, `run_shell`, `args().add` | `ctx.actions.run` and full action APIs |
-| `cc_library`, `cc_binary`, `cc_test` with Nix GCC; `-c fastbuild`, `-c opt`, `-c dbg` | Custom C++ toolchains and full C++ rule attributes |
+| `cc_library`, `cc_binary`, `cc_test` with Nix GCC; `--cxxopt`, `-c fastbuild`, `-c opt`, `-c dbg` | Custom C++ toolchains and full C++ rule attributes |
 | `filegroup`, multi-output `genrule`, `tools`, `cmd_bash`, `$(location)`, `$(execpath)`, `$(rootpath)`, `$(rlocationpath)` | Complete Make variable expansion |
-| Shell rules, explicit `test_suite`, basic `config_setting` and `select` | Transitions, package groups and other language rulesets |
+| Shell rules, `test_suite`, cross-package `config_setting` and `select` | Transitions, package groups and other language rulesets |
 
 `run` and `test` create a temporary runfiles tree. External sources and
 generated files appear next to the main repository under their canonical
@@ -182,10 +209,17 @@ and `TEST_TMPDIR` set. Declare runtime files with `data` and shell libraries
 with `deps`. Fazel uses `_main` for projects with `MODULE.bazel` and reads
 literal `workspace(name = "...")` declarations in legacy projects.
 
-For `http_file`, place the file under the first URL's basename in
-`BAZEL_DISTDIR`. Fazel verifies its SHA-256 even on cache hits. The dev shell
-provides the example inputs and a pinned Bazel Central Registry snapshot for
-the Bazel comparisons. Fazel resolves local modules directly.
+Set `BAZEL_REGISTRY` to a local Bazel registry directory and `BAZEL_DISTDIR`
+to the directory containing downloads under their URL basenames. The Nix shell
+sets both. Fazel reads transitive module metadata, selects the highest requested
+version within a single compatibility level and fetches sources from disk only
+when a label needs them.
+
+Archives support `.tar`, `.tar.gz` and `.tgz` with regular files and directories,
+`strip_prefix`, SHA-256 and ordered checksummed registry patches. Fazel publishes
+verified trees under the local cache’s `repositories/` directory. A fresh cache
+needs the archives even when restoring analysis over HTTP. For `http_file`,
+Fazel checks the SHA-256 of the file in `BAZEL_DISTDIR` on every build.
 
 The [compatibility suite](integration/bazel_test.go) builds 16 fixtures with
 both tools in separate Git worktrees. It compares paths, file types, executable
@@ -196,11 +230,12 @@ and [reproducible ZIP packager](integration/testdata/release).
 ## How cache reuse works
 
 **Analysis.** Fazel stores the action graph using workspace-relative paths.
-For the same command, compilation mode and target list, Fazel checks the
+For the same command, compilation mode, C++ flags and target list, Fazel checks the
 transitive BUILD and `.bzl` contents, glob results and package boundaries.
 An uncommitted change to a dependency can invalidate the graph.
 For external dependencies, Fazel also checks the repository declarations,
-extension code and declared `repository_rule(environ = …)` values. A warm
+registry metadata and patches, extension code and declared
+`repository_rule(environ = …)` values. A warm
 hit reuses generated BUILD files without rerunning the extension.
 Within each request, packages that load the same macro reuse its compiled
 Starlark program. Globs share directory listings and skip unrelated subtrees.
@@ -256,6 +291,7 @@ nix flake check                                  # Build and run compatibility c
 nix develop -c go test -count=1 -v ./...          # Run tests with verbose output
 ./scripts/benchmark.sh 20                         # Regenerate BENCHMARKS.md
 ./scripts/benchmark.sh --upstream 3               # Upstream projects and generators
+./scripts/benchmark.sh --registry 3               # RE2 with transitive Bzlmod dependencies
 nix develop -c go test -run '^$' -bench '^BenchmarkMemory$' -benchtime=3x ./integration
 nix develop -c go test -run '^$' -bench '^BenchmarkSources$' -benchtime=5x ./integration
 ```
