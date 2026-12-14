@@ -658,6 +658,7 @@ func checkVitest(t *testing.T, p project, command string) {
 	// toolchain repositories from the shared graph and offline distdir.
 	remote := httptest.NewServer(cache.Store{Dir: local}.Handler())
 	defer remote.Close()
+	primed := local
 	dir, local = p.checkout(t), t.TempDir()
 	st := s.build(t, dir, local, append([]string{"--jobs=8", "--remote-cache=" + remote.URL}, p.targets...)...)
 	if !st.Hit || st.Evaluations != 0 || st.Executed != 0 || st.Restored != p.actions() {
@@ -669,10 +670,29 @@ func checkVitest(t *testing.T, p project, command string) {
 		other := p.checkout(t)
 		editNpm(t, other)
 		run(t, other, os.Getenv("BAZEL_9"), append(args, p.targets...)...)
-		if st := s.build(t, other, local, p.targets...); st.Hit || st.Executed != 2 || st.Restored != p.actions()-2 {
-			t.Fatalf("changed @vitest/pretty-format: %+v", st)
-		}
-		compareProducts(t, p.products(t, filepath.Join(other, "bazel-bin")), p.products(t, filepath.Join(other, "fazel-bin")))
+		t.Run("reuse unchanged imports offline", func(t *testing.T) {
+			// The new release is available, but the original Vitest tarball
+			// is now only in the verified repository cache.
+			dist := t.TempDir()
+			original := os.Getenv("BAZEL_DISTDIR")
+			files, err := os.ReadDir(original)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, file := range files {
+				if strings.HasPrefix(file.Name(), "vitest-") && strings.HasSuffix(file.Name(), ".tgz") {
+					continue
+				}
+				if err := os.Symlink(filepath.Join(original, file.Name()), filepath.Join(dist, file.Name())); err != nil {
+					t.Fatal(err)
+				}
+			}
+			t.Setenv("BAZEL_DISTDIR", dist)
+			if st := s.build(t, other, primed, p.targets...); st.Hit || st.Executed != 2 || st.Restored != p.actions()-2 {
+				t.Fatalf("changed @vitest/pretty-format: %+v", st)
+			}
+			compareProducts(t, p.products(t, filepath.Join(other, "bazel-bin")), p.products(t, filepath.Join(other, "fazel-bin")))
+		})
 		// A stale or incorrect lockfile pin must fail even with the original
 		// tarball already present in the local repository cache.
 		module := filepath.Join(dir, "MODULE.bazel")
@@ -693,7 +713,7 @@ func checkVitest(t *testing.T, p project, command string) {
 		if err := os.WriteFile(module, data, 0644); err != nil {
 			t.Fatal(err)
 		}
-		cmd := exec.CommandContext(t.Context(), s.binary, "build", "--cache-dir="+local, "//:all")
+		cmd := exec.CommandContext(t.Context(), s.binary, "build", "--cache-dir="+primed, "//:all")
 		cmd.Dir = dir
 		if log, err := cmd.CombinedOutput(); err == nil || !bytes.Contains(log, []byte("download checksum mismatch")) {
 			t.Fatalf("expected npm integrity failure: %v %s", err, log)

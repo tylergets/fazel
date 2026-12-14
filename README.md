@@ -745,6 +745,12 @@ registry metadata and patches, extension code, repository tool contents
 and declared `repository_rule(environ = …)` values. Generated repositories
 travel with the analysis graph. A fresh worker can restore their files
 from the HTTP cache without running the extension or its tools again.
+For Bazel 9 rules that return `repo_metadata(reproducible = True)`, Fazel
+can also reuse pinned downloads and generated files across module edits.
+It checks the rule's loaded code, attributes, label mappings, tools and
+environment. Unchanged npm imports then need neither the original tarballs
+in the distdir nor another extraction on that worker.
+
 Recursive patterns and globs skip directory prefixes listed in the main
 workspace’s `.bazelignore`. Editing it invalidates cached analysis.
 Within each request, packages that load the same macro reuse its compiled

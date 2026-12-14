@@ -28,6 +28,8 @@ type repoWork struct {
 	build     map[string]string
 	archive   *archiveSource
 	downloads map[string]*downloadedFile
+	inputs    repoInputs
+	readLabel bool
 }
 
 func (w *repoWork) open() error {
@@ -166,6 +168,7 @@ func (w *repoWork) read(_ *starlark.Thread, _ *starlark.Builtin, args starlark.T
 		return nil, err
 	}
 	if l, ok := value.(labelValue); ok {
+		w.readLabel = true
 		// A module can supply a tag without any of its source files having
 		// been loaded yet. Materialize it only if the extension reads it.
 		if repo, _ := splitRepository(l.pkg); repo != "" {
@@ -254,11 +257,17 @@ func (repos repositories) toolDigest(name, cacheDir string) (string, error) {
 	if !info.Mode().IsRegular() || info.Mode()&0111 == 0 {
 		return "", fmt.Errorf("expected executable repository tool: %s", filename)
 	}
-	repo, _ := splitRepository(name)
+	repo, rel := splitRepository(name)
 	if r := repos[repo]; r == nil || r.localRoot == "" {
 		cacheDir = ""
 	}
-	return fileDigest(filename, info, cacheDir)
+	digest, err := fileDigest(filename, info, cacheDir)
+	if r := repos[repo]; err == nil && r != nil {
+		if pin := r.Generated[rel].Download; pin != nil && pin.SHA256 != digest {
+			return "", fmt.Errorf("%s: SHA-256 mismatch for %s", name, pin.File)
+		}
+	}
+	return digest, err
 }
 
 func (w *repoWork) toolPath(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
@@ -298,6 +307,7 @@ func (w *repoWork) resolveTool(l labelValue) (repoTool, error) {
 		}
 		w.a.graph.RepoTools[name] = digest
 	}
+	w.inputs.Tools = append(w.inputs.Tools, repoToolInput{l.pkg, l.name, w.a.graph.RepoTools[name]})
 	return repoTool(filename), nil
 }
 
@@ -338,13 +348,8 @@ func (w *repoWork) execute(_ *starlark.Thread, _ *starlark.Builtin, args starlar
 	defer cancel()
 	cmd := exec.CommandContext(ctx, string(tool), argv...)
 	cmd.Dir = w.root.Name()
-	key := "FAZEL_TOOL_PATH"
-	w.a.graph.RepoEnv[key] = environmentKey(key)
-	if os.Getenv(key) == "" {
-		key = "PATH"
-		w.a.graph.RepoEnv[key] = environmentKey(key)
-	}
-	cmd.Env = []string{"PATH=" + os.Getenv(key)}
+	cmd.Env = []string{"PATH=" + repositoryToolPath(w.a.graph.RepoEnv)}
+	w.inputs.Executed = true
 	for _, key := range w.environ {
 		if value, ok := os.LookupEnv(key); ok {
 			cmd.Env = append(cmd.Env, key+"="+value)

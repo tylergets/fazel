@@ -615,7 +615,7 @@ func (r *resolver) extend(from string, imp repoImport) (string, error) {
 		p := r.a.newLoader(parent)
 		p.env["tag_class"] = starlark.NewBuiltin("tag_class", tagClass)
 		p.env["module_extension"] = starlark.NewBuiltin("module_extension", moduleExtension)
-		p.env["repository_rule"] = starlark.NewBuiltin("repository_rule", r.repositoryRule(prefix))
+		p.env["repository_rule"] = starlark.NewBuiltin("repository_rule", r.repositoryRule(prefix, p))
 		p.httpRules = starlark.StringDict{
 			"http_file":    starlark.NewBuiltin("http_file", r.httpFile(prefix)),
 			"http_archive": starlark.NewBuiltin("http_archive", r.httpArchive(prefix)),
@@ -623,6 +623,7 @@ func (r *resolver) extend(from string, imp repoImport) (string, error) {
 		native := starlark.StringDict{}
 		p.env["native"].(*starlarkstruct.Struct).ToStringDict(native)
 		native["existing_rule"] = starlark.NewBuiltin("existing_rule", func(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+			p.dynamicRepo = true
 			var name string
 			if err := starlark.UnpackArgs("existing_rule", args, kwargs, "name", &name); err != nil {
 				return nil, err

@@ -54,7 +54,7 @@ func environmentKey(name string) string {
 
 // Record repository calls while the extension runs. Only invoke a repository
 // implementation when a target actually needs that import.
-func (r *resolver) repositoryRule(prefix string) builtinFunc {
+func (r *resolver) repositoryRule(prefix string, p *loader) builtinFunc {
 	return func(thread *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 		var impl starlark.Callable
 		var doc string
@@ -88,20 +88,38 @@ func (r *resolver) repositoryRule(prefix string) builtinFunc {
 				thread := &starlark.Thread{Name: full}
 				thread.SetLocal("package", pkg)
 				work := repoWork{resolver: r, environ: environ}
+				thread.SetLocal("repository", &work)
 				defer work.close()
-				ctx := work.context("repository_ctx", starlark.StringDict{
+				fields := starlark.StringDict{
 					"attr": record("attr", values), "name": values["name"],
 					"file":                 starlark.NewBuiltin("file", work.file),
 					"delete":               starlark.NewBuiltin("delete", work.delete),
 					"download":             starlark.NewBuiltin("download", work.download),
 					"download_and_extract": starlark.NewBuiltin("download_and_extract", work.downloadAndExtract),
-				})
-				if _, err := starlark.Call(thread, impl, starlark.Tuple{ctx}, nil); err != nil {
+				}
+				if r.separator == "+" {
+					fields["repo_metadata"] = starlark.NewBuiltin("repo_metadata", repoMetadata)
+				}
+				ctx := work.context("repository_ctx", fields)
+				var key string
+				if fields["repo_metadata"] != nil && !local && !configure && !p.dynamicRepo {
+					key = p.repositoryKey(impl, values, environ)
+					if repo := work.reuse(key); repo != nil {
+						_, err := r.register(prefix, name, repo)
+						return err
+					}
+					work.inputs = repoInputs{}
+				}
+				result, err := starlark.Call(thread, impl, starlark.Tuple{ctx}, nil)
+				if err != nil {
 					return err
 				}
 				repo, err := work.finish()
 				if err != nil {
 					return err
+				}
+				if result == reproducibleRepo && !p.dynamicRepo {
+					work.remember(key, repo)
 				}
 				_, err = r.register(prefix, name, repo)
 				return err

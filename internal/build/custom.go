@@ -86,6 +86,13 @@ func (p *loader) labelValue(thread *starlark.Thread, _ *starlark.Builtin, args s
 		}
 	}
 	l, err := p.a.parseLabel(pkg, text)
+	if err == nil && p.httpRules != nil {
+		if work, ok := thread.Local("repository").(*repoWork); ok {
+			work.inputs.Labels = append(work.inputs.Labels, repoLabel{pkg, text, l.String()})
+		} else if p.repoCode == "" {
+			p.repoLabels = append(p.repoLabels, l.String())
+		}
+	}
 	return labelValue{l}, err
 }
 

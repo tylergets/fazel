@@ -133,17 +133,20 @@ func (sl *stringList) Unpack(v starlark.Value) error {
 }
 
 type loader struct {
-	loadAccess map[string]*rule
-	modulePkgs map[string]string
-	httpRules  starlark.StringDict
-	a          *analyzer
-	pkg        string
-	rules      map[string]*rule
-	visibility stringList
-	conditions map[string]bool
-	modules    map[string]starlark.StringDict
-	env        starlark.StringDict
-	pending    []pendingRule
+	repoCode    string
+	repoLabels  []string
+	dynamicRepo bool
+	loadAccess  map[string]*rule
+	modulePkgs  map[string]string
+	httpRules   starlark.StringDict
+	a           *analyzer
+	pkg         string
+	rules       map[string]*rule
+	visibility  stringList
+	conditions  map[string]bool
+	modules     map[string]starlark.StringDict
+	env         starlark.StringDict
+	pending     []pendingRule
 }
 
 type pendingRule struct {
@@ -233,7 +236,7 @@ func (a *analyzer) newLoader(pkg string) *loader {
 	env["json"] = json.Module
 	env["rule"] = starlark.NewBuiltin("rule", p.defineRule)
 	env["visibility"] = starlark.NewBuiltin("visibility", p.loadVisibility)
-	env["repository_rule"] = starlark.NewBuiltin("repository_rule", (*resolver)(nil).repositoryRule(""))
+	env["repository_rule"] = starlark.NewBuiltin("repository_rule", (*resolver)(nil).repositoryRule("", p))
 	env["transition"] = starlark.NewBuiltin("transition", defineTransition)
 	env["config"] = config
 	env["configuration_field"] = starlark.NewBuiltin("configuration_field", func(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
@@ -439,6 +442,11 @@ func (p *loader) load(parent, text string) (starlark.StringDict, error) {
 	name := path.Join(l.pkg, l.name)
 	if !strings.HasSuffix(name, ".bzl") {
 		return nil, fmt.Errorf("expected .bzl module: %s", name)
+	}
+	if p.httpRules != nil {
+		// The same set of loaded modules may be wired differently by
+		// repository aliases. Include the order of resolved load edges.
+		p.repoLabels = append(p.repoLabels, l.String())
 	}
 	if globals, ok := p.modules[name]; ok {
 		if globals == nil {
