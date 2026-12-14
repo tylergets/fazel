@@ -118,6 +118,7 @@ var attributes = func() starlark.Value {
 		fields[kind] = starlark.NewBuiltin(kind, func(thread *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 			var doc string
 			var mandatory, executable bool
+			configurable := true
 			allowEmpty := true
 			var single starlark.Value = starlark.False
 			var allowFiles starlark.Value
@@ -126,7 +127,7 @@ var attributes = func() starlark.Value {
 			var allowed *starlark.List
 			var cfg starlark.Value
 			var def starlark.Value
-			params := []any{"doc?", &doc, "mandatory?", &mandatory}
+			params := []any{"doc?", &doc, "mandatory?", &mandatory, "configurable?", &configurable}
 			if strings.HasSuffix(kind, "_list") || strings.HasSuffix(kind, "_dict") {
 				params = append(params, "allow_empty?", &allowEmpty)
 			}
@@ -182,6 +183,9 @@ var attributes = func() starlark.Value {
 				}
 			}
 			fields := starlark.StringDict{"kind": starlark.String(attrKind), "mandatory": starlark.Bool(mandatory), "default": def, "exec": starlark.Bool(mode == "exec")}
+			if !configurable {
+				fields["configurable"] = starlark.False
+			}
 			if kind == "label" || kind == "label_list" || kind == "label_keyed_string_dict" {
 				pkg, _ := thread.Local("package").(string)
 				fields["default_package"] = starlark.String(pkg)
@@ -400,7 +404,7 @@ func (p *loader) defineRule(thread *starlark.Thread, _ *starlark.Builtin, args s
 	// Computed defaults see the configured attribute values, before labels
 	// turn into Targets. Declaration order must not affect the selected deps.
 	fields = append(fields, computed...)
-	return starlark.NewBuiltin(impl.Name(), func(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+	ruleFn := starlark.NewBuiltin(impl.Name(), func(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 		if len(args) != 0 {
 			return nil, fmt.Errorf("rules require named arguments")
 		}
@@ -412,7 +416,7 @@ func (p *loader) defineRule(thread *starlark.Thread, _ *starlark.Builtin, args s
 		var testonly starlark.Value
 		var licenses, features, environments stringList
 		params := make([]any, 0, 10+2*len(fields))
-		params = append(params, "name", &r.name, "visibility??", &r.visibility, "tags??", &r.tags, "testonly??", &testonly, "applicable_licenses??", &licenses)
+		params = append(params, "name", &r.name, "visibility??", (*visibilityList)(&r.visibility), "tags??", &r.tags, "testonly??", &testonly, "applicable_licenses??", &licenses)
 		params = append(params, "compatible_with?", &environments, "exec_compatible_with?", &r.execConstraints,
 			"target_compatible_with?", &r.targetConstraints, "features?", &features)
 		scope := "universal"
@@ -434,7 +438,20 @@ func (p *loader) defineRule(thread *starlark.Thread, _ *starlark.Builtin, args s
 				params = append(params, f.name+"??", &values[i])
 			}
 		}
-		if err := starlark.UnpackArgs(fn.Name(), args, kwargs, params...); err != nil {
+		// Built-in attributes such as args are unpacked directly, unlike
+		// user fields which keep selects until after the incoming transition.
+		for _, pair := range kwargs {
+			if expr, ok := pair[1].(*selectExpr); ok {
+				if _, custom, _ := attrs.Get(pair[0]); !custom {
+					v, err := expr.resolve(p)
+					if err != nil {
+						return p.deferRule(fn, kwargs, err)
+					}
+					pair[1] = v
+				}
+			}
+		}
+		if err := starlark.UnpackArgs(fn.Name(), args, omitNone(kwargs), params...); err != nil {
 			return nil, err
 		}
 		// A toolchain registration package may also declare unrelated
@@ -631,7 +648,9 @@ func (p *loader) defineRule(thread *starlark.Thread, _ *starlark.Builtin, args s
 			}
 		}
 		return starlark.None, nil
-	}), nil
+	})
+	p.saveSchema(ruleFn, attrs)
+	return ruleFn, nil
 }
 
 type textAction struct {

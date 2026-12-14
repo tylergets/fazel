@@ -56,7 +56,10 @@ pkgs.runCommand "fazel-rules-js" {} (''
   EOF
   cat > BUILD <<'EOF'
   load("@aspect_rules_js//js:defs.bzl", "js_library", "js_test")
-  ${pkgs.lib.optionalString vitest ''load("@npm//:defs.bzl", "npm_link_all_packages")''}
+  ${pkgs.lib.optionalString vitest ''
+  load("@npm//:defs.bzl", "npm_link_all_packages")
+  load("//tools/test:defs.bzl", "vitest_test")
+  ''}
   EOF
   ${pkgs.lib.optionalString (!upstreamNode) ''
   ${pkgs.lib.optionalString vitest ''
@@ -114,17 +117,39 @@ pkgs.runCommand "fazel-rules-js" {} (''
     esbuild: false
   EOF
   cat >> BUILD <<'EOF'
-  exports_files(["pnpm-lock.yaml", "pnpm-workspace.yaml", "package.json"])
+  exports_files(["pnpm-lock.yaml", "pnpm-workspace.yaml", "package.json", "run.mjs"])
   npm_link_all_packages()
   EOF
   echo 'import "./node_modules/vitest/dist/cli.js";' > run.mjs
+  mkdir -p tools/test
+  touch tools/test/BUILD
+  cat > tools/test/defs.bzl <<'EOF'
+  load("@aspect_rules_js//js:defs.bzl", "js_test")
+
+  def _vitest_test(name, visibility, src, data, extra_args):
+      js_test(
+          name = name,
+          visibility = visibility,
+          entry_point = "run.mjs",
+          data = data + [src],
+          args = ["run", "--globals"] + extra_args + [src.name],
+      )
+
+  vitest_test = macro(
+      implementation = _vitest_test,
+      attrs = {
+          "src": attr.label(mandatory = True, allow_single_file = True, configurable = False),
+          "data": attr.label_list(),
+          "extra_args": attr.string_list(default = ["--no-file-parallelism", "--maxWorkers=1", "--no-cache"]),
+      },
+  )
+  EOF
   for i in {0..7}; do
     cat >> BUILD <<EOF
-  js_test(
+  vitest_test(
       name = "vitest_$i",
-      entry_point = "run.mjs",
-      data = [":lib", ":node_modules/vitest", "case$i.test.js"],
-      args = ["run", "--globals", "--no-file-parallelism", "--maxWorkers=1", "--no-cache", "case$i.test.js"],
+      src = "case$i.test.js",
+      data = [":lib", ":node_modules/vitest"],
   )
   EOF
     cat > "case$i.test.js" <<EOF

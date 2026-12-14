@@ -96,7 +96,9 @@ the upstream binary's ELF interpreter is absent in the Nix sandbox.
 This graph needs `flag_alias`, so the oracle is Bazel 9.3.3. Both variants
 compare 819 products cold, in a fresh workspace and on an empty HTTP cache
 worker: 722 files in 52 package trees, 79 relative links, eight launchers
-and ten copied sources. The tests load Vitest through these links in runfiles.
+and ten copied sources. A symbolic `macro()` in `//tools/test:defs.bzl`
+declares the eight `js_test` targets. The tests load Vitest through these
+links in runfiles.
 
 The [npm benchmark](benchmarks/NPM_BENCHMARKS.md) uses upstream `npm_import`
 extension tags for all 51 distinct Linux x86-64 glibc packages in the npm
@@ -669,6 +671,7 @@ With this file in `docs/BUILD`, `fazel build //docs:manual` writes
 | --- | --- |
 | `build`, `run`, `test`, `//:all`, `//...`, `--jobs` | Query commands, test sharding and runfiles manifests |
 | `.bzl` macros, `native`, `glob`, `package`, `exports_files`, `alias`, `local_repository`, offline WORKSPACE `http_archive` | General WORKSPACE macros and network fetches |
+| Symbolic `macro()` with typed attributes, `configurable`, label defaults, visibility forwarding and selected `inherit_attrs` sources | Finalizers, full macro visibility and naming enforcement, and arbitrary native attribute inheritance |
 | `bazel_dep`, local registry selection with `max_compatibility_level`, `local_path_override`, `single_version_override`, `use_extension`, `use_repo`, `override_repo`, `use_repo_rule`, offline `http_file` and `http_archive` | Simultaneous versions of a module, root archive and Git overrides, network registries |
 | `tag_class`, label and label-list tags, `module_ctx.modules`, dev dependencies, `repository_rule` attributes, `path`, `workspace_root`, `which`, `execute`, `read`, `delete` and generated files | Arbitrary absolute host commands and generated symlinks |
 | `repository_ctx.download` from the offline distdir with a SHA-256 digest or SHA-256/384/512 integrity pin, including executable tools | Network downloads and background fetches |

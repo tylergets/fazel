@@ -181,6 +181,7 @@ type loader struct {
 	modules     map[string]starlark.StringDict
 	env         starlark.StringDict
 	pending     []pendingRule
+	schemas     map[*starlark.Builtin]*starlark.Dict
 }
 
 type pendingRule struct {
@@ -230,9 +231,7 @@ func (a *analyzer) newLoader(pkg string) *loader {
 	env["bazel_version"] = starlark.String(a.bazelVersion)
 	env["native"] = starlarkstruct.FromStringDict(starlark.String("native"), env)
 	delete(env, "bazel_version")
-	if strings.HasPrefix(a.bazelVersion, "9.") {
-		env["macro"] = starlark.NewBuiltin("macro", unsupportedBuiltin)
-	}
+	env["macro"] = starlark.NewBuiltin("macro", p.defineMacro)
 	env["exec_group"] = starlark.NewBuiltin("exec_group", func(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 		var types toolchainRequirements
 		var constraints stringList
@@ -577,12 +576,12 @@ func (p *loader) declare(_ *starlark.Thread, fn *starlark.Builtin, args starlark
 			"exec_compatible_with?", &r.execConstraints, "target_compatible_with?", &r.targetConstraints)
 	case "genrule":
 		params = append(params, "toolchains?", &r.templateDeps)
-		params = append(params, "outs", &r.outs, "cmd?", &r.cmd, "cmd_bash?", &bash, "cmd_bat?", &bat, "tools?", &r.tools, "executable?", &r.executable, "message?", &message, "output_to_bindir?", &bindir)
+		params = append(params, "outs", &r.outs, "cmd?", &r.cmd, "cmd_bash?", &bash, "cmd_bat?", &bat, "tools?", (*labelList)(&r.tools), "executable?", &r.executable, "message?", &message, "output_to_bindir?", &bindir)
 	case "filegroup":
 		params = append(params, "output_group?", &r.outputGroup)
 	case "alias":
 		var deprecation string
-		params = append(params, "actual", &r.actual, "deprecation?", &deprecation)
+		params = append(params, "actual", (*labelText)(&r.actual), "deprecation?", &deprecation)
 	case "label_flag":
 		// Without a command-line override, a label flag forwards the
 		// providers of its default target just like an alias.
@@ -654,8 +653,8 @@ func (p *loader) declare(_ *starlark.Thread, fn *starlark.Builtin, args starlark
 	if r.kind == "sh_binary" || r.kind == "py_binary" || r.kind == "cc_binary" || r.kind == "java_binary" || strings.HasSuffix(r.kind, "_test") {
 		params = append(params, "args?", &r.args)
 	}
-	params = append(params, "visibility??", &r.visibility, "tags??", &r.tags, "data??", &r.data, "testonly??", &testonly, "features??", &features)
-	if err := starlark.UnpackArgs(fn.Name(), args, kwargs, params...); err != nil {
+	params = append(params, "visibility??", (*visibilityList)(&r.visibility), "tags??", &r.tags, "data??", (*labelList)(&r.data), "testonly??", &testonly, "features??", &features)
+	if err := starlark.UnpackArgs(fn.Name(), args, omitNone(kwargs), params...); err != nil {
 		return nil, err
 	}
 	if err := checkFeatures(features, r.cc); err != nil {
@@ -787,6 +786,8 @@ type selectExpr struct {
 	message     string
 	left, right starlark.Value
 }
+
+func (*selectExpr) Type() string { return "select" }
 
 func (e *selectExpr) Binary(op syntax.Token, other starlark.Value, side starlark.Side) (starlark.Value, error) {
 	if op != syntax.PLUS && op != syntax.PIPE {
