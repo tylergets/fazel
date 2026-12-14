@@ -71,6 +71,11 @@
         cp -R --parents ${pkgs.lib.escapeShellArgs paths} "$out/"
         grep '^workspace(name = "[^"]*")$' WORKSPACE > "$out/WORKSPACE" || touch "$out/WORKSPACE"
       '';
+      # actions.run with use_default_shell_env=False has no action PATH.
+      examplesShell = pkgs.writeShellScript "examples-bash" ''
+        export PATH=${toolPath}
+        exec ${pkgs.bash}/bin/bash "$@"
+      '';
       env = {
         CGO_ENABLED = "0";
         BAZEL_SH = "${pkgs.bash}/bin/bash";
@@ -89,6 +94,13 @@
         MODULE_BOOKS_SRC = "${generators}/bzlmod/05-integrate_third_party_package_manager";
         MODULE_DEV_SRC = "${generators}/bzlmod/06-specify_dev_dependency";
         VARIABLES_SRC = "${generators}/make-variables";
+        MODULE_FILTERS_SRC = pkgs.runCommand "bazel-shell-generators" {} ''
+          cp -R ${generators}/rules "$out"
+          chmod -R u+w "$out"
+          for script in "$out"/computed_dependencies/{comments,spaces}.sh "$out"/actions_run/merge.sh; do
+            sed -i '1c#!${examplesShell}' "$script"
+          done
+        '';
         BROTLI_SRC = "${brotli}";
         FLATBUFFERS_SRC = packageTree "flatbuffers-generator" flatbuffers [ "BUILD" "build_defs.bzl" "include" "src" "tests" "grpc" ];
         SKYLIB_SRC = packageTree "skylib-template" skylib [ "lib" "rules" "tests/expand_template" ];
@@ -96,10 +108,7 @@
         RULES_NODE_SRC = packageTree "node-runfiles" rulesNode [ "packages/runfiles/test" ];
         EXAMPLES_SRC = packageTree "bazel-rule-examples" "${examples}/rules" [ "actions_write" "implicit_output" "predeclared_outputs" "shell_command" ];
         # run_shell defaults to use_default_shell_env=False, bypassing --action_env.
-        EXAMPLES_SHELL = pkgs.writeShellScript "examples-bash" ''
-          export PATH=${toolPath}
-          exec ${pkgs.bash}/bin/bash "$@"
-        '';
+        EXAMPLES_SHELL = examplesShell;
       };
       fazel = pkgs.buildGoModule {
         pname = "fazel";

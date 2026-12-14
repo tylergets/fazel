@@ -1,6 +1,7 @@
 package build
 
 import (
+	"errors"
 	"fmt"
 	"io/fs"
 	"path"
@@ -102,6 +103,24 @@ type loader struct {
 	conditions map[string]bool
 	modules    map[string]starlark.StringDict
 	env        starlark.StringDict
+	pending    []pendingRule
+}
+
+type pendingRule struct {
+	fn     *starlark.Builtin
+	kwargs []starlark.Tuple
+}
+
+var errForwardCondition = errors.New("unknown or cyclic select condition")
+
+// A BUILD file may declare config_setting or an alias after its consumers.
+// Retain only the declarations that still need a local condition.
+func (p *loader) deferRule(fn *starlark.Builtin, kwargs []starlark.Tuple, err error) (starlark.Value, error) {
+	if !errors.Is(err, errForwardCondition) {
+		return nil, err
+	}
+	p.pending = append(p.pending, pendingRule{fn, kwargs})
+	return starlark.None, nil
 }
 
 func (a *analyzer) newLoader(pkg string) *loader {
@@ -143,6 +162,18 @@ func (a *analyzer) evaluate(pkg, filename string, data []byte) (map[string]*rule
 	thread := p.thread(filename, pkg)
 	if _, err := starlark.ExecFile(thread, filename, data, p.env); err != nil {
 		return nil, nil, fmt.Errorf("%s: %w", filename, err)
+	}
+	for len(p.pending) > 0 {
+		pending := p.pending
+		p.pending = nil
+		for _, call := range pending {
+			if _, err := starlark.Call(thread, call.fn, nil, call.kwargs); err != nil {
+				return nil, nil, fmt.Errorf("%s: %w", filename, err)
+			}
+		}
+		if len(p.pending) == len(pending) {
+			return nil, nil, fmt.Errorf("%s: %w in %s", filename, errForwardCondition, pending[0].fn.Name())
+		}
 	}
 	return p.rules, p.conditions, nil
 }
@@ -226,7 +257,7 @@ func (p *loader) declare(_ *starlark.Thread, fn *starlark.Builtin, args starlark
 		if expr, ok := pair[1].(*selectExpr); ok {
 			value, err := expr.resolve(p)
 			if err != nil {
-				return nil, err
+				return p.deferRule(fn, kwargs, err)
 			}
 			pair[1] = value
 		}
@@ -333,6 +364,9 @@ func (p *loader) condition(l label) (bool, error) {
 			return match, nil
 		}
 		r := rules[l.name]
+		if r == nil && l.pkg == p.pkg {
+			return false, fmt.Errorf("%w %s", errForwardCondition, l)
+		}
 		if r == nil || r.kind != "alias" || seen[l] {
 			return false, fmt.Errorf("unknown or cyclic select condition %s", l)
 		}
@@ -457,10 +491,13 @@ func (p *loader) builtin(thread *starlark.Thread, fn *starlark.Builtin, args sta
 		if err := unpack("choices", &choices, "no_match_error?", &msg); err != nil {
 			return nil, err
 		}
-		if strings.HasSuffix(thread.Name, ".bzl") {
-			return &selectExpr{Struct: record("select", nil), choices: choices, message: msg}, nil
+		if !strings.HasSuffix(thread.Name, ".bzl") {
+			v, err := p.choose(choices, msg)
+			if !errors.Is(err, errForwardCondition) {
+				return v, err
+			}
 		}
-		return p.choose(choices, msg)
+		return &selectExpr{Struct: record("select", nil), choices: choices, message: msg}, nil
 	case "glob":
 		g := globRecord{Pkg: p.pkg}
 		allowEmpty := true

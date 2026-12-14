@@ -69,9 +69,13 @@ var attributes = func() starlark.Value {
 			var mandatory, single, executable bool
 			var allowFiles starlark.Value
 			var required, aspects *starlark.List
+			var allowed *starlark.List
 			var cfg string
 			var def starlark.Value
 			params := []any{"doc?", &doc, "mandatory?", &mandatory}
+			if kind == "string" || kind == "int" {
+				params = append(params, "values?", &allowed)
+			}
 			if kind == "label" {
 				params = append(params, "allow_single_file?", &single, "executable?", &executable)
 			}
@@ -113,6 +117,14 @@ var attributes = func() starlark.Value {
 				}
 			}
 			fields := starlark.StringDict{"kind": starlark.String(attrKind), "mandatory": starlark.Bool(mandatory), "default": def, "exec": starlark.Bool(cfg == "exec")}
+			if allowed != nil && allowed.Len() > 0 {
+				for item := range allowed.Elements() {
+					if item.Type() != kind {
+						return nil, fmt.Errorf("attr.%s: invalid allowed value %s", kind, item)
+					}
+				}
+				fields["values"] = allowed
+			}
 			if required != nil {
 				fields["providers"] = required
 			}
@@ -130,7 +142,16 @@ var attributes = func() starlark.Value {
 	return record("attr", fields)
 }()
 
-func (p *loader) defineRule(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+func checkAllowed(name string, val starlark.Value, allowed *starlark.List) error {
+	for item := range allowed.Elements() {
+		if equal, _ := starlark.Equal(val, item); equal {
+			return nil
+		}
+	}
+	return fmt.Errorf("%s: got %s, expected one of %s", name, val, allowed)
+}
+
+func (p *loader) defineRule(thread *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 	var impl starlark.Callable
 	var attrs *starlark.Dict
 	var doc string
@@ -152,9 +173,13 @@ func (p *loader) defineRule(_ *starlark.Thread, _ *starlark.Builtin, args starla
 		def         starlark.Value
 		exec        bool
 		required    []*provider
+		allowed     *starlark.List
+		compute     *starlark.Function
 		unsupported string
 	}
+	defPkg, _ := thread.Local("package").(string)
 	fields := make([]field, 0, attrs.Len())
+	var computed []field
 	for _, pair := range attrs.Items() {
 		name, ok := starlark.AsString(pair[0])
 		attr, valid := pair[1].(*starlarkstruct.Struct)
@@ -164,6 +189,9 @@ func (p *loader) defineRule(_ *starlark.Thread, _ *starlark.Builtin, args starla
 		kind, _ := attr.Attr("kind")
 		exec, _ := attr.Attr("exec")
 		f := field{name: name, kind: string(kind.(starlark.String)), exec: bool(exec.Truth())}
+		if allowed, _ := attr.Attr("values"); allowed != nil {
+			f.allowed = allowed.(*starlark.List)
+		}
 		if providers, _ := attr.Attr("providers"); providers != nil {
 			for item := range providers.(*starlark.List).Elements() {
 				if item == defaultInfoBuiltin {
@@ -185,8 +213,22 @@ func (p *loader) defineRule(_ *starlark.Thread, _ *starlark.Builtin, args starla
 		if !required.Truth() {
 			f.def, _ = attr.Attr("default")
 		}
+		if fn, ok := f.def.(*starlark.Function); ok {
+			if !strings.HasPrefix(name, "_") || (f.kind != "label" && f.kind != "files" && f.kind != "executable" && f.kind != "label_list") {
+				return nil, fmt.Errorf("%s: computed defaults require a private label or label_list", name)
+			}
+			if fn.HasVarargs() || fn.HasKwargs() || fn.NumKwonlyParams() != 0 {
+				return nil, fmt.Errorf("%s: expected named attribute parameters", name)
+			}
+			f.compute = fn
+			computed = append(computed, f)
+			continue
+		}
 		fields = append(fields, f)
 	}
+	// Computed defaults see the configured attribute values, before labels
+	// turn into Targets. Declaration order must not affect the selected deps.
+	fields = append(fields, computed...)
 	return starlark.NewBuiltin(impl.Name(), func(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 		if len(args) != 0 {
 			return nil, fmt.Errorf("rules require named arguments")
@@ -205,7 +247,9 @@ func (p *loader) defineRule(_ *starlark.Thread, _ *starlark.Builtin, args starla
 		values := make([]starlark.Value, len(fields))
 		for i, f := range fields {
 			values[i] = f.def
-			params = append(params, f.name+"??", &values[i])
+			if !strings.HasPrefix(f.name, "_") {
+				params = append(params, f.name+"??", &values[i])
+			}
 		}
 		if err := starlark.UnpackArgs(fn.Name(), args, kwargs, params...); err != nil {
 			return nil, err
@@ -216,15 +260,39 @@ func (p *loader) defineRule(_ *starlark.Thread, _ *starlark.Builtin, args starla
 				return nil, fmt.Errorf("%s: unsupported %s", name, f.unsupported)
 			}
 			val := values[i]
+			if fn := f.compute; fn != nil {
+				args := make(starlark.Tuple, fn.NumParams())
+				for j := range args {
+					param, _ := fn.Param(j)
+					if param == "name" {
+						args[j] = starlark.String(r.name)
+					} else {
+						args[j] = c.values[param]
+					}
+					if args[j] == nil {
+						return nil, fmt.Errorf("%s: unavailable attribute %s", name, param)
+					}
+				}
+				var err error
+				val, err = starlark.Call(p.thread(fn.Name(), defPkg), fn, args, nil)
+				if err != nil {
+					return nil, fmt.Errorf("%s: %w", name, err)
+				}
+			}
 			if expr, ok := val.(*selectExpr); ok {
 				var err error
 				val, err = expr.resolve(p)
 				if err != nil {
-					return nil, err
+					return p.deferRule(fn, kwargs, err)
 				}
 			}
 			if val == nil {
 				return nil, fmt.Errorf("missing attribute %s", name)
+			}
+			if f.allowed != nil {
+				if err := checkAllowed(name, val, f.allowed); err != nil {
+					return nil, err
+				}
 			}
 			c.values[name] = val
 			switch f.kind {

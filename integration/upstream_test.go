@@ -61,12 +61,15 @@ var runtimeProject = project{"Bazel executable and test rules b3cd192", "MODULE_
 
 var variablesProject = project{"Bazel Make variables b3cd192", "VARIABLES_SRC", []string{"//testapp:all"}, 10}
 
+var filtersProject = project{"Bazel shell generators b3cd192", "MODULE_FILTERS_SRC",
+	[]string{"//computed_dependencies:hash", "//computed_dependencies:hash_no_space", "//computed_dependencies:hash_no_comments", "//actions_run:sh"}, 9}
+
 func (p project) usesPython() bool {
 	return p.name == generatorProject.name || p.name == providersProject.name || p.src == "MODULE_FANOUT_SRC"
 }
 
 func (p project) compareExec() bool {
-	return p.usesPython() || p.src == flatbuffersProject.src || p.src == variablesProject.src || p.src == "EXEC_FIXTURE"
+	return p.usesPython() || p.src == flatbuffersProject.src || p.src == variablesProject.src || p.src == filtersProject.src || p.src == "EXEC_FIXTURE"
 }
 
 func (p project) actions() int {
@@ -137,11 +140,13 @@ func (p project) checkout(t testing.TB) string {
 type fingerprint struct {
 	hash [32]byte
 	exec os.FileMode
+	link string
 }
 
 func (p project) products(t testing.TB, root string) map[string]fingerprint {
 	t.Helper()
-	files := p.scan(t, root)
+	workspace := filepath.Dir(root)
+	files := p.scan(t, root, workspace)
 	if p.compareExec() {
 		// Keep the complete exec configuration name in the comparison.
 		// Bazel's bin symlink points into bazel-out/<target config>/bin.
@@ -158,7 +163,7 @@ func (p project) products(t testing.TB, root string) map[string]fingerprint {
 			t.Fatalf("%s: expected one exec tree, got %v: %v", p.name, dirs, err)
 		}
 		config := filepath.Base(filepath.Dir(dirs[0]))
-		for name, product := range p.scan(t, dirs[0]) {
+		for name, product := range p.scan(t, dirs[0], workspace) {
 			files[filepath.Join("exec", config, "bin", name)] = product
 		}
 	}
@@ -168,7 +173,7 @@ func (p project) products(t testing.TB, root string) map[string]fingerprint {
 	return files
 }
 
-func (p project) scan(t testing.TB, root string) map[string]fingerprint {
+func (p project) scan(t testing.TB, root, workspace string) map[string]fingerprint {
 	t.Helper()
 	files := map[string]fingerprint{}
 	err := fs.WalkDir(os.DirFS(root), ".", func(name string, entry fs.DirEntry, err error) error {
@@ -190,11 +195,29 @@ func (p project) scan(t testing.TB, root string) map[string]fingerprint {
 		if strings.HasSuffix(name, ".params") || strings.HasSuffix(name, ".repo_mapping") || strings.HasSuffix(name, ".runfiles_manifest") {
 			return nil
 		}
+		full := filepath.Join(root, name)
+		var link string
 		info, err := entry.Info()
+		if err == nil && info.Mode()&os.ModeSymlink != 0 {
+			target, err := os.Readlink(full)
+			if err != nil {
+				return err
+			}
+			// Bazel publishes absolute sh_binary links. Normalize only the
+			// checkout root, and catch links left pointing to a prior build.
+			link, err = filepath.Rel(workspace, target)
+			if err != nil || !filepath.IsLocal(link) {
+				t.Fatalf("%s links outside the checkout: %s", name, target)
+			}
+			info, err = os.Stat(full)
+			if err != nil {
+				return err
+			}
+		}
 		if err != nil || !info.Mode().IsRegular() {
 			t.Fatalf("%s: expected regular file: %v", name, err)
 		}
-		f, err := os.Open(filepath.Join(root, name))
+		f, err := os.Open(full)
 		if err != nil {
 			return err
 		}
@@ -204,7 +227,7 @@ func (p project) scan(t testing.TB, root string) map[string]fingerprint {
 		if err != nil {
 			return err
 		}
-		files[name] = fingerprint{[32]byte(h.Sum(nil)), info.Mode() & 0111}
+		files[name] = fingerprint{[32]byte(h.Sum(nil)), info.Mode() & 0111, link}
 		return nil
 	})
 	if err != nil {
@@ -217,7 +240,7 @@ func compareProducts(t testing.TB, want, got map[string]fingerprint) {
 	t.Helper()
 	for file, ref := range want {
 		if actual, ok := got[file]; !ok || actual != ref {
-			t.Fatalf("%s differs: want %x mode %03o, got %x mode %03o", file, ref.hash, ref.exec, actual.hash, actual.exec)
+			t.Fatalf("%s differs: want %x mode %03o link %q, got %x mode %03o link %q", file, ref.hash, ref.exec, ref.link, actual.hash, actual.exec, actual.link)
 		}
 	}
 }
@@ -253,11 +276,12 @@ func TestUpstream(t *testing.T) {
 	s := setup(t)
 	t.Setenv("USE_BAZEL_VERSION", "7.6.0")
 	t.Setenv("MY_SHELL_BIN_PATH", os.Getenv("BAZEL_SH"))
-	projects := append(slices.Clone(upstreamProjects), registryProject, generatorProject, providersProject, loggingProject, runtimeProject, variablesProject)
+	projects := append(slices.Clone(upstreamProjects), registryProject, generatorProject, providersProject, loggingProject, runtimeProject, variablesProject, filtersProject)
 	for _, p := range append(projects, extensionProjects...) {
 		t.Run(p.name, func(t *testing.T) {
-			ref := s.bazel(t, p.checkout(t), p.bazelTargets()...)
-			want := p.products(t, ref)
+			oracle := p.checkout(t)
+			ref := s.bazel(t, oracle, p.bazelTargets()...)
+			want := p.products(t, filepath.Join(oracle, "bazel-bin"))
 			cacheDir := t.TempDir()
 			for _, warm := range []bool{false, true} {
 				dir := p.checkout(t)
@@ -271,6 +295,24 @@ func TestUpstream(t *testing.T) {
 					continue
 				}
 				switch p.src {
+				case "MODULE_FILTERS_SRC":
+					// Change just the source, leaving the shell tools cached.
+					// Both links must be staged in the new execution tree.
+					other := p.checkout(t)
+					for _, workspace := range []string{dir, other} {
+						writeWorkspace(t, workspace, map[string]string{
+							"computed_dependencies/hello.txt": "new content\n# note\n",
+						})
+					}
+					s.bazel(t, other, p.bazelTargets()...)
+					want := p.products(t, filepath.Join(other, "bazel-bin"))
+					st := s.build(t, dir, cacheDir, p.targets...)
+					if !st.Hit || st.Executed != 5 || st.Restored != 4 {
+						t.Fatalf("expected only the two filters and three hashes to rebuild: %+v", st)
+					}
+					compareProducts(t, want, p.products(t, filepath.Join(dir, "fazel-bin")))
+					s.build(t, dir, cacheDir, append([]string{"--spawn_strategy=isolated"}, p.targets...)...)
+					compareProducts(t, want, p.products(t, filepath.Join(dir, "fazel-bin")))
 				case "MODULE_LOGGING_SRC":
 					run(t, dir, filepath.Join(dir, "fazel-bin", "main"))
 				case "MODULE_GENERATORS_SRC":
@@ -427,7 +469,7 @@ func BenchmarkExtensions(b *testing.B) {
 }
 
 func BenchmarkRuntime(b *testing.B) {
-	benchmarkProjects(b, []project{runtimeProject, variablesProject}, `- The original bazelbuild/examples rules workspace at b3cd192 generates a
+	benchmarkProjects(b, []project{runtimeProject, variablesProject, filtersProject}, `- The original bazelbuild/examples rules workspace at b3cd192 generates a
   fortune script and its data, a line-length test, two shell executables and
   a library script, plus a C++ source, object and binary via rules_cc 0.0.9.
 - Bazel uses the Nix shell wrapper for the fortune rule's run_shell command.
@@ -437,6 +479,11 @@ func BenchmarkRuntime(b *testing.B) {
   produce six files with predefined variables, paths and a custom variable
   from a Starlark TemplateVariableInfo provider. The comparison also checks
   the app binary and its object in both target and exec configurations.
+- The shell generators compute three hashes and concatenate HTML. Both tools
+  use the original BUILD and .bzl files. Nix replaces only three interpreter
+  lines so the scripts can find grep, tr and cat in an empty action environment.
+  The comparison includes two intermediate files and the three executable
+  symlinks, checking their checkout-relative targets, modes and script bytes.
 `)
 }
 
@@ -537,8 +584,8 @@ func benchmarkProjects(b *testing.B, projects []project, scope string) {
 
 %s UTC. Median seconds over %d runs per tool and cache state. Each CLI invocation
 uses a fresh workspace from the sources pinned in [flake.lock](flake.lock).
-%s The harness checks regular
-file type, relative path, SHA-256 and executable bits after every build.
+%s The harness checks file type, relative path, SHA-256,
+executable bits and any symlink targets after every build.
 
 | Package | Products | Cache | Fazel (s) | Bazel (s) | Bazel / Fazel |
 | --- | ---: | --- | ---: | ---: | ---: |

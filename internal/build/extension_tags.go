@@ -115,6 +115,11 @@ func repoAttributes(fn string, schema *starlark.Dict, args starlark.Tuple, kwarg
 			values[k], _ = attr.Attr("default")
 		}
 		kind, _ := attr.Attr("kind")
+		if allowed, _ := attr.Attr("values"); allowed != nil {
+			if err := checkAllowed(k, values[k], allowed.(*starlark.List)); err != nil {
+				return nil, fmt.Errorf("%s: %w", fn, err)
+			}
+		}
 		switch kind {
 		case starlark.String("string"), starlark.String("int"), starlark.String("bool"):
 			if values[k].Type() != string(kind.(starlark.String)) {

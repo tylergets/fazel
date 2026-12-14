@@ -78,6 +78,11 @@ func (e *executor) executable(tool string) (string, error) {
 }
 
 func (e *executor) execute(ctx context.Context, a *action) (bool, error) {
+	if a.ShellLink && e.files[a.Inputs[0]].mode&0111 == 0 {
+		// Preserve the executable-copy fallback for non-executable scripts.
+		a.ShellLink = false
+		a.Args = []string{"cp", a.Inputs[0], a.Outputs[0]}
+	}
 	var key, manifest string
 	if e.platform != "" {
 		if a.Depfile != "" {
@@ -98,6 +103,9 @@ func (e *executor) execute(ctx context.Context, a *action) (bool, error) {
 			}
 			key = cache.Key(kind, parts)
 		}
+	}
+	if a.ShellLink {
+		return e.shellLink(a, key)
 	}
 	if key != "" {
 		var dest *cache.Output
@@ -204,23 +212,73 @@ func (e *executor) execute(ctx context.Context, a *action) (bool, error) {
 	return false, e.publish(a, files, dir)
 }
 
+// sh_binary and sh_test point to the script itself. Cache only its logical
+// path: absolute symlink targets belong to the checkout doing the restore.
+func (e *executor) shellLink(a *action, key string) (bool, error) {
+	name, src := a.Outputs[0], a.Inputs[0]
+	in, out := e.files[src], e.files[name]
+	out.digest, out.mode = in.digest, in.mode
+	target := e.repos.sourcePath(src)
+	if in.producer != nil {
+		target = outputPath(src)
+	}
+	target, err := filepath.Abs(target)
+	if err != nil {
+		return false, err
+	}
+	hit := false
+	if key != "" {
+		data, ok := e.store.Get(key)
+		hit = ok && string(data) == src
+		if !hit {
+			e.store.Put(key, []byte(src))
+		}
+	}
+	dest := outputPath(name)
+	if previous, err := os.Readlink(dest); err == nil && previous == target {
+		return hit, nil
+	}
+	dir := filepath.Dir(dest)
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		return false, err
+	}
+	if err := os.Symlink(target, dest); !os.IsExist(err) {
+		return hit, err
+	}
+	tmp, err := os.MkdirTemp(dir, ".fazel-link-")
+	if err != nil {
+		return false, err
+	}
+	defer os.RemoveAll(tmp)
+	link := filepath.Join(tmp, "link")
+	if err := os.Symlink(target, link); err != nil {
+		return false, err
+	}
+	return hit, os.Rename(link, dest)
+}
+
 func (e *executor) stageInputs(dir string, names []string) error {
 	if e.local && e.stageJobs > 1 && len(names) >= 128 {
 		return parallelInputs(len(names), e.stageJobs, func(i int) error {
-			return e.stageInput(dir, names[i])
+			return e.stageInput(dir, names[i], nil)
 		})
 	}
+	var seen map[string]bool
+	if !e.local {
+		seen = make(map[string]bool, len(names))
+	}
 	for _, name := range names {
-		if err := e.stageInput(dir, name); err != nil {
+		if err := e.stageInput(dir, name, seen); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func (e *executor) stageInput(dir, name string) error {
+func (e *executor) stageInput(dir, name string, seen map[string]bool) error {
 	in := e.files[name]
-	if e.local && in.producer != nil && !in.producer.hit {
+	link := in.producer != nil && in.producer.a.ShellLink
+	if e.local && in.producer != nil && !in.producer.hit && !link {
 		return nil // the prerequisite already wrote its output in this tree
 	}
 	write := func() error {
@@ -229,6 +287,17 @@ func (e *executor) stageInput(dir, name string) error {
 			return err
 		}
 		e.staged.Add(1)
+		if link {
+			src := in.producer.a.Inputs[0]
+			if err := e.stageInput(dir, src, seen); err != nil {
+				return err
+			}
+			target, err := filepath.Abs(filepath.Join(dir, src))
+			if err != nil {
+				return err
+			}
+			return os.Symlink(target, p)
+		}
 		if e.local && in.producer != nil {
 			return in.stageVerified(outputPath(name), p)
 		}
@@ -238,6 +307,10 @@ func (e *executor) stageInput(dir, name string) error {
 		return os.WriteFile(p, in.data, in.mode)
 	}
 	if !e.local {
+		if seen[name] {
+			return nil
+		}
+		seen[name] = true
 		return write()
 	}
 	in.stage.Do(func() {
