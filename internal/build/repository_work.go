@@ -75,8 +75,12 @@ func (w *repoWork) context(kind string, fields starlark.StringDict) starlark.Val
 	}
 	env.Freeze()
 	fields["os"] = record("os", starlark.StringDict{
-		"name": starlark.String(runtime.GOOS), "arch": starlark.String(runtime.GOARCH), "environ": env,
+		"name": starlark.String(runtime.GOOS), "arch": starlark.String(runtime.GOARCH), "environ": &repoEnvironment{env, w},
 	})
+	if kind == "repository_ctx" {
+		fields["workspace_root"] = workspacePath{work: w}
+	}
+	fields["which"] = starlark.NewBuiltin("which", w.which)
 	fields["path"] = starlark.NewBuiltin("path", w.repoPath)
 	fields["execute"] = starlark.NewBuiltin("execute", w.execute)
 	fields["read"] = starlark.NewBuiltin("read", w.read)
@@ -171,6 +175,15 @@ func (w *repoWork) read(_ *starlark.Thread, _ *starlark.Builtin, args starlark.T
 	}
 	if src, ok := value.(repoSource); ok {
 		value = src.label
+	}
+	if src, ok := value.(workspacePath); ok {
+		data, err := os.ReadFile(src.name)
+		if err != nil {
+			return nil, err
+		}
+		w.dynamicInputs = true
+		w.trackSource(src.name, cache.Digest(data))
+		return starlark.String(data), nil
 	}
 	if l, ok := value.(labelValue); ok {
 		w.dynamicInputs = true
@@ -275,6 +288,17 @@ func (w *repoWork) repoPath(_ *starlark.Thread, _ *starlark.Builtin, args starla
 	if l, ok := value.(labelValue); ok {
 		return w.source(l)
 	}
+	if text, ok := starlark.AsString(value); ok && filepath.IsAbs(text) {
+		root, err := os.Getwd()
+		if err != nil {
+			return nil, err
+		}
+		name, err := filepath.Rel(root, text)
+		if err != nil {
+			return nil, err
+		}
+		return w.workspacePath(name)
+	}
 	if value == starlark.String("") {
 		if err := w.open(); err != nil {
 			return nil, err
@@ -320,16 +344,23 @@ func (w *repoWork) execute(_ *starlark.Thread, _ *starlark.Builtin, args starlar
 	if arguments.Len() == 0 || timeout <= 0 {
 		return nil, fmt.Errorf("execute requires a command and positive timeout")
 	}
-	var executable labelValue
+	var tool string
+	var err error
 	switch v := arguments.Index(0).(type) {
 	case repoSource:
-		executable = v.label
+		tool, err = w.resolveTool(v.label)
 	case labelValue:
-		executable = v
+		tool, err = w.resolveTool(v)
+	case repoExecutable:
+		tool = v.String()
+	case starlark.String:
+		tool, err = w.lookupTool(string(v))
+		if err == nil && tool == "" {
+			return execResult(256, "", "executable not found: "+string(v)), nil
+		}
 	default:
-		return nil, fmt.Errorf("execute requires a tool resolved by path(Label(...))")
+		return nil, fmt.Errorf("execute requires a tool label, name or which() result")
 	}
-	tool, err := w.resolveTool(executable)
 	if err != nil {
 		return nil, err
 	}
@@ -367,10 +398,14 @@ func (w *repoWork) execute(_ *starlark.Thread, _ *starlark.Builtin, args starlar
 	if err := cmd.Run(); err != nil && (cmd.ProcessState == nil || !cmd.ProcessState.Exited()) {
 		return nil, err
 	}
+	return execResult(cmd.ProcessState.ExitCode(), stdout.String(), stderr.String()), nil
+}
+
+func execResult(code int, stdout, stderr string) starlark.Value {
 	return record("exec_result", starlark.StringDict{
-		"return_code": starlark.MakeInt(cmd.ProcessState.ExitCode()),
-		"stdout":      starlark.String(stdout.String()), "stderr": starlark.String(stderr.String()),
-	}), nil
+		"return_code": starlark.MakeInt(code),
+		"stdout":      starlark.String(stdout), "stderr": starlark.String(stderr),
+	})
 }
 
 // Capture small generated repositories with the analysis graph, including

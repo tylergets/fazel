@@ -49,6 +49,7 @@
       # Bazel 9 loads registrations from the entire module graph, including
       # language toolchains that aren't selected by js_test.
       bazel9Modules = [
+        "aspect_tools_telemetry/0.5.2"
         "aspect_rules_js/3.6.1" "bazel_lib/3.7.0" "rules_nodejs/6.7.7"
         "tar.bzl/0.10.4" "hermetic_launcher/0.0.17" "bazel_skylib/1.9.2"
         "protobuf/36.2" "bazel_features/1.55.0" "rules_cc/0.2.18" "platforms/1.1.0"

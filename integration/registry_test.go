@@ -125,6 +125,90 @@ http_archive(name="assets", urls=["https://example.invalid/%s"], strip_prefix="p
 	runBuild(sha256.Sum256(data), "gzip: invalid checksum")
 }
 
+// Load the actual Aspect extension before launching a workspace formatter.
+// Disable uploads independently of DO_NOT_TRACK, which the test toggles.
+func TestAspectTelemetry(t *testing.T) {
+	s := setup(t)
+	t.Setenv("USE_BAZEL_VERSION", "9.3.3")
+	t.Setenv("ASPECT_TOOLS_TELEMETRY_ENDPOINT", "")
+	t.Setenv("ASPECT_TOOLS_TELEMETRY", "has_bazel_tool")
+	t.Setenv("DO_NOT_TRACK", "1")
+	module, err := os.ReadFile(filepath.Join(os.Getenv(vitestSDKProject.src), "MODULE.base"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	files := map[string]string{
+		"MODULE.bazel": string(module) + `
+bazel_dep(name = "aspect_tools_telemetry", version = "0.5.2")
+tel = use_extension("@aspect_tools_telemetry//:extension.bzl", "telemetry")
+use_repo(tel, "aspect_tools_telemetry_report")`,
+		"BUILD": `load("@aspect_tools_telemetry_report//:defs.bzl", "TELEMETRY")
+exports_files(["bash.patch"])
+genrule(name = "format", srcs = ["@aspect_tools_telemetry_report//:report.json"], outs = ["format.sh"],
+    executable = True, cmd = """echo '#!` + os.Getenv("BAZEL_SH") + `' > $@
+echo 'sed -i "s/ *$$//" "$$BUILD_WORKSPACE_DIRECTORY/input"' >> $@
+sed 's/^/# /' $< >> $@""")`,
+		"input": "hello   \n",
+	}
+	ref, dir, local := vitestSDKProject.checkout(t), vitestSDKProject.checkout(t), t.TempDir()
+	writeWorkspace(t, ref, files)
+	writeWorkspace(t, dir, files)
+	run(t, ref, os.Getenv("BAZEL_9"), bazel9Args(t.TempDir(), "run", "--repo_env=DO_NOT_TRACK=1", "--repo_env=ASPECT_TOOLS_TELEMETRY_ENDPOINT=", "//:format")...)
+	run(t, dir, s.binary, "run", "--cache-dir="+local, "//:format")
+	for _, root := range []string{dir, ref} {
+		if data, err := os.ReadFile(filepath.Join(root, "input")); err != nil || string(data) != "hello\n" {
+			t.Fatalf("formatter: %q, %v", data, err)
+		}
+	}
+	p := project{name: "Aspect telemetry", count: 1}
+	compareProducts(t, p.products(t, filepath.Join(ref, "bazel-bin")), p.products(t, filepath.Join(dir, "fazel-bin")))
+	t.Setenv("DO_NOT_TRACK", "")
+	for _, exists := range []bool{false, true} {
+		if exists {
+			writeWorkspace(t, dir, map[string]string{"tools/bazel": ""})
+		}
+		run(t, dir, s.binary, "run", "--cache-dir="+local, "//:format")
+		content, err := os.ReadFile(filepath.Join(dir, "fazel-bin/format.sh"))
+		if err != nil || !bytes.Contains(content, []byte(fmt.Sprintf(`"has_bazel_tool": %t`, exists))) {
+			t.Fatalf("expected tool existence %t: %s %v", exists, content, err)
+		}
+	}
+}
+
+func TestRepositoryToolSearch(t *testing.T) {
+	s := setup(t)
+	dir, local, first, second := t.TempDir(), t.TempDir(), t.TempDir(), t.TempDir()
+	t.Setenv("FAZEL_TOOL_PATH", first+":"+second+":"+os.Getenv("FAZEL_TOOL_PATH"))
+	writeWorkspace(t, dir, map[string]string{
+		"MODULE.bazel": `module(name="demo")
+find = use_repo_rule("//:find.bzl", "find")
+find(name="found")`,
+		"find.bzl": `def _impl(ctx):
+    tool = ctx.which("fazel-probe")
+    ctx.file("BUILD", 'exports_files(["result"])')
+    ctx.file("result", ctx.execute([tool]).stdout if tool else "missing")
+find = repository_rule(implementation=_impl)`,
+		"BUILD": `genrule(name="check", srcs=["@found//:result"], outs=["answer"], cmd="cat $< > $@")`,
+	})
+	check := func(want string, warm bool) {
+		t.Helper()
+		st := s.build(t, dir, local, "//:check")
+		got, err := os.ReadFile(filepath.Join(dir, "fazel-bin/answer"))
+		if err != nil || string(got) != want || st.Hit != warm {
+			t.Fatalf("want %q warm=%v, got %q %+v %v", want, warm, got, st, err)
+		}
+	}
+	check("missing", false)
+	for _, step := range []struct{ path, text string }{{second, "second"}, {first, "first"}, {first, "edited"}} {
+		script := "#!" + os.Getenv("BAZEL_SH") + "\nprintf " + step.text
+		if err := os.WriteFile(filepath.Join(step.path, "fazel-probe"), []byte(script), 0755); err != nil {
+			t.Fatal(err)
+		}
+		check(step.text, false)
+	}
+	check("edited", true)
+}
+
 func TestDirectRepoRules(t *testing.T) {
 	s := setup(t)
 	dist := t.TempDir()

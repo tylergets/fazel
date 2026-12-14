@@ -670,7 +670,7 @@ With this file in `docs/BUILD`, `fazel build //docs:manual` writes
 | `build`, `run`, `test`, `//:all`, `//...`, `--jobs` | Query commands, test sharding and runfiles manifests |
 | `.bzl` macros, `native`, `glob`, `package`, `exports_files`, `alias`, `local_repository`, offline WORKSPACE `http_archive` | General WORKSPACE macros and network fetches |
 | `bazel_dep`, local registry selection with `max_compatibility_level`, `local_path_override`, `single_version_override`, `use_extension`, `use_repo`, `override_repo`, `use_repo_rule`, offline `http_file` and `http_archive` | Simultaneous versions of a module, root archive and Git overrides, network registries |
-| `tag_class`, label and label-list tags, `module_ctx.modules`, dev dependencies, `repository_rule` attributes, `path`, `execute`, `read`, `delete` and generated files | Arbitrary host commands and generated symlinks |
+| `tag_class`, label and label-list tags, `module_ctx.modules`, dev dependencies, `repository_rule` attributes, `path`, `workspace_root`, `which`, `execute`, `read`, `delete` and generated files | Arbitrary absolute host commands and generated symlinks |
 | `repository_ctx.download` from the offline distdir with a SHA-256 digest or SHA-256/384/512 integrity pin, including executable tools | Network downloads and background fetches |
 | `repository_ctx.download_and_extract` with one SHA-256-pinned offline tar or zip, optional output directory, `stripPrefix`, reads and file writes | Multiple extractions into one repository and running commands after extraction |
 | Root and dependency `register_toolchains` labels and `:all` patterns, Linux x86-64 constraints, `ToolchainInfo` and `ctx.toolchains` | Recursive toolchain patterns and cross-compilation |
@@ -762,6 +762,12 @@ both tools in separate Git worktrees. It compares paths, file types, executable
 bits and exact bytes. Examples include a [JavaScript expense reporter](integration/testdata/expenses),
 [Ruby site generator](integration/testdata/site), [translation compiler](integration/testdata/locales)
 and [reproducible ZIP packager](integration/testdata/release).
+
+`repository_ctx.which()` and named repository commands search absolute
+directories in `FAZEL_TOOL_PATH` (or `PATH` when unset). Analysis checks
+the selected path and executable bytes again on reuse, including previously
+missing programs. The [Aspect telemetry integration](integration/registry_test.go)
+loads the upstream 0.5.2 extension with uploads disabled and runs a formatter.
 
 ## How cache reuse works
 

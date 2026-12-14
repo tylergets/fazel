@@ -1,0 +1,161 @@
+package build
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"fazel/internal/cache"
+	"go.starlark.net/starlark"
+)
+
+// Keep declared environment entries enumerable. Direct lookups of other
+// variables (including absent ones) become graph inputs on demand.
+type repoEnvironment struct {
+	*starlark.Dict
+	work *repoWork
+}
+
+func (env *repoEnvironment) Attr(name string) (starlark.Value, error) {
+	if name == "get" {
+		return starlark.NewBuiltin("get", env.work.getenv), nil
+	}
+	return env.Dict.Attr(name)
+}
+
+func (env *repoEnvironment) Get(key starlark.Value) (starlark.Value, bool, error) {
+	name, ok := starlark.AsString(key)
+	if !ok {
+		return nil, false, nil
+	}
+	env.work.dynamicInputs = true
+	env.work.a.graph.RepoEnv[name] = environmentKey(name)
+	value, found := os.LookupEnv(name)
+	return starlark.String(value), found, nil
+}
+
+type repoExecutable string
+
+func (p repoExecutable) Type() string          { return "path" }
+func (p repoExecutable) String() string        { return string(p) }
+func (p repoExecutable) Freeze()               {}
+func (p repoExecutable) Truth() starlark.Bool  { return true }
+func (p repoExecutable) Hash() (uint32, error) { return starlark.String(p).Hash() }
+func (p repoExecutable) AttrNames() []string   { return []string{"basename", "exists"} }
+func (p repoExecutable) Attr(name string) (starlark.Value, error) {
+	switch name {
+	case "basename":
+		return starlark.String(filepath.Base(string(p))), nil
+	case "exists":
+		return starlark.True, nil
+	}
+	return nil, nil
+}
+
+// Re-run the actual search on graph hits: a new executable in a directory
+// earlier on PATH changes the result without changing PATH itself.
+func findRepoTool(search, name, cacheDir string) (string, string, error) {
+	if name == "" || name == "." || name == ".." || strings.ContainsAny(name, "/\\\x00") {
+		return "", "", fmt.Errorf("expected a program name, got %q", name)
+	}
+	for _, dir := range filepath.SplitList(search) {
+		if !filepath.IsAbs(dir) {
+			continue
+		}
+		filename := filepath.Join(dir, name)
+		info, err := os.Stat(filename)
+		if err != nil || !info.Mode().IsRegular() || info.Mode()&0111 == 0 {
+			continue
+		}
+		digest, err := fileDigest(filename, info, cacheDir)
+		if err != nil {
+			return "", "", err
+		}
+		return filename, cache.Key("which", []string{filename, digest}), nil
+	}
+	return "", "", nil
+}
+
+func (w *repoWork) lookupTool(name string) (string, error) {
+	w.dynamicInputs = true
+	g := &w.a.graph
+	tool, digest, err := findRepoTool(repositoryToolPath(g.RepoEnv), name, w.a.cacheDir)
+	if err != nil {
+		return "", err
+	}
+	if g.RepoWhich == nil {
+		g.RepoWhich = map[string]string{}
+	}
+	g.RepoWhich[name] = digest
+	return tool, nil
+}
+
+func (w *repoWork) which(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+	var name string
+	if err := starlark.UnpackArgs(fn.Name(), args, kwargs, "program", &name); err != nil {
+		return nil, err
+	}
+	tool, err := w.lookupTool(name)
+	if tool == "" {
+		return starlark.None, err
+	}
+	return repoExecutable(tool), nil
+}
+
+// Workspace paths are read-only inputs, never destinations for file/delete.
+// Unlike labels, they may cross package boundaries or name directories.
+type workspacePath struct {
+	work *repoWork
+	name string
+}
+
+func (w *repoWork) workspacePath(name string) (workspacePath, error) {
+	if !validPath(name) || strings.HasPrefix(name, "external/") {
+		return workspacePath{}, fmt.Errorf("invalid workspace path %q", name)
+	}
+	return workspacePath{w, name}, nil
+}
+
+func (p workspacePath) Type() string { return "path" }
+func (p workspacePath) String() string {
+	name, _ := filepath.Abs(p.name)
+	return name
+}
+func (p workspacePath) Freeze()               {}
+func (p workspacePath) Truth() starlark.Bool  { return true }
+func (p workspacePath) Hash() (uint32, error) { return starlark.String(p.String()).Hash() }
+func (p workspacePath) AttrNames() []string   { return []string{"basename", "exists", "get_child"} }
+func (p workspacePath) Attr(name string) (starlark.Value, error) {
+	switch name {
+	case "basename":
+		return starlark.String(filepath.Base(p.String())), nil
+	case "exists":
+		if p.name == "" {
+			return starlark.True, nil
+		}
+		_, err := os.Stat(p.name)
+		if err != nil && !os.IsNotExist(err) {
+			return nil, err
+		}
+		p.work.dynamicInputs = true
+		g := &p.work.a.graph
+		if g.RepoExists == nil {
+			g.RepoExists = map[string]bool{}
+		}
+		g.RepoExists[p.name] = err == nil
+		return starlark.Bool(err == nil), nil
+	case "get_child":
+		return starlark.NewBuiltin(name, func(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+			var child string
+			if err := starlark.UnpackArgs(name, args, kwargs, "child_path", &child); err != nil {
+				return nil, err
+			}
+			if !validPath(child) {
+				return nil, fmt.Errorf("invalid child path %q", child)
+			}
+			return p.work.workspacePath(filepath.Join(p.name, child))
+		}), nil
+	}
+	return nil, nil
+}

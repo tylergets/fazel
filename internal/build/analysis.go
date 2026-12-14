@@ -85,6 +85,8 @@ type graph struct {
 	Repositories repositories      // an empty map still requires module and environment validation
 	RepoEnv      map[string]string `json:",omitempty"`
 	RepoTools    map[string]string `json:",omitempty"`
+	RepoWhich    map[string]string `json:",omitempty"`
+	RepoExists   map[string]bool   `json:",omitempty"`
 	MissingFiles map[string]bool   `json:",omitempty"`
 	Registry     map[string]string `json:",omitempty"`
 	Packages     map[string]string // empty digest means a checked non-package directory
@@ -328,6 +330,20 @@ func (a *analyzer) matches(g graph, observed map[string]string) bool {
 				return false
 			}
 		}
+		for name, want := range g.RepoWhich {
+			_, got, err := findRepoTool(repositoryToolPath(g.RepoEnv), name, a.cacheDir)
+			if err != nil || got != want {
+				return false
+			}
+		}
+		for name, exists := range g.RepoExists {
+			if !validPath(name) {
+				return false
+			}
+			if _, err := os.Stat(name); (err == nil) != exists || err != nil && !os.IsNotExist(err) {
+				return false
+			}
+		}
 		if len(g.Registry) != 0 {
 			_, builtin := g.Modules["external/bazel_tools/MODULE.bazel"]
 			if builtin != (bazelToolsRoot() != "") {
@@ -447,7 +463,7 @@ func analyze(targets []string, store cache.Store, stats *Stats, opts Options) (g
 	if err != nil {
 		return graph{}, err
 	}
-	keyParts := []string{"graph-v48", runtime.GOOS, runtime.GOARCH, version, opts.Mode, opts.Command, os.Getenv("FAZEL_SCRIPT_SHELL"), ignoreDigest}
+	keyParts := []string{"graph-v49", runtime.GOOS, runtime.GOARCH, version, opts.Mode, opts.Command, os.Getenv("FAZEL_SCRIPT_SHELL"), ignoreDigest}
 	// Worktrees often build identical labels with different SDK versions.
 	// Keep their analysis records side by side rather than overwriting the
 	// last graph whenever a checkout changes the root module.
