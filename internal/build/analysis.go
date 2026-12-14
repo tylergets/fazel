@@ -203,6 +203,7 @@ type analyzer struct {
 	selected map[label]starlark.Value
 	opts     Options
 	settings starlark.StringDict
+	platform map[label]label // constraint setting -> value; nil for the default host
 	vars     *starlark.Dict
 	config   starlark.Value
 	java     *javaToolchain
@@ -713,6 +714,9 @@ func (a *analyzer) resolve(l label, from string) (target, error) {
 	// Apply a rule transition exactly once on the incoming edge. Its own
 	// implementation and all outgoing attributes see the resulting settings.
 	if r != nil && r.custom != nil && r.custom.cfg != nil {
+		if err := a.transitionLabels(l.pkg, r.custom, r.custom.incoming); err != nil {
+			return target{}, fmt.Errorf("%s: %w", l, err)
+		}
 		branches, err := a.transition(r.custom.cfg, r.custom.incoming, true)
 		if err != nil {
 			return target{}, fmt.Errorf("%s: %w", l, err)
@@ -894,7 +898,7 @@ func (a *analyzer) resolveRule(l label, r *rule) (target, error) {
 		}
 	}
 	switch r.kind {
-	case "constraint_setting", "toolchain_type":
+	case "constraint_setting", "toolchain_type", "platform":
 		return target{}, nil
 	case "constraint_value":
 		info := starlarkstruct.FromStringDict(constraintValueInfo, starlark.StringDict{"label": labelValue{l}})
@@ -929,6 +933,9 @@ func (a *analyzer) resolveRule(l label, r *rule) (target, error) {
 	case "cc_binary", "cc_library", "cc_test":
 		if a.cpu() != "k8" {
 			return target{}, fmt.Errorf("no C++ toolchain for CPU %s", a.cpu())
+		}
+		if a.platform != nil && !a.targetCompatible(l.pkg, []string{"@platforms//cpu:x86_64", "@platforms//os:linux"}) {
+			return target{}, fmt.Errorf("no local C++ toolchain for platform %s", a.settings[platformsOption])
 		}
 		hdrs, err := get(append(r.cc.hdrs, r.cc.textual...), false)
 		if err != nil {

@@ -59,6 +59,7 @@ type rule struct {
 	java                                             *javaAttrs
 	proto                                            *protoAttrs
 	custom                                           *customRule
+	platform                                         *platformAttrs
 	toolchainType                                    string
 	targetSettings                                   stringList
 	outputGroup                                      string
@@ -657,9 +658,8 @@ func (p *loader) declare(_ *starlark.Thread, fn *starlark.Builtin, args starlark
 	params := []any{"name", &r.name}
 	switch r.kind {
 	case "platform":
-		var constraints, parents labelList
-		params = append(params, "constraint_values?", &constraints, "parents?", &parents)
-		r.selectErr = fmt.Errorf("custom platforms are unsupported")
+		r.platform = new(platformAttrs)
+		params = append(params, "constraint_values?", &r.platform.values, "parents?", &r.platform.parents)
 	case "starlark_doc_extract":
 		var deps, symbols stringList
 		params = append(params, "src", &r.actual, "deps?", &deps, "symbol_names?", &symbols)
@@ -771,7 +771,7 @@ func (p *loader) declare(_ *starlark.Thread, fn *starlark.Builtin, args starlark
 	if linkshared != nil && linkshared.Truth() {
 		r.selectErr = fmt.Errorf("linkshared is unsupported")
 	}
-	if r.kind != "toolchain" && !compatible(r.targetConstraints) {
+	if r.kind != "toolchain" && !p.a.targetCompatible(p.pkg, r.targetConstraints) {
 		r.selectErr = fmt.Errorf("incompatible target constraints %v", r.targetConstraints)
 	}
 	if neverlink != nil {
@@ -830,7 +830,7 @@ func (p *loader) condition(l label) (bool, error) {
 	var seen map[label]bool
 	for {
 		if repo, pkg := splitRepository(l.pkg); repo == "platforms" || repo == "platforms~" || repo == "platforms+" {
-			return platformMatches("@platforms//" + pkg + ":" + l.name), nil
+			return p.a.targetMatches(p.pkg, "@platforms//"+pkg+":"+l.name), nil
 		}
 		conditions, rules := p.conditions, p.rules
 		if l.pkg != p.pkg {
@@ -867,10 +867,12 @@ func (p *loader) condition(l label) (bool, error) {
 			return false, fmt.Errorf("%w %s", errForwardCondition, l)
 		}
 		if r != nil && r.kind == "constraint_value" {
-			// The host platform has no explicit value for custom settings.
 			setting, err := p.a.parseLabel(l.pkg, r.actual)
 			if err != nil {
 				return false, err
+			}
+			if selected, ok := p.a.platform[setting]; ok {
+				return selected == l, nil
 			}
 			if setting.pkg != l.pkg {
 				f, err := p.a.load(setting.pkg)
@@ -1056,9 +1058,7 @@ func (p *loader) builtin(thread *starlark.Thread, fn *starlark.Builtin, args sta
 				}
 			}
 		}
-		for _, c := range constraints {
-			match = match && platformMatches(c)
-		}
+		match = match && p.a.targetCompatible(p.pkg, constraints)
 		p.conditions[name] = configCondition{match: match, flags: tests}
 	case "select":
 		var choices *starlark.Dict
@@ -1117,8 +1117,10 @@ func (p *loader) choose(choices *starlark.Dict, msg string) (starlark.Value, err
 			fallback = item[1]
 			continue
 		}
-		match := platformMatches(key)
-		if !strings.HasPrefix(key, "@platforms//") {
+		var match bool
+		if strings.HasPrefix(key, "@platforms//") {
+			match = p.a.targetMatches(p.pkg, key)
+		} else {
 			l := resolved.label
 			var err error
 			if !isLabel {

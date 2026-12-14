@@ -543,7 +543,7 @@ func (p *loader) defineRule(thread *starlark.Thread, _ *starlark.Builtin, args s
 			c.values["size"], c.values["timeout"] = starlark.String(size), starlark.String(timeout)
 			c.values["flaky"], c.values["local"] = starlark.Bool(flaky), starlark.Bool(local)
 		}
-		if len(environments) > 0 || !compatible(execConstraints) || !compatible(r.execConstraints) || !compatible(r.targetConstraints) {
+		if len(environments) > 0 || !compatible(execConstraints) || !compatible(r.execConstraints) || !p.a.targetCompatible(p.pkg, r.targetConstraints) {
 			r.selectErr = fmt.Errorf("incompatible rule constraints")
 		} else if err := checkFeatures(features, nil); err != nil {
 			r.selectErr = err
@@ -766,6 +766,28 @@ type textAction struct {
 	Substitutions [][2]string `json:",omitempty"`
 }
 
+// Transitions see Labels before dependency resolution. In particular,
+// str(attr.target_platform) must retain the caller's BUILD package even
+// when the transition comes from an external .bzl.
+func (a *analyzer) transitionLabels(pkg string, c *customRule, attrs starlark.StringDict) error {
+	for key := range c.inputs {
+		text, ok := starlark.AsString(attrs[key])
+		if !ok {
+			continue
+		}
+		from := pkg
+		if strings.HasPrefix(key, "_") {
+			from = c.defPkg
+		}
+		dep, err := a.parseLabelMode(from, text, true)
+		if err != nil {
+			return err
+		}
+		attrs[key] = labelValue{dep}
+	}
+	return nil
+}
+
 func (a *analyzer) resolveCustom(l label, r *rule) (target, error) {
 	c := r.custom
 	if len(c.deferred) != 0 {
@@ -788,6 +810,9 @@ func (a *analyzer) resolveCustom(l label, r *rule) (target, error) {
 	for _, in := range c.inputs {
 		if in.cfg != nil {
 			raw = maps.Clone(c.values)
+			if err := a.transitionLabels(l.pkg, c, raw); err != nil {
+				return target{}, err
+			}
 			split = starlark.StringDict{}
 			break
 		}

@@ -65,8 +65,7 @@ func (c *ruleContext) Attr(name string) (starlark.Value, error) {
 			if !ok {
 				return nil, fmt.Errorf("expected constraint label")
 			}
-			repo, pkg := splitRepository(l.pkg)
-			return starlark.Bool(platformMatches("@" + strings.TrimSuffix(repo, "~") + "//" + pkg + ":" + l.name)), nil
+			return starlark.Bool(c.actions.analyzer.targetMatches(c.actions.owner.pkg, l.String())), nil
 		}), nil
 	case "expand_make_variables":
 		return starlark.NewBuiltin(name, c.actions.expandMakeVariables), nil

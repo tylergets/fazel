@@ -14,8 +14,9 @@ import (
 )
 
 const (
-	cpuOption     = "//command_line_option:cpu"
-	testArgOption = "//command_line_option:test_arg"
+	cpuOption       = "//command_line_option:cpu"
+	platformsOption = "//command_line_option:platforms"
+	testArgOption   = "//command_line_option:test_arg"
 )
 
 var noneTransition = &transition{Struct: record("none_transition", nil)}
@@ -138,6 +139,11 @@ func (a *analyzer) cpu() string {
 func (a *analyzer) targetCPU() string {
 	cpu := a.cpu()
 	if cpu == "k8" && strings.HasPrefix(a.bazelVersion, "9.") {
+		if a.platform != nil {
+			if value, ok := a.platform[cpuConstraint]; ok {
+				return value.name
+			}
+		}
 		return "x86_64"
 	}
 	return cpu
@@ -147,6 +153,8 @@ func (a *analyzer) settingDefault(key string) (starlark.Value, error) {
 	switch key {
 	case cpuOption:
 		return starlark.String("k8"), nil
+	case platformsOption:
+		return starlark.NewList([]starlark.Value{labelValue{hostPlatform}}), nil
 	case testArgOption:
 		return starlark.NewList(nil), nil
 	}
@@ -258,7 +266,12 @@ func (a *analyzer) transition(t *transition, attrs starlark.StringDict, incoming
 			if err != nil {
 				return nil, err
 			}
-			if settingKind(value) != settingKind(def) {
+			if key == platformsOption {
+				value, err = a.platformOption(value)
+				if err != nil {
+					return nil, err
+				}
+			} else if settingKind(value) != settingKind(def) {
 				return nil, fmt.Errorf("%s: expected %s, got %s", key, settingKind(def), value)
 			}
 			if key == cpuOption && !validRepo(string(value.(starlark.String))) {
@@ -271,7 +284,11 @@ func (a *analyzer) transition(t *transition, attrs starlark.StringDict, incoming
 				next[key] = value
 			}
 		}
-		branches = append(branches, branch{item[0], a.configured(next)})
+		cfg, err := a.configured(next)
+		if err != nil {
+			return nil, err
+		}
+		branches = append(branches, branch{item[0], cfg})
 	}
 	// Bazel's SplitDependencyComparator orders configured dependencies by
 	// mnemonic, not by the keys or insertion order of the returned dict.
@@ -320,7 +337,7 @@ func matchSetting(v starlark.Value, want string) (bool, error) {
 
 // OutputPathMnemonicComputer fingerprints sorted, length-prefixed changes
 // from the baseline. CPU is already encoded in the directory name.
-func (a *analyzer) configured(settings starlark.StringDict) *analyzer {
+func (a *analyzer) configured(settings starlark.StringDict) (*analyzer, error) {
 	if a.configs == nil {
 		a.configs = map[string]*analyzer{a.binPrefix(): a}
 	}
@@ -338,6 +355,12 @@ func (a *analyzer) configured(settings starlark.StringDict) *analyzer {
 			var args stringList
 			args.Unpack(settings[key])
 			value = "[" + strings.Join(args, ", ") + "]"
+		} else if key == platformsOption {
+			platform := settings[key].(*starlark.List).Index(0).(labelValue)
+			value = "[" + platform.String() + "]"
+			if repo, _ := splitRepository(platform.pkg); repo == "" {
+				value = "[" + platform.label.String() + "]"
+			}
 		}
 		option := key + "=" + value
 		encoded = binary.AppendUvarint(encoded, uint64(len(option)))
@@ -349,10 +372,18 @@ func (a *analyzer) configured(settings starlark.StringDict) *analyzer {
 	}
 	prefix := dir + "/bin/"
 	if cfg := a.configs[prefix]; cfg != nil {
-		return cfg
+		return cfg, nil
 	}
 	cfg := newAnalyzer(a.analysisState, a.opts)
 	cfg.settings, cfg.prefix = settings, prefix
+	if value := settings[platformsOption]; value != nil {
+		l := value.(*starlark.List).Index(0).(labelValue)
+		var err error
+		cfg.platform, err = a.base.platformConstraints(l.label, map[label]bool{})
+		if err != nil {
+			return nil, err
+		}
+	}
 	a.configs[prefix] = cfg
-	return cfg
+	return cfg, nil
 }

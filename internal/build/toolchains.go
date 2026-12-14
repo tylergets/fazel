@@ -385,7 +385,7 @@ candidate:
 		if err != nil {
 			return nil, err
 		}
-		if !compatible(rule.execConstraints) || !compatible(rule.targetConstraints) {
+		if !compatible(rule.execConstraints) || !a.targetCompatible(l.pkg, rule.targetConstraints) {
 			continue
 		}
 		if typ != want {

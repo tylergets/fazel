@@ -17,9 +17,13 @@ func TestSplitSettings(t *testing.T) {
 flag(name = "flag", build_setting_default = False)
 names(name = "names", build_setting_default = [])
 count(name = "count", build_setting_default = 7)
+constraint_setting(name = "tier")
+constraint_value(name = "server", constraint_setting = ":tier")
+platform(name = "base", constraint_values = [":server"])
+platform(name = "worker", parents = [":base"])
 config_setting(name = "selected", flag_values = {":names": "b", ":flag": "true"})
 info(name = "info", flag = ":flag", names = ":names", count = ":count",
-    selected = select({":selected": "yes", "//conditions:default": "no"}))
+    selected = select({":selected": "yes", ":server": "server", "//conditions:default": "no"}))
 collect(name = "report", dep = ":info")`,
 		"defs.bzl": `Info = provider(fields = ["value"])
 def _value(ctx):
@@ -34,15 +38,19 @@ info = rule(implementation = _info, attrs = {
     "flag": attr.label(), "count": attr.label(), "names": attr.label(), "selected": attr.string(),
 })
 def _split(settings, attr):
-    return {k: {"//:flag": b, "//:names": n, "//:count": c, "//command_line_option:cpu": cpu}
+    platforms = "//command_line_option:platforms"
+    if type(settings[platforms][0]) != "Label":
+        fail("expected platform Label")
+    return {k: {"//:flag": b, "//:names": n, "//:count": c, "//command_line_option:cpu": cpu,
+                platforms: ["//:worker"] if k == "worker" else settings[platforms]}
             for k, b, n, c, cpu in [
                 ("bool", True, [], 7, "k8"), ("int", False, [], 1, "k8"),
                 ("list", False, ["a", "b"], 7, "k8"), ("cpu", False, [], 7, "x86"),
                 ("default", False, [], 7, "k8"), ("combined", True, ["x", "b"], 5, "arm"),
-                ("duplicate", True, [], 7, "k8"),
+                ("duplicate", True, [], 7, "k8"), ("worker", False, [], 7, "k8"),
             ]}
-variants = transition(implementation = _split, inputs = [],
-    outputs = ["//:flag", "//:count", "//:names", "//command_line_option:cpu"])
+variants = transition(implementation = _split, inputs = ["//command_line_option:platforms"],
+    outputs = ["//:flag", "//:count", "//:names", "//command_line_option:cpu", "//command_line_option:platforms"])
 def _collect(ctx):
     out = ctx.actions.declare_file("result")
     ctx.actions.write(out, "".join([k + " " + v[Info].value + "\n" for k, v in ctx.split_attr.dep.items()]))

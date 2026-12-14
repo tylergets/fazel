@@ -18,6 +18,10 @@ import (
 func TestJSRunBinary(t *testing.T) {
 	s := setup(t)
 	p := vitestProject
+	module, err := os.ReadFile(filepath.Join(os.Getenv(p.src), "MODULE.bazel"))
+	if err != nil {
+		t.Fatal(err)
+	}
 	build, err := os.ReadFile(filepath.Join(os.Getenv(p.src), "BUILD"))
 	if err != nil {
 		t.Fatal(err)
@@ -25,7 +29,23 @@ func TestJSRunBinary(t *testing.T) {
 	checkout := func() string {
 		dir := p.checkout(t)
 		writeWorkspace(t, dir, map[string]string{
-			"BUILD": strings.ReplaceAll(string(build), `data = [":lib",`, `data = ["//architect/datum:main_types", ":lib",`),
+			"MODULE.bazel": string(module) + "\nbazel_dep(name = \"platforms\", version = \"1.1.0\")\n",
+			"BUILD":        strings.ReplaceAll(string(build), `data = [":lib",`, `data = ["//architect/datum:main_types", "//architect/composer/concept_sdk:file_runtime", ":lib",`),
+			"architect/composer/concept_sdk/BUILD": `load("@libtools//lib:transitions.bzl", "platform_transition_filegroup")
+constraint_setting(name = "environment")
+constraint_value(name = "worker", constraint_setting = ":environment")
+platform(name = "runtime", constraint_values = ["@platforms//os:linux", "@platforms//cpu:x86_64", ":worker"])
+genrule(
+    name = "generate",
+    outs = ["selected.txt"],
+    cmd = select({
+        ":worker": "echo worker $(BINDIR) > $@",
+        "//conditions:default": "echo host > $@",
+    }),
+)
+platform_transition_filegroup(name = "file_runtime_build", target_platform = ":runtime", srcs = [":generate"])
+genrule(name = "file_runtime", srcs = [":file_runtime_build"], outs = ["runtime.txt"],
+        cmd = "cat $< > $@", visibility = ["//visibility:public"])`,
 			"architect/datum/BUILD": `load("@aspect_rules_js//js:defs.bzl", "js_binary", "js_library", "js_run_binary")
 load("@libtools//lib:output_files.bzl", "output_files")
 js_binary(name = "generator", entry_point = "generate.mjs")
@@ -50,13 +70,27 @@ const [src, out] = process.argv.slice(2);
 writeFileSync(process.env.JS_BINARY__EXECROOT + "/" + out,
     "export type " + readFileSync(src, "utf8").trim() + " = string;\n");`,
 			"case0.test.js": `test("declaration", () => expect(require("node:fs").readFileSync(
-    "architect/datum/main.d.ts", "utf8")).toBe("export type Datum = string;\n"));`,
+    "architect/datum/main.d.ts", "utf8")).toBe("export type Datum = string;\n"));
+test("runtime", () => expect(require("node:fs").readFileSync(
+    "architect/composer/concept_sdk/runtime.txt", "utf8")).toMatch(/^worker bazel-out\/k8-fastbuild-ST-/));`,
 		})
 		return dir
 	}
+	products := func(dir, prefix string) map[string]fingerprint {
+		t.Helper()
+		result := viteProducts(t, dir, prefix)
+		dirs, err := filepath.Glob(filepath.Join(dir, prefix+"-out/k8-fastbuild-ST-*/bin"))
+		if err != nil || len(dirs) != 1 {
+			t.Fatalf("expected one transitioned runtime configuration, got %v: %v", dirs, err)
+		}
+		for name, file := range p.scan(t, dirs[0], dir) {
+			result["bazel-out/"+filepath.Base(filepath.Dir(dirs[0]))+"/bin/"+name] = file
+		}
+		return result
+	}
 	oracle := checkout()
 	run(t, oracle, os.Getenv("BAZEL_9"), bazel9Args(t.TempDir(), "test", append([]string{"--jobs=8"}, p.targets...)...)...)
-	want := viteProducts(t, oracle, "bazel")
+	want := products(oracle, "bazel")
 	local := t.TempDir()
 	targets := append([]string{"--repository_disable_download"}, p.targets...)
 	for _, version := range []string{"", "9.3.3"} {
@@ -69,7 +103,7 @@ writeFileSync(process.env.JS_BINARY__EXECROOT + "/" + out,
 			}
 		}
 		if version != "" {
-			got := viteProducts(t, dir, "fazel")
+			got := products(dir, "fazel")
 			compareProducts(t, want, got)
 			compareProducts(t, got, want)
 		}
@@ -84,7 +118,7 @@ writeFileSync(process.env.JS_BINARY__EXECROOT + "/" + out,
 	if !st.Hit || st.Executed != 0 || st.Evaluations != 0 {
 		t.Fatalf("fresh worker: %+v", st)
 	}
-	compareProducts(t, want, viteProducts(t, dir, "fazel"))
+	compareProducts(t, want, products(dir, "fazel"))
 	t.Logf("eight tests passed in both modes, %d Bazel products matched; fresh worker: %+v", len(want), st)
 	writeWorkspace(t, dir, map[string]string{"architect/datum/name.txt": "Edited\n"})
 	st = s.build(t, dir, worker, targets...)
