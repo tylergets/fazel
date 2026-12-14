@@ -48,6 +48,7 @@ type Stats struct {
 
 type artifact struct {
 	data     []byte
+	treeKey  string
 	mode     os.FileMode
 	digest   string
 	producer *task

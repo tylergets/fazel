@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/binary"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -127,14 +128,15 @@ func (e *executor) execute(ctx context.Context, a *action, stageJobs int) (bool,
 			if !a.Directory {
 				dest.Path, dest.Mode = outputPath(name), out.mode
 			}
-			if len(out.producer.children) != 0 {
+			if a.Directory || len(out.producer.children) != 0 {
 				dest.Digest = &out.digest
 			}
 		}
-		if data, ok := store.GetOutput(key, dest); ok {
-			if a.Directory {
-				return true, e.publishTree(a.Outputs[0], data, true)
+		if a.Directory {
+			if ok, err := e.restoreTree(a.Outputs[0], key, store, dest); ok || err != nil {
+				return ok, err
 			}
+		} else if data, ok := store.GetOutput(key, dest); ok {
 			if data == nil {
 				return true, nil // streamed directly to the output path
 			}
@@ -202,7 +204,7 @@ func (e *executor) execute(ctx context.Context, a *action, stageJobs int) (bool,
 		if dest != nil {
 			store.PutWithDigest(key, data, dest.Digest)
 		}
-		return false, e.publishTree(name, data, false)
+		return false, e.publishTree(name, key, data, false)
 	}
 	if manifest != "" {
 		mask, err := a.dependencies(dir)
@@ -374,7 +376,21 @@ func (e *executor) stageInput(dir, name string, seen map[string]bool) error {
 			if err := os.Mkdir(p, 0755); err != nil {
 				return err
 			}
-			return unpackTree(p, in.data)
+			if in.treeKey != "" {
+				// Only a downstream miss needs a private staged copy. Verify
+				// the actual payload rather than trusting a writable checkout.
+				var digest string
+				dest := cache.Output{Digest: &digest, Unpack: func(src io.Reader) error { return unpackTree(p, src) }}
+				data, ok := (cache.Store{Dir: e.store.Dir}).GetOutput(in.treeKey, &dest)
+				if !ok || digest != in.digest {
+					return fmt.Errorf("%s changed during the build", name)
+				}
+				if data == nil {
+					return nil
+				}
+				return unpackTree(p, bytes.NewReader(data))
+			}
+			return unpackTree(p, bytes.NewReader(in.data))
 		}
 		if e.local && in.producer != nil {
 			return in.stageVerified(outputPath(name), p)

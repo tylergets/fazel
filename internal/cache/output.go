@@ -10,12 +10,14 @@ import (
 	"sync"
 )
 
-// Output describes one action payload. Leave Path empty for an encoded
-// tree: return the bytes and compute Digest without streaming to a file.
+// Output describes one action payload. Large records can stream directly
+// to Path or through Unpack. Unpack must use a private destination: it may
+// be retried and its result is only verified once GetOutput succeeds.
 type Output struct {
 	Path   string
 	Mode   os.FileMode
 	Digest *string
+	Unpack func(io.Reader) error
 }
 
 func (s Store) local(key string, dest *Output) ([]byte, bool) {
@@ -32,6 +34,21 @@ func (s Store) local(key string, dest *Output) ([]byte, bool) {
 	// digest and record checksum together when restoring a local build.
 	if dest != nil && dest.Path != "" && info.Size()-sha256.Size >= 64<<10 {
 		return nil, dest.restore(f, key, info.Size()-sha256.Size)
+	}
+	if dest != nil && dest.Unpack != nil && info.Size()-sha256.Size >= StreamThreshold {
+		var want [sha256.Size]byte
+		if _, err := io.ReadFull(f, want[:]); err != nil {
+			return nil, false
+		}
+		h := sha256.New()
+		body := io.LimitedReader{R: f, N: info.Size() - sha256.Size}
+		if err := dest.Unpack(io.TeeReader(&body, h)); err != nil || body.N != 0 {
+			return nil, false
+		}
+		if dest.Digest != nil {
+			*dest.Digest = hex.EncodeToString(h.Sum(nil))
+		}
+		return nil, bytes.Equal(bindKey(h, key), want[:])
 	}
 	data := make([]byte, info.Size())
 	if _, err := io.ReadFull(f, data); err != nil || !valid(key, data, dest) {

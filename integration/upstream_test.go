@@ -775,8 +775,7 @@ bin.oxfmt_binary(
 // A patched dependency takes a different rules_js path: npm translates
 // labels relative to the lockfile, patches the expanded repository and
 // uses the copy_directory toolchain instead of extracting a tarball.
-func TestPatchedVite(t *testing.T) {
-	s := setup(t)
+func patchedViteFixture(t testing.TB) func() string {
 	p := vitestProject
 	t.Setenv("ASPECT_TOOLS_TELEMETRY_ENDPOINT", "")
 	t.Setenv("DO_NOT_TRACK", "1")
@@ -797,7 +796,17 @@ ts = use_extension("@aspect_rules_ts//ts:extensions.bzl", "ext", dev_dependency 
 ts.deps(ts_version_from = "//:ts-version.json")
 use_repo(ts, "npm_typescript")
 `
-	const patch = `--- a/package.json
+	return func() string {
+		dir := p.checkout(t)
+		read := func(name string) string {
+			data, err := os.ReadFile(filepath.Join(dir, name))
+			if err != nil {
+				t.Fatal(err)
+			}
+			return string(data)
+		}
+		writeWorkspace(t, dir, map[string]string{
+			"3rdparty/vite/vite.patch": `--- a/package.json
 +++ b/package.json
 @@ -3,7 +3,7 @@
    "version": "7.3.8",
@@ -808,17 +817,7 @@ use_repo(ts, "npm_typescript")
    "description": "Native-ESM powered web dev build tool",
    "bin": {
      "vite": "bin/vite.js"
-`
-	checkout := func() string {
-		dir := p.checkout(t)
-		read := func(name string) string {
-			data, err := os.ReadFile(filepath.Join(dir, name))
-			if err != nil {
-				t.Fatal(err)
-			}
-			return string(data)
-		}
-		writeWorkspace(t, dir, map[string]string{
+`,
 			// Registration loads rules_venv and the rules_python extension
 			// even though the JavaScript targets never select this runner.
 			"tools/python/BUILD.bazel": `load("@rules_venv//python:defs.bzl", "py_binary")
@@ -839,7 +838,6 @@ py_binary(name = "builder", srcs = ["builder.py"])`,
 			"tools/arduino/builder.py": `print("unused")`,
 			"tf.patch":                 tfPatch,
 			"3rdparty/vite/BUILD":      `exports_files(["vite.patch"])`,
-			"3rdparty/vite/vite.patch": patch,
 			"tools/test/defs.bzl":      strings.Replace(read("tools/test/defs.bzl"), "js_test(", `js_test(exec_properties = {"Pool": "linux", "cpu": "2"},`, 1),
 			"ts-version.json":          `{"devDependencies":{"typescript":"7.0.2"}}`,
 			"MODULE.bazel": strings.Replace(read("MODULE.bazel"), `pnpm_lock = "//:pnpm-lock.yaml"`,
@@ -860,17 +858,24 @@ ts_project(name = "compile", srcs = ["src/add.ts"], tsconfig = "tsconfig.json", 
 		}
 		return dir
 	}
+}
+
+func viteProducts(t testing.TB, dir, prefix string) map[string]fingerprint {
+	main := vitestProject.scan(t, filepath.Join(dir, prefix+"-bin"), dir)
+	const exec = "k8-opt-exec/bin"
+	for name, file := range vitestProject.scan(t, filepath.Join(dir, prefix+"-out", exec), dir) {
+		main["bazel-out/"+exec+"/"+name] = file
+	}
+	return main
+}
+
+func TestPatchedVite(t *testing.T) {
+	s := setup(t)
+	p := vitestProject
+	checkout := patchedViteFixture(t)
 	oracle := checkout()
 	run(t, oracle, os.Getenv("BAZEL_9"), bazel9Args(t.TempDir(), "test", append([]string{"--jobs=8", "--repo_env=DO_NOT_TRACK=1", "--repo_env=ASPECT_TOOLS_TELEMETRY_ENDPOINT="}, p.targets...)...)...)
-	products := func(dir, prefix string) map[string]fingerprint {
-		main := p.scan(t, filepath.Join(dir, prefix+"-bin"), dir)
-		const exec = "k8-opt-exec/bin"
-		for name, file := range p.scan(t, filepath.Join(dir, prefix+"-out", exec), dir) {
-			main["bazel-out/"+exec+"/"+name] = file
-		}
-		return main
-	}
-	want := products(oracle, "bazel")
+	want := viteProducts(t, oracle, "bazel")
 	// Exercise rules_go's offline fallback for unselected SDKs on every
 	// worker, matching the oracle's --repository_disable_download.
 	targets := append([]string{"--repository_disable_download"}, p.targets...)
@@ -885,7 +890,7 @@ ts_project(name = "compile", srcs = ["src/add.ts"], tsconfig = "tsconfig.json", 
 			}
 		}
 		if version != "" {
-			got := products(dir, "fazel")
+			got := viteProducts(t, dir, "fazel")
 			compareProducts(t, want, got)
 			compareProducts(t, got, want)
 		}
@@ -900,8 +905,13 @@ ts_project(name = "compile", srcs = ["src/add.ts"], tsconfig = "tsconfig.json", 
 	if st := s.build(t, dir, local, append([]string{"--remote-cache=" + remote.URL}, targets...)...); !st.Hit || st.Executed != 0 {
 		t.Fatalf("fresh worker: %+v", st)
 	}
-	compareProducts(t, want, products(dir, "fazel"))
-	writeWorkspace(t, dir, map[string]string{"3rdparty/vite/vite.patch": strings.Replace(patch, "Patched Vite", "Edited Vite", 1)})
+	compareProducts(t, want, viteProducts(t, dir, "fazel"))
+	const patch = "3rdparty/vite/vite.patch"
+	data, err := os.ReadFile(filepath.Join(dir, patch))
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeWorkspace(t, dir, map[string]string{patch: strings.Replace(string(data), "Patched Vite", "Edited Vite", 1)})
 	st := s.build(t, dir, local, targets...)
 	got, err := os.ReadFile(filepath.Join(dir, "fazel-bin/node_modules/.aspect_rules_js/vite@7.3.8/node_modules/vite/package.json"))
 	if err != nil || !bytes.Contains(got, []byte("Edited Vite")) || st.Hit || st.Executed != 1 {
@@ -914,6 +924,22 @@ ts_project(name = "compile", srcs = ["src/add.ts"], tsconfig = "tsconfig.json", 
 	if err != nil || !bytes.Contains(got, []byte("a - b")) || !st.Hit || st.Executed != 2 {
 		t.Fatalf("TypeScript edit: %+v %s: %v", st, got, err)
 	}
+	// A fresh worktree can select a different compiler while keeping the
+	// same MODULE, BUILD and pnpm lock. Compare both configurations again.
+	dir, oracle = checkout(), checkout()
+	for _, w := range []string{dir, oracle} {
+		writeWorkspace(t, w, map[string]string{"ts-version.json": `{"devDependencies":{"typescript":"5.8.2"}}`})
+	}
+	run(t, oracle, os.Getenv("BAZEL_9"), bazel9Args(t.TempDir(), "build", p.targets...)...)
+	st = s.build(t, dir, local, targets...)
+	old := viteProducts(t, oracle, "bazel")
+	if st.Hit || st.Executed == 0 || len(old) == len(want) {
+		t.Fatalf("changed TypeScript version: %+v, %d products", st, len(old))
+	}
+	gotProducts := viteProducts(t, dir, "fazel")
+	compareProducts(t, old, gotProducts)
+	compareProducts(t, gotProducts, old)
+	t.Logf("TypeScript 5.8.2: %d products matched, %+v", len(old), st)
 }
 
 func TestVitestSDK(t *testing.T) {
@@ -972,6 +998,34 @@ func checkRulesJS(t *testing.T, p project, command string) {
 			if got, err := os.ReadFile(filepath.Join(dir, "fazel-bin/result.txt")); err != nil || string(got) != "9\n" {
 				t.Fatalf("linked JSONPath query: %q, %v", got, err)
 			}
+			// Damage a member of an already published large tree, keeping
+			// size, mtime and executable bits. A warm hit must repair it.
+			member := filepath.Join(dir, "fazel-bin/node_modules/typescript/lib/typescript.js")
+			info, err := os.Stat(member)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chmod(member, 0755); err != nil {
+				t.Fatal(err)
+			}
+			f, err := os.OpenFile(member, os.O_WRONLY, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = f.WriteAt([]byte("broken"), 0)
+			if closeErr := f.Close(); err != nil || closeErr != nil {
+				t.Fatal(err, closeErr)
+			}
+			if err := os.Chmod(member, info.Mode()); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chtimes(member, info.ModTime(), info.ModTime()); err != nil {
+				t.Fatal(err)
+			}
+			if st := s.build(t, dir, local, p.targets...); !st.Hit || st.Executed != 0 {
+				t.Fatalf("dirty SDK restore: %+v", st)
+			}
+			compareProducts(t, want, p.products(t, filepath.Join(dir, "fazel-bin")))
 			// Exercise separate execution trees and replacement of a dirty
 			// directory in an existing checkout, including stale members.
 			writeWorkspace(t, dir, map[string]string{"fazel-bin/node_modules/chalk/stale": "obsolete"})

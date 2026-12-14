@@ -43,6 +43,12 @@ func (s Store) path(key string) string {
 	return filepath.Join(s.Dir, version, key[:2], key[2:])
 }
 
+// RecordInfo identifies the local copy only. Replacing an action record
+// must also invalidate any local shortcuts for its materialized output.
+func (s Store) RecordInfo(key string) (os.FileInfo, error) {
+	return os.Lstat(s.path(key))
+}
+
 func (s Store) url(key string) string {
 	return strings.TrimRight(s.Remote, "/") + "/" + version + "/" + key
 }
