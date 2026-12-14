@@ -210,6 +210,10 @@ func (a *analyzer) newLoader(pkg string) *loader {
 		env[name] = &provider{key: name}
 	}
 	// Bazel 7 feature detection re-exports these globals without using them.
+	// rules_python detects py_internal via native.starlark_doc_extract.
+	env["py_internal"] = record("py_internal", starlark.StringDict{
+		"PackageSpecificationInfo": env["PackageSpecificationInfo"],
+	})
 	env["cc_proto_aspect"] = record("aspect", nil)
 	env["subrule"] = starlark.NewBuiltin("subrule", func(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 		var impl starlark.Callable
