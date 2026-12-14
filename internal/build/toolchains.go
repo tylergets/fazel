@@ -250,6 +250,11 @@ func (a *analyzer) findToolchain(r *resolver, want label) (starlark.Value, error
 		if i == 0 && want == (label{"external/bazel_tools/tools/sh", "toolchain_type"}) {
 			return record("ToolchainInfo", starlark.StringDict{"path": starlark.String(os.Getenv("FAZEL_SCRIPT_SHELL"))}), nil
 		}
+		// Bazel 9's built-in test toolchain constrains execution to the
+		// target platform and supplies an empty ToolchainInfo.
+		if i == 0 && r.separator == "+" && want == (label{"external/bazel_tools/tools/test", "default_test_toolchain_type"}) {
+			return record("ToolchainInfo", nil), nil
+		}
 	}
 	return nil, nil
 }

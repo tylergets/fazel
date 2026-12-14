@@ -1036,5 +1036,10 @@ func (p *loader) choose(choices *starlark.Dict, msg string) (starlark.Value, err
 }
 
 func platformMatches(key string) bool {
+	if rest, ok := strings.CutPrefix(key, "@@platforms~//"); ok {
+		key = "@platforms//" + rest
+	} else if strings.HasPrefix(key, "@@platforms//") {
+		key = key[1:]
+	}
 	return key == "@platforms//os:linux" || key == "@platforms//cpu:x86_64"
 }

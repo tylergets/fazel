@@ -132,6 +132,87 @@ http_archive(name="assets", urls=["https://example.invalid/%s"], strip_prefix="p
 	runBuild(sha256.Sum256(data), "gzip: invalid checksum")
 }
 
+func TestRuleExecutionConstraints(t *testing.T) {
+	s := setup(t)
+	dir, local := t.TempDir(), t.TempDir()
+	writeWorkspace(t, dir, map[string]string{
+		"MODULE.bazel": `bazel_dep(name="platforms", version="1.1.0")`,
+		"defs.bzl": `def _impl(ctx):
+    return []
+linux = rule(implementation=_impl, exec_compatible_with=[Label("@platforms//os:linux")])
+windows = rule(implementation=_impl, exec_compatible_with=["@platforms//os:windows"])`,
+		"BUILD": `load(":defs.bzl", "linux", "windows")
+linux(name="host", exec_compatible_with=["@platforms//cpu:x86_64"])
+linux(name="wrong_cpu", exec_compatible_with=["@platforms//cpu:aarch64"])
+windows(name="wrong_os", exec_compatible_with=["@platforms//cpu:x86_64"])`,
+	})
+	for _, version := range []string{"", "9.3.3"} {
+		t.Setenv("USE_BAZEL_VERSION", version)
+		s.build(t, dir, local, "//:host")
+		for _, target := range []string{"//:wrong_cpu", "//:wrong_os"} {
+			cmd := exec.CommandContext(t.Context(), s.binary, "build", "--cache-dir="+local, target)
+			cmd.Dir = dir
+			if log, err := cmd.CombinedOutput(); err == nil || !bytes.Contains(log, []byte("incompatible rule constraints")) {
+				t.Fatalf("%s: %s: %v", target, log, err)
+			}
+		}
+	}
+}
+
+// Exercise the official Buildifier binary, its generated http_file
+// repositories and the rule's host execution constraints in both modes.
+func TestBuildifier(t *testing.T) {
+	s := setup(t)
+	module, err := os.ReadFile(filepath.Join(os.Getenv(vitestSDKProject.src), "MODULE.base"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkout := func() string {
+		dir := vitestSDKProject.checkout(t)
+		writeWorkspace(t, dir, map[string]string{
+			"MODULE.bazel": string(bytes.Replace(module, []byte(`module(name = "demo")`), []byte(`module(name = "demo")
+bazel_dep(name = "buildifier_prebuilt", version = "10.3.0.1")
+single_version_override(module_name = "buildifier_prebuilt", patches = ["//:runner.patch"], patch_strip = 1)`), 1)),
+			"runner.patch": `--- a/runner.bash.template
++++ b/runner.bash.template
+@@ -1 +1 @@
+-#!/usr/bin/env bash
++#!` + os.Getenv("BAZEL_SH") + "\n",
+			"BUILD": `load("@buildifier_prebuilt//:rules.bzl", "buildifier")
+exports_files(["bash.patch", "runner.patch"])
+buildifier(name = "format", exclude_patterns = ["./BUILD", "./MODULE.bazel", "./tools/*"])`,
+			"fix.bzl": "X=[1,2,3]\n",
+		})
+		return dir
+	}
+	ref := checkout()
+	run(t, ref, os.Getenv("BAZEL_9"), bazel9Args(t.TempDir(), "run", "//:format")...)
+	want, err := os.ReadFile(filepath.Join(ref, "fix.bzl"))
+	if err != nil || string(want) != "X = [1, 2, 3]\n" {
+		t.Fatalf("Bazel Buildifier: %q: %v", want, err)
+	}
+	p := project{name: "Buildifier", count: 1}
+	products := p.products(t, filepath.Join(ref, "bazel-bin"))
+	local := t.TempDir()
+	for _, version := range []string{"", "9.3.3"} {
+		t.Setenv("USE_BAZEL_VERSION", version)
+		for _, warm := range []bool{false, true} {
+			dir := checkout()
+			log := run(t, dir, s.binary, "run", "--stats", "--cache-dir="+local, "//:format")
+			var st stats
+			if err := json.Unmarshal(log, &st); err != nil || st.Hit != warm || st.Restored != p.expectedHits(warm) {
+				t.Fatalf("warm=%v: %s: %v", warm, log, err)
+			}
+			if data, err := os.ReadFile(filepath.Join(dir, "fix.bzl")); err != nil || !bytes.Equal(data, want) {
+				t.Fatalf("Fazel Buildifier: %q: %v", data, err)
+			}
+			if version != "" {
+				compareProducts(t, products, p.products(t, filepath.Join(dir, "fazel-bin")))
+			}
+		}
+	}
+}
+
 // Load the actual Aspect extension before launching a workspace formatter.
 // Disable uploads independently of DO_NOT_TRACK, which the test toggles.
 func TestAspectTelemetry(t *testing.T) {

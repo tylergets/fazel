@@ -135,6 +135,11 @@ identical, so the Node action reuses its cached result.
 Together with the Bazel 7 suite, that covers **33 workloads and 3,589
 products per cache state**.
 
+`TestBuildifier` runs `//:format` with upstream `buildifier_prebuilt`
+10.3.0.1 and Buildifier 10.3.0. It checks the formatted bytes against
+Bazel 9.3.3 in both loader modes, including a fresh checkout with a warm
+cache. In Bazel 9 mode it also compares the generated launcher.
+
 Set `USE_BAZEL_VERSION=9.3.3` to select Bazel 9 module names, built-in
 module dependencies and `TARGET_CPU` expansion. Fazel defaults to 7.6.0.
 

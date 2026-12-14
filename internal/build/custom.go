@@ -1,6 +1,7 @@
 package build
 
 import (
+	"cmp"
 	"fmt"
 	"maps"
 	"path"
@@ -311,6 +312,7 @@ func (p *loader) defineRule(thread *starlark.Thread, _ *starlark.Builtin, args s
 	var provides *starlark.List
 	var toolchains toolchainRequirements
 	var fragments stringList
+	var execConstraints labelList
 	var cfg *transition
 	var setting *settingType
 	var initializer starlark.Callable
@@ -318,7 +320,7 @@ func (p *loader) defineRule(thread *starlark.Thread, _ *starlark.Builtin, args s
 	var groups *starlark.Dict
 	var outputs starlark.Value
 	if err := starlark.UnpackArgs("rule", args, kwargs, "implementation", &impl, "attrs?", &attrs, "doc?", &doc,
-		"initializer?", &initializer, "exec_groups?", &groups, "outputs?", &outputs, "subrules?", &subrules,
+		"initializer?", &initializer, "exec_groups?", &groups, "exec_compatible_with?", &execConstraints, "outputs?", &outputs, "subrules?", &subrules,
 		"cfg??", &cfg, "build_setting?", &setting,
 		"output_to_genfiles?", &genfiles, "toolchains?", &toolchains, "fragments?", &fragments,
 		"executable?", &executable, "test?", &test, "provides?", &provides); err != nil {
@@ -441,8 +443,8 @@ func (p *loader) defineRule(thread *starlark.Thread, _ *starlark.Builtin, args s
 		var licenses, features, environments stringList
 		params := make([]any, 0, 10+2*len(fields))
 		params = append(params, "name", &r.name, "visibility??", (*visibilityList)(&r.visibility), "tags??", &r.tags, "testonly??", &testonly, "applicable_licenses??", &licenses)
-		params = append(params, "compatible_with?", &environments, "exec_compatible_with?", &r.execConstraints,
-			"target_compatible_with?", &r.targetConstraints, "features?", &features)
+		params = append(params, "compatible_with?", &environments, "exec_compatible_with?", (*labelList)(&r.execConstraints),
+			"target_compatible_with?", (*labelList)(&r.targetConstraints), "features?", &features)
 		scope := "universal"
 		if setting != nil {
 			params = append(params, "build_setting_default", &c.setting, "scope?", &scope)
@@ -457,7 +459,6 @@ func (p *loader) defineRule(thread *starlark.Thread, _ *starlark.Builtin, args s
 		}
 		values := make([]starlark.Value, len(fields))
 		for i, f := range fields {
-			values[i] = f.def
 			if !strings.HasPrefix(f.name, "_") {
 				params = append(params, f.name+"??", &values[i])
 			}
@@ -494,7 +495,7 @@ func (p *loader) defineRule(thread *starlark.Thread, _ *starlark.Builtin, args s
 			c.values["size"], c.values["timeout"] = starlark.String(size), starlark.String(timeout)
 			c.values["flaky"], c.values["local"] = starlark.Bool(flaky), starlark.Bool(local)
 		}
-		if len(environments) > 0 || !compatible(r.execConstraints) || !compatible(r.targetConstraints) {
+		if len(environments) > 0 || !compatible(execConstraints) || !compatible(r.execConstraints) || !compatible(r.targetConstraints) {
 			r.selectErr = fmt.Errorf("incompatible rule constraints")
 		} else if err := checkFeatures(features, nil); err != nil {
 			r.selectErr = err
@@ -508,8 +509,9 @@ func (p *loader) defineRule(thread *starlark.Thread, _ *starlark.Builtin, args s
 		if cfg != nil {
 			c.incoming = starlark.StringDict{"name": starlark.String(r.name)}
 			for i, f := range fields {
-				if _, selected := values[i].(*selectExpr); !selected && f.compute == nil && values[i] != nil {
-					c.incoming[f.name] = values[i]
+				val := cmp.Or(values[i], f.def)
+				if _, selected := val.(*selectExpr); !selected && f.compute == nil && val != nil {
+					c.incoming[f.name] = val
 				}
 			}
 		}
@@ -519,7 +521,7 @@ func (p *loader) defineRule(thread *starlark.Thread, _ *starlark.Builtin, args s
 				r.selectErr = fmt.Errorf("%s: unsupported %s", name, f.unsupported)
 				continue
 			}
-			val := values[i]
+			val := cmp.Or(values[i], f.def)
 			if fn := f.compute; fn != nil {
 				args := make(starlark.Tuple, fn.NumParams())
 				for j := range args {
@@ -552,7 +554,9 @@ func (p *loader) defineRule(thread *starlark.Thread, _ *starlark.Builtin, args s
 			if f.nonempty && !bool(val.Truth()) {
 				return nil, fmt.Errorf("%s cannot be empty", name)
 			}
-			if f.allowed != nil {
+			// Bazel checks values= on supplied arguments. An omitted
+			// attr.string can still default to "" outside that list.
+			if f.allowed != nil && values[i] != nil {
 				if err := checkAllowed(name, val, f.allowed); err != nil {
 					return nil, err
 				}
@@ -928,8 +932,9 @@ func (a *analyzer) resolveCustom(l label, r *rule) (target, error) {
 		return target{}, err
 	}
 	if c.provides != nil {
+		toolchainInfo, _ := platformCommon.Attr("ToolchainInfo")
 		for item := range c.provides.Elements() {
-			if item == defaultInfoBuiltin {
+			if item == defaultInfoBuiltin || item == toolchainInfo && t.toolchain != nil {
 				continue
 			}
 			p, ok := item.(*provider)

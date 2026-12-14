@@ -26,8 +26,11 @@ func (r *resolver) register(prefix, name string, repo *repository) (starlark.Val
 func (r *resolver) httpFile(prefix string) builtinFunc {
 	return func(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 		var name, digest, single string
+		filename := "downloaded"
+		var executable bool
 		var urls stringList
-		if err := starlark.UnpackArgs("http_file", args, kwargs, "name", &name, "urls?", &urls, "url?", &single, "sha256", &digest); err != nil {
+		if err := starlark.UnpackArgs("http_file", args, kwargs, "name", &name, "urls?", &urls, "url?", &single, "sha256", &digest,
+			"downloaded_file_path?", &filename, "executable?", &executable); err != nil {
 			return nil, err
 		}
 		if single != "" {
@@ -40,9 +43,26 @@ func (r *resolver) httpFile(prefix string) builtinFunc {
 		if err != nil || !validPath(path.Base(u.Path)) {
 			return nil, fmt.Errorf("invalid http_file URL %q", urls[0])
 		}
+		if !validPath(filename) || filename == "BUILD" || filename == "BUILD.bazel" {
+			return nil, fmt.Errorf("invalid downloaded_file_path %q", filename)
+		}
+		build := fmt.Sprintf(`package(default_visibility=["//visibility:public"])
+exports_files([%q])
+filegroup(name="file", srcs=[%q])`, filename, filename)
+		if executable || filename != "downloaded" {
+			// Keep unselected platforms lazy and never chmod the distdir.
+			file := repoFile{Download: &downloadedFile{path.Base(u.Path), digest}}
+			if executable {
+				file.Exec = 0111
+			}
+			return r.register(prefix, name, &repository{Generated: map[string]repoFile{
+				"file/BUILD":       {Data: []byte(build)},
+				"file/" + filename: file,
+			}})
+		}
 		return r.register(prefix, name, &repository{
 			Download: path.Base(u.Path), SHA256: digest,
-			Build: map[string]string{"file/BUILD": `filegroup(name="file", srcs=["downloaded"], visibility=["//visibility:public"])`},
+			Build: map[string]string{"file/BUILD": build},
 		})
 	}
 }
