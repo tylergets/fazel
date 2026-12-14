@@ -217,6 +217,102 @@ buildifier(name = "format", exclude_patterns = ["./BUILD", "./MODULE.bazel", "./
 	}
 }
 
+// Toolchain registration loads LLVM and rules_cc. The unrelated TypeScript
+// version select in this same package must not fetch the compiler.
+func TestGofumpt(t *testing.T) {
+	s := setup(t)
+	module, err := os.ReadFile(filepath.Join(os.Getenv(vitestSDKProject.src), "MODULE.bazel"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("DO_NOT_TRACK", "1")
+	t.Setenv("ASPECT_TOOLS_TELEMETRY_ENDPOINT", "")
+	checkout := func() string {
+		dir := vitestSDKProject.checkout(t)
+		writeWorkspace(t, dir, map[string]string{
+			"MODULE.bazel": string(module) + `
+bazel_dep(name = "rules_shell", version = "0.10.0")
+bazel_dep(name = "llvm", version = "0.8.27")
+bazel_dep(name = "rules_cc", version = "0.2.30")
+register_toolchains("@llvm//toolchain:all")
+bazel_dep(name = "buildifier_prebuilt", version = "10.3.0.1")
+bazel_dep(name = "rules_multitool", version = "1.11.1")
+mt = use_extension("@rules_multitool//multitool:extension.bzl", "multitool", dev_dependency = True)
+mt.hub(lockfile = "//:multitool.lock.json")
+use_repo(mt, "multitool")
+bazel_dep(name = "aspect_rules_ts", version = "3.9.2", dev_dependency = True)
+bazel_dep(name = "aspect_tools_telemetry", version = "0.5.2")
+ts = use_extension("@aspect_rules_ts//ts:extensions.bzl", "ext", dev_dependency = True)
+ts.deps(ts_version_from = "//:ts-version.json")
+use_repo(ts, "npm_typescript")`,
+			"BUILD": `load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
+load("@npm//:defs.bzl", "npm_link_all_packages")
+load("@aspect_rules_ts//ts:defs.bzl", "ts_project")
+exports_files(["bash.patch", "multitool.lock.json", "pnpm-lock.yaml", "pnpm-workspace.yaml", "package.json"])
+npm_link_all_packages()
+ts_project(name = "compile", srcs = ["src/add.ts"], tsconfig = "tsconfig.json", transpiler = "tsc")
+sh_binary(
+    name = "format",
+    srcs = ["format.sh"],
+    deps = ["@bazel_tools//tools/bash/runfiles"],
+    args = ["$(rlocationpath @multitool//tools/gofumpt)"],
+    data = ["@multitool//tools/gofumpt"],
+)`,
+			"multitool.lock.json": `{"gofumpt":{"binaries":[
+  {"kind":"file","os":"linux","cpu":"x86_64","url":"https://github.com/mvdan/gofumpt/releases/download/v0.12.0/gofumpt_v0.12.0_linux_amd64","sha256":"3bc4fcad497439918f5f56d4987de4709a99da0a355e6bec13a7278532b01d38"}
+]}}`,
+			"ts-version.json": `{"devDependencies":{"typescript":"7.0.2"}}`,
+			"tsconfig.json":   `{"compilerOptions":{"target":"ES2022"}}`,
+			"src/add.ts":      "export const add = (a: number, b: number) => a + b;\n",
+			"fix.go":          "package demo\nfunc f()int{return 42}\n",
+			"format.sh": "#!" + os.Getenv("BAZEL_SH") + `
+set -eu
+source "${RUNFILES_DIR:-$0.runfiles}/bazel_tools/tools/bash/runfiles/runfiles.bash"
+exec "$(rlocation "$1")" -w "$BUILD_WORKSPACE_DIRECTORY/fix.go"
+`,
+		})
+		if err := os.Chmod(filepath.Join(dir, "format.sh"), 0755); err != nil {
+			t.Fatal(err)
+		}
+		return dir
+	}
+	ref := checkout()
+	run(t, ref, os.Getenv("BAZEL_9"), bazel9Args(t.TempDir(), "run", "//:format")...)
+	want, err := os.ReadFile(filepath.Join(ref, "fix.go"))
+	if err != nil || string(want) != "package demo\n\nfunc f() int { return 42 }\n" {
+		t.Fatalf("Bazel gofumpt: %q: %v", want, err)
+	}
+	dist, original := t.TempDir(), os.Getenv("BAZEL_DISTDIR")
+	files, err := os.ReadDir(original)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, file := range files {
+		if filepath.Ext(file.Name()) != ".tgz" {
+			if err := os.Symlink(filepath.Join(original, file.Name()), filepath.Join(dist, file.Name())); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	t.Setenv("BAZEL_DISTDIR", dist)
+	local := t.TempDir()
+	for _, version := range []string{"", "9.3.3"} {
+		t.Setenv("USE_BAZEL_VERSION", version)
+		for _, warm := range []bool{false, true} {
+			dir := checkout()
+			log := run(t, dir, s.binary, "run", "--repository_disable_download", "--stats", "--cache-dir="+local, "//:format")
+			var st stats
+			if err := json.Unmarshal(log, &st); err != nil || st.Hit != warm || warm && (st.Executed != 0 || st.Evaluations != 0) {
+				t.Fatalf("warm=%v: %s: %v", warm, log, err)
+			}
+			if got, err := os.ReadFile(filepath.Join(dir, "fix.go")); err != nil || !bytes.Equal(got, want) {
+				t.Fatalf("Fazel gofumpt: %q: %v", got, err)
+			}
+			t.Logf("version=%q warm=%v: %s", version, warm, log)
+		}
+	}
+}
+
 // The hub generates a toolchain per platform and wraps the selected
 // executable to run in BUILD_WORKSPACE_DIRECTORY.
 func TestMultitool(t *testing.T) {

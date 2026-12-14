@@ -74,6 +74,8 @@
         javaArchive
         (download "https://github.com/bazelbuild/buildtools/releases/download/v10.3.0/buildifier-linux-amd64"
           "sha256-VZPTIo9LHYGkPW+WctzNnAm7dgNS5cmQJQR18D9UHgo=")
+        (download "https://github.com/mvdan/gofumpt/releases/download/v0.12.0/gofumpt_v0.12.0_linux_amd64"
+          "sha256-O8T8rUl0OZGPX1bUmH3kcJqZ2go1XmvsE6cnhTKwHTg=")
         (download "https://github.com/bazel-contrib/bazel-lib/releases/download/v3.7.0/copy_directory-linux_amd64"
           "sha256-qnFbhXTYIc6mqD+GbjMjmnp9KD2507sUG3+ZZtSo3Gc=")
         (download "https://github.com/mikefarah/yq/releases/download/v4.45.2/yq_linux_amd64"

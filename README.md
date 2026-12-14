@@ -176,6 +176,10 @@ both actions and runs the formatter in the new checkout.
 `TestBashRunfiles` runs an upstream `rules_shell` 0.10.0 script both
 directly and as a genrule tool. It sources Bazel 7's bundled Bash library
 or Bazel 9's `rules_shell` wrapper and its companion POSIX library.
+`TestGofumpt` uses `rules_multitool` to run gofumpt 0.12.0 from a shell
+formatter in a pnpm workspace. Both loader modes match Bazel's formatted
+Go source with downloads disabled and all npm tarballs removed. Fazel
+evaluates the adjacent `ts_project`'s version select only when compiling it.
 
 Set `USE_BAZEL_VERSION=9.3.3` to select Bazel 9 module names, built-in
 module dependencies, `k8-opt-exec` paths and `TARGET_CPU` expansion.

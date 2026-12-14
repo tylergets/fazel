@@ -27,6 +27,28 @@ type customRule struct {
 	values     starlark.StringDict
 	inputs     map[string]inputAttr
 	outputs    map[string][]string
+	deferred   []pendingAttr
+}
+
+type pendingAttr struct {
+	field *ruleField
+	value starlark.Value
+}
+
+// Decode the attribute schema once per rule definition, not per target.
+type ruleField struct {
+	allowRules  stringList
+	cfg         *transition
+	name, kind  string
+	def         starlark.Value
+	exec        bool
+	required    []*provider
+	allowed     *starlark.List
+	compute     *starlark.Function
+	nonempty    bool
+	extensions  stringList
+	aspects     *starlark.List
+	unsupported string
 }
 
 type inputAttr struct {
@@ -338,24 +360,9 @@ func (p *loader) defineRule(thread *starlark.Thread, _ *starlark.Builtin, args s
 	if attrs == nil {
 		attrs = starlark.NewDict(0)
 	}
-	// Decode the attribute schema once per rule definition, not per target.
-	type field struct {
-		allowRules  stringList
-		cfg         *transition
-		name, kind  string
-		def         starlark.Value
-		exec        bool
-		required    []*provider
-		allowed     *starlark.List
-		compute     *starlark.Function
-		nonempty    bool
-		extensions  stringList
-		aspects     *starlark.List
-		unsupported string
-	}
 	defPkg, _ := thread.Local("package").(string)
-	fields := make([]field, 0, attrs.Len())
-	var computed []field
+	fields := make([]ruleField, 0, attrs.Len())
+	var computed []ruleField
 	for _, pair := range attrs.Items() {
 		name, ok := starlark.AsString(pair[0])
 		attr, valid := pair[1].(*starlarkstruct.Struct)
@@ -364,7 +371,7 @@ func (p *loader) defineRule(thread *starlark.Thread, _ *starlark.Builtin, args s
 		}
 		kind, _ := attr.Attr("kind")
 		exec, _ := attr.Attr("exec")
-		f := field{name: name, kind: string(kind.(starlark.String)), exec: bool(exec.Truth())}
+		f := ruleField{name: name, kind: string(kind.(starlark.String)), exec: bool(exec.Truth())}
 		if v, _ := attr.Attr("nonempty"); v != nil {
 			f.nonempty = true
 		}
@@ -553,170 +560,22 @@ func (p *loader) defineRule(thread *starlark.Thread, _ *starlark.Builtin, args s
 				}
 			}
 		}
-		for i, f := range fields {
-			name := f.name
+		for i := range fields {
+			f := &fields[i]
 			if f.unsupported != "" {
-				r.selectErr = fmt.Errorf("%s: unsupported %s", name, f.unsupported)
+				r.selectErr = fmt.Errorf("%s: unsupported %s", f.name, f.unsupported)
 				continue
 			}
-			val := cmp.Or(values[i], f.def)
-			if fn := f.compute; fn != nil {
-				args := make(starlark.Tuple, fn.NumParams())
-				for j := range args {
-					param, _ := fn.Param(j)
-					if param == "name" {
-						args[j] = starlark.String(r.name)
-					} else {
-						args[j] = c.values[param]
-					}
-					if args[j] == nil {
-						return nil, fmt.Errorf("%s: unavailable attribute %s", name, param)
-					}
-				}
-				var err error
-				val, err = starlark.Call(p.thread(fn.Name(), defPkg), fn, args, nil)
-				if err != nil {
-					return nil, fmt.Errorf("%s: %w", name, err)
-				}
-			}
-			if expr, ok := val.(*selectExpr); ok {
-				var err error
-				val, err = expr.resolve(p)
-				if err != nil {
-					return p.deferRule(fn, kwargs, err)
-				}
-			}
-			if val == nil {
-				return nil, fmt.Errorf("missing attribute %s", name)
-			}
-			if f.nonempty && !bool(val.Truth()) {
-				return nil, fmt.Errorf("%s cannot be empty", name)
-			}
-			// Bazel checks values= on supplied arguments. An omitted
-			// attr.string can still default to "" outside that list.
-			if f.allowed != nil && values[i] != nil {
-				if err := checkAllowed(name, val, f.allowed); err != nil {
-					return nil, err
-				}
-			}
-			c.values[name] = val
-			switch f.kind {
-			case "label", "files", "executable", "label_list", "label_keyed_string_dict", "string_keyed_label_dict":
-				in := inputAttr{kind: f.kind, exec: f.exec, required: f.required, cfg: f.cfg, extensions: f.extensions, aspects: f.aspects}
-				in.allowRules = f.allowRules
-				var items starlark.Iterable = starlark.Tuple{val}
-				if f.kind == "label_list" {
-					// Bazel coerces dictionary keys in insertion order. For
-					// example bazel_env forwards its toolchain name map.
-					switch list := val.(type) {
-					case *starlark.List:
-						items = list
-					case starlark.Tuple:
-						items = list
-					case *starlark.Dict:
-						items = list
-					default:
-						return nil, fmt.Errorf("%s requires a list of labels", name)
-					}
-				} else if f.kind == "label_keyed_string_dict" || f.kind == "string_keyed_label_dict" {
-					dict, ok := val.(*starlark.Dict)
-					if !ok {
-						return nil, fmt.Errorf("%s requires a dictionary", name)
-					}
-					labels := make(starlark.Tuple, 0, dict.Len())
-					for _, pair := range dict.Items() {
-						item, alias := pair[0], pair[1]
-						if f.kind == "string_keyed_label_dict" {
-							item, alias = alias, item
-						}
-						if _, ok := starlark.AsString(alias); !ok {
-							return nil, fmt.Errorf("%s requires %s", name, f.kind)
-						}
-						labels = append(labels, item)
-						in.aliases = append(in.aliases, alias)
-					}
-					items = labels
-				}
-				for item := range starlark.Elements(items) {
-					switch item.(type) {
-					case labelValue, starlark.String:
-						// A string may reference an optional external repository.
-						// Resolve it only if this target is actually requested.
-						in.labels = append(in.labels, item)
-					case starlark.NoneType:
-						if f.kind == "label_list" || in.aliases != nil {
-							return nil, fmt.Errorf("%s requires labels", name)
-						}
-					default:
-						return nil, fmt.Errorf("%s requires a label, got %s", name, item.Type())
-					}
-				}
-				c.inputs[name] = in
+			// A select key can require an entire SDK repository. Wait for
+			// this configured target to be visited, except for outputs needed
+			// to index the package. Computed defaults follow their inputs.
+			_, selected := cmp.Or(values[i], f.def).(*selectExpr)
+			if (selected || f.compute != nil) && f.kind != "output" && f.kind != "output_list" {
+				c.deferred = append(c.deferred, pendingAttr{f, values[i]})
 				continue
 			}
-			if val == starlark.None {
-				continue
-			}
-			switch f.kind {
-			case "bool":
-				if _, ok := val.(starlark.Bool); !ok {
-					return nil, fmt.Errorf("%s must be a bool", name)
-				}
-			case "string_list":
-				var list stringList
-				if err := list.Unpack(val); err != nil {
-					return nil, fmt.Errorf("%s: %w", name, err)
-				}
-			case "int":
-				var n int32
-				if err := starlark.AsInt(val, &n); err != nil {
-					return nil, fmt.Errorf("%s: %w", name, err)
-				}
-			case "int_list":
-				list, ok := val.(*starlark.List)
-				if !ok {
-					return nil, fmt.Errorf("%s requires a list of integers", name)
-				}
-				for item := range list.Elements() {
-					var n int32
-					if err := starlark.AsInt(item, &n); err != nil {
-						return nil, fmt.Errorf("%s: %w", name, err)
-					}
-				}
-			case "string_dict", "string_list_dict":
-				dict, err := stringDictAttr(name, f.kind, val)
-				if err != nil {
-					return nil, err
-				}
-				c.values[name] = dict
-			case "string":
-				_, ok := starlark.AsString(val)
-				if !ok {
-					return nil, fmt.Errorf("%s must be a string", name)
-				}
-			case "output", "output_list":
-				var names stringList
-				if f.kind == "output" {
-					text, ok := starlark.AsString(val)
-					if !ok {
-						return nil, fmt.Errorf("%s must be an output label", name)
-					}
-					names = stringList{text}
-				} else if err := names.Unpack(val); err != nil {
-					return nil, err
-				}
-				if c.outputs == nil {
-					c.outputs = make(map[string][]string)
-				}
-				c.outputs[name] = make([]string, 0, len(names))
-				for _, text := range names {
-					out, err := p.a.parseLabel(p.pkg, text)
-					if err != nil || out.pkg != p.pkg {
-						return nil, fmt.Errorf("invalid output label %q", text)
-					}
-					c.outputs[name] = append(c.outputs[name], out.name)
-					r.outs = append(r.outs, out.name)
-				}
+			if err := r.bindAttr(p, f, values[i]); err != nil {
+				return p.deferRule(fn, kwargs, err)
 			}
 		}
 		if err := p.add(r.name, r); err != nil {
@@ -733,6 +592,170 @@ func (p *loader) defineRule(thread *starlark.Thread, _ *starlark.Builtin, args s
 	return ruleFn, nil
 }
 
+func (r *rule) bindAttr(p *loader, f *ruleField, supplied starlark.Value) error {
+	c, name := r.custom, f.name
+	val := cmp.Or(supplied, f.def)
+	if fn := f.compute; fn != nil {
+		args := make(starlark.Tuple, fn.NumParams())
+		for j := range args {
+			param, _ := fn.Param(j)
+			if param == "name" {
+				args[j] = starlark.String(r.name)
+			} else {
+				args[j] = c.values[param]
+			}
+			if args[j] == nil {
+				return fmt.Errorf("%s: unavailable attribute %s", name, param)
+			}
+		}
+		var err error
+		val, err = starlark.Call(p.thread(fn.Name(), c.defPkg), fn, args, nil)
+		if err != nil {
+			return fmt.Errorf("%s: %w", name, err)
+		}
+	}
+	if expr, ok := val.(*selectExpr); ok {
+		var err error
+		val, err = expr.resolve(p)
+		if err != nil {
+			return err
+		}
+	}
+	if val == nil {
+		return fmt.Errorf("missing attribute %s", name)
+	}
+	if f.nonempty && !bool(val.Truth()) {
+		return fmt.Errorf("%s cannot be empty", name)
+	}
+	// Bazel checks values= on supplied arguments. An omitted
+	// attr.string can still default to "" outside that list.
+	if f.allowed != nil && supplied != nil {
+		if err := checkAllowed(name, val, f.allowed); err != nil {
+			return err
+		}
+	}
+	c.values[name] = val
+	switch f.kind {
+	case "label", "files", "executable", "label_list", "label_keyed_string_dict", "string_keyed_label_dict":
+		in := inputAttr{kind: f.kind, exec: f.exec, required: f.required, cfg: f.cfg, extensions: f.extensions, aspects: f.aspects}
+		in.allowRules = f.allowRules
+		var items starlark.Iterable = starlark.Tuple{val}
+		if f.kind == "label_list" {
+			// Bazel coerces dictionary keys in insertion order. For
+			// example bazel_env forwards its toolchain name map.
+			switch list := val.(type) {
+			case *starlark.List:
+				items = list
+			case starlark.Tuple:
+				items = list
+			case *starlark.Dict:
+				items = list
+			default:
+				return fmt.Errorf("%s requires a list of labels", name)
+			}
+		} else if f.kind == "label_keyed_string_dict" || f.kind == "string_keyed_label_dict" {
+			dict, ok := val.(*starlark.Dict)
+			if !ok {
+				return fmt.Errorf("%s requires a dictionary", name)
+			}
+			labels := make(starlark.Tuple, 0, dict.Len())
+			for _, pair := range dict.Items() {
+				item, alias := pair[0], pair[1]
+				if f.kind == "string_keyed_label_dict" {
+					item, alias = alias, item
+				}
+				if _, ok := starlark.AsString(alias); !ok {
+					return fmt.Errorf("%s requires %s", name, f.kind)
+				}
+				labels = append(labels, item)
+				in.aliases = append(in.aliases, alias)
+			}
+			items = labels
+		}
+		for item := range starlark.Elements(items) {
+			switch item.(type) {
+			case labelValue, starlark.String:
+				// A string may reference an optional external repository.
+				// Resolve it only if this target is actually requested.
+				in.labels = append(in.labels, item)
+			case starlark.NoneType:
+				if f.kind == "label_list" || in.aliases != nil {
+					return fmt.Errorf("%s requires labels", name)
+				}
+			default:
+				return fmt.Errorf("%s requires a label, got %s", name, item.Type())
+			}
+		}
+		c.inputs[name] = in
+		return nil
+	}
+	if val == starlark.None {
+		return nil
+	}
+	switch f.kind {
+	case "bool":
+		if _, ok := val.(starlark.Bool); !ok {
+			return fmt.Errorf("%s must be a bool", name)
+		}
+	case "string_list":
+		var list stringList
+		if err := list.Unpack(val); err != nil {
+			return fmt.Errorf("%s: %w", name, err)
+		}
+	case "int":
+		var n int32
+		if err := starlark.AsInt(val, &n); err != nil {
+			return fmt.Errorf("%s: %w", name, err)
+		}
+	case "int_list":
+		list, ok := val.(*starlark.List)
+		if !ok {
+			return fmt.Errorf("%s requires a list of integers", name)
+		}
+		for item := range list.Elements() {
+			var n int32
+			if err := starlark.AsInt(item, &n); err != nil {
+				return fmt.Errorf("%s: %w", name, err)
+			}
+		}
+	case "string_dict", "string_list_dict":
+		dict, err := stringDictAttr(name, f.kind, val)
+		if err != nil {
+			return err
+		}
+		c.values[name] = dict
+	case "string":
+		_, ok := starlark.AsString(val)
+		if !ok {
+			return fmt.Errorf("%s must be a string", name)
+		}
+	case "output", "output_list":
+		var names stringList
+		if f.kind == "output" {
+			text, ok := starlark.AsString(val)
+			if !ok {
+				return fmt.Errorf("%s must be an output label", name)
+			}
+			names = stringList{text}
+		} else if err := names.Unpack(val); err != nil {
+			return err
+		}
+		if c.outputs == nil {
+			c.outputs = make(map[string][]string)
+		}
+		c.outputs[name] = make([]string, 0, len(names))
+		for _, text := range names {
+			out, err := p.a.parseLabel(p.pkg, text)
+			if err != nil || out.pkg != p.pkg {
+				return fmt.Errorf("invalid output label %q", text)
+			}
+			c.outputs[name] = append(c.outputs[name], out.name)
+			r.outs = append(r.outs, out.name)
+		}
+	}
+	return nil
+}
+
 type textAction struct {
 	Content       string      `json:",omitempty"`
 	Substitutions [][2]string `json:",omitempty"`
@@ -740,6 +763,16 @@ type textAction struct {
 
 func (a *analyzer) resolveCustom(l label, r *rule) (target, error) {
 	c := r.custom
+	if len(c.deferred) != 0 {
+		pkg := a.files[l.pkg]
+		p := loader{a: a, pkg: l.pkg, conditions: pkg.conditions, rules: pkg.rules}
+		for _, attr := range c.deferred {
+			if err := r.bindAttr(&p, attr.field, attr.value); err != nil {
+				return target{}, err
+			}
+		}
+		c.deferred = nil
+	}
 	inputs, outputs := starlark.StringDict{}, starlark.StringDict{}
 	filesByAttr, executables := fileAttributes{}, starlark.StringDict{}
 	actions := ruleActions{analyzer: a, owner: l}
