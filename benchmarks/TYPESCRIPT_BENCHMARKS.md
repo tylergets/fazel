@@ -1,5 +1,39 @@
 # TypeScript 7 SDK and eight Vitest targets
 
+## Streaming tree capture
+
+[`ba1939f`](https://github.com/tylergets/fazel/commit/ba1939f) streams
+large directory outputs to the cache while creating the checkout copy.
+The baseline is its parent, [`0537bdb`](https://github.com/tylergets/fazel/commit/0537bdb).
+Cold peak RSS fell **67%**, from 411 to 135 MiB. Across all three rounds
+the new binary used 121–136 MiB cold, compared with 366–447 MiB before.
+
+Medians over three rounds on a Ryzen 9 7940HS, Linux x86-64, eight jobs.
+Wall times are in seconds, stage times in milliseconds. Other Nix checks
+ran concurrently. Cold wall time ranged from 5.148 to 9.584 s on the
+baseline alone. The compiler change took longer, with most of the increase
+in analysis. Treat small latency differences as inconclusive.
+
+| State | Tool | Wall (s) | RSS (MiB) | Analysis | Inputs | Execution | Bazel init + patterns | Bazel load + build |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Cold | Bazel | 15.030 | 915.129 | — | — | — | 4479.011 | 10131.428 |
+| Cold | Fazel | 6.680 | 135.254 | 4526.541 | 77.073 | 2065.330 | — | — |
+| Cold | Baseline | 7.156 | 411.426 | 4089.346 | 77.066 | 2940.569 | — | — |
+| Same workspace | Bazel | 7.058 | 848.594 | — | — | — | 2781.241 | 2922.665 |
+| Same workspace | Fazel | 0.102 | 32.895 | 35.614 | 15.018 | 47.445 | — | — |
+| Same workspace | Baseline | 0.135 | 37.875 | 43.126 | 13.769 | 70.269 | — | — |
+| Fresh workspace | Bazel | 6.890 | 866.312 | — | — | — | 2395.442 | 3478.761 |
+| Fresh workspace | Fazel | 0.256 | 33.586 | 34.493 | 13.357 | 198.839 | — | — |
+| Fresh workspace | Baseline | 0.321 | 38.375 | 54.389 | 23.159 | 232.628 | — | — |
+| Source edit | Bazel | 9.739 | 877.227 | — | — | — | 2970.692 | 4021.598 |
+| Source edit | Fazel | 1.672 | 89.414 | 38.801 | 15.623 | 1567.158 | — | — |
+| Source edit | Baseline | 1.679 | 94.664 | 51.579 | 21.291 | 1594.067 | — | — |
+| Compiler change | Bazel | 10.360 | 795.102 | — | — | — | 2783.058 | 5230.716 |
+| Compiler change | Fazel | 3.123 | 253.227 | 1538.784 | 21.011 | 1426.946 | — | — |
+| Compiler change | Baseline | 2.847 | 254.531 | 997.696 | 20.491 | 1483.677 | — | — |
+
+## Streaming tree restore
+
 Medians over 3 rounds, Linux x86-64, eight jobs. RSS is the peak reported
 by Linux for each command. Stages are in milliseconds; separate medians
 exclude some process overhead and need not sum to wall time.
@@ -27,6 +61,8 @@ Fazel uses that revision with streaming tree restoration and Linux output
 reuse. Both ran on the same Ryzen 9 7940HS. Run `./scripts/benchmark.sh
 --typescript 3` with `FAZEL_BENCHMARK_BASELINE` set to an absolute path to
 the earlier Fazel binary to include the baseline rows.
+
+## Method for both comparisons
 
 The [fixture](../integration/upstream_test.go) uses the TypeScript 7.0.2 SDK,
 upstream ts_project, patched Vite and eight linked Vitest targets. Each tool

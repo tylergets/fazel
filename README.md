@@ -163,10 +163,12 @@ toolchains. This evaluates `@default_rust_toolchains//...` and
 `@go_toolchains//:all`, including Go's Apple platform table, without fetching
 a Rust or Go SDK.
 
-The [TypeScript 7 benchmark](benchmarks/TYPESCRIPT_BENCHMARKS.md) builds
-these eight targets in **4.272 s cold, 82 ms in place and 189 ms in a fresh
-workspace**. Bazel 9.3.3 in batch mode took 10.089 s, 4.173 s and 5.159 s.
-Streaming directory restores cut fresh-workspace peak RSS from 583 to 34 MiB.
+In the [TypeScript 7 benchmark](benchmarks/TYPESCRIPT_BENCHMARKS.md),
+streaming directory outputs cut cold peak RSS from **411 to 135 MiB**.
+With other Nix checks running, the eight targets built in 6.680 s cold,
+102 ms in place and 256 ms in a fresh workspace. Bazel 9.3.3 in batch mode
+took 15.030 s, 7.058 s and 6.890 s. An earlier comparison measured a drop
+in fresh-workspace peak RSS from 583 to 34 MiB with streaming restores.
 Changing the compiler to 5.8.2 reused 153 of 158 actions and matched all
 957 Bazel products.
 
