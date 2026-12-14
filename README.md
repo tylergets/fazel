@@ -118,18 +118,23 @@ cat "$demo/data/fazel-bin/"*number "$demo/shell/fazel-bin/result"
 
 Five more workloads use [isolated upstream packages](flake.nix). Nix copies
 the BUILD files, `.bzl` files and sources unchanged, omitting unrelated
-workspace setup. The tests compare the FlatBuffers compiler and two headers,
+workspace setup. The tests compare both FlatBuffers compilers, 46 objects and two headers,
 Bazel’s runfiles sources and libraries, Skylib’s template outputs and C++ test,
 four packages of Bazel rule examples, and a small `rules_nodejs` fixture
 genrule. The fixture measures startup and caching, not a Node.js build.
 
 ## Performance
 
-The [enum generator benchmark](GENERATOR_BENCHMARKS.md) took **283 ms cold
-and 5 ms warm** with Fazel, versus **3.346 s and 3.069 s** with Bazel 7.6.0
-in batch mode. These are three-run medians at `dc157c2`. Both Python launchers,
-both generated sources, the C++ object and the executable matched on every
-build. Reproduce with `./scripts/benchmark.sh --generator 3`.
+The [generator benchmarks](EXEC_BENCHMARKS.md) build each tool twice: once
+as a requested target and once in the optimized execution configuration.
+All 57 files across both configurations matched Bazel on every build.
+These are three-run medians at `2824988` in fresh workspaces, with Bazel
+7.6.0 in batch mode. Run `./scripts/benchmark.sh --exec 3` to reproduce.
+
+| Workload | Fazel cold | Bazel cold | Fazel warm | Bazel warm |
+| --- | ---: | ---: | ---: | ---: |
+| FlatBuffers | 14.893 s | 18.496 s | 26 ms | 3.353 s |
+| Python enum generator and consumers | 331 ms | 3.870 s | 5 ms | 3.613 s |
 
 The [generated header benchmark](HEADERS_BENCHMARKS.md) adds a synthetic
 library with 256 C++ sources, 1,024 checked-in headers and one header from
@@ -137,7 +142,8 @@ the same upstream generator. Sharing each ordered header list across compiler
 actions reduced median warm analysis from **36.4 ms to 3.6 ms** and warm
 wall time from **64 ms to 25 ms**. Cold builds went from 634 ms to 607 ms.
 These are separate three-run samples at `dc157c2` and `a673521`. All 259 files
-matched Bazel. Run `./scripts/benchmark.sh --headers 3` to reproduce the workload.
+matched Bazel. `./scripts/benchmark.sh --headers 3` now checks a separate
+exec launcher as well, for 260 files.
 
 On [RE2 with Abseil and GoogleTest](REGISTRY_BENCHMARKS.md), Fazel took
 **9.806 s cold and 40 ms warm**, versus Bazel’s **14.874 s and 3.323 s**.
@@ -166,15 +172,11 @@ include startup, analysis and restoring the requested outputs.
 | RE2 | Warm disk | 0.019 s | 3.001 s |
 | Brotli | Cold | 1.225 s | 4.192 s |
 | Brotli | Warm disk | 0.017 s | 3.003 s |
-| FlatBuffers compiler + headers | Cold | 5.067 s | 17.911 s |
-| FlatBuffers compiler + headers | Warm disk | 0.018 s | 3.012 s |
 
-For FlatBuffers, Bazel builds separate host and target compilers. Fazel
-reuses the same local `flatc` for generation and as a requested output.
-
-The [upstream report](UPSTREAM_BENCHMARKS.md) covers nine workloads and
-58 products, with [stage timings](UPSTREAM_BENCHMARKS.md#stage-medians-ms)
-from Fazel’s `--stats` and Bazel’s JSON profiles. Regenerate it with
+The [earlier upstream report](UPSTREAM_BENCHMARKS.md) covers nine workloads
+and 58 products. Its FlatBuffers run reused the target compiler, so use the
+[new timings](EXEC_BENCHMARKS.md#stage-medians-ms) for that workload.
+Regenerate the suite with
 `./scripts/benchmark.sh --upstream 3`. [BENCHMARKS.md](BENCHMARKS.md)
 records the genrule suite and 100,001-target catalog.
 
@@ -231,7 +233,7 @@ With this file in `docs/BUILD`, `fazel build //docs:manual` writes
 | Native `py_binary`, `py_library` and `py_test` with local Python 3 and Bazel 7's launcher | Python toolchain downloads, zip launchers and full `rules_python` support |
 | `cc_library`, `cc_binary`, `cc_test` with Nix GCC; `--cxxopt`, `-c fastbuild`, `-c opt`, `-c dbg` | Custom C++ toolchains and full C++ rule attributes |
 | `filegroup`, multi-output `genrule`, `tools`, `cmd_bash`, `$(location)`, `$(execpath)`, `$(rootpath)`, `$(rlocationpath)` | Complete Make variable expansion |
-| Shell rules, `test_suite`, cross-package `config_setting` and `select` | Transitions, package groups and other language rulesets |
+| Shell rules, `test_suite`, cross-package `config_setting`, `select` and the default Linux exec transition | Custom transitions, package groups and other language rulesets |
 
 `run` and `test` create a temporary runfiles tree. External sources and
 generated files appear next to the main repository under their canonical
@@ -241,11 +243,14 @@ and `TEST_TMPDIR` set. Declare runtime files with `data` and shell libraries
 with `deps`. Fazel uses `_main` for projects with `MODULE.bazel` and reads
 literal `workspace(name = "...")` declarations in legacy projects.
 
-`ctx.actions.run` passes arguments directly to the executable. File tools
-from `ctx.executable` bring their runfiles into the action cache key and get
-a runfiles tree on a cache miss. Fazel uses the local target configuration
-for `cfg = "exec"`. The Nix package and shell set `FAZEL_PYTHON` to the
-interpreter used in Python launchers.
+`genrule.tools` and Starlark labels with `cfg = "exec"` build under
+`fazel-out/k8-opt-exec-ST-…/bin/`. Their dependencies use `opt` and omit
+target `--cxxopt` flags. Changing the target mode can reuse these cached
+tools. Requested targets still go under `fazel-bin/`.
+
+`ctx.actions.run` passes arguments directly to the executable. Tool runfiles
+participate in the action cache key and are staged on a cache miss. The Nix
+package and shell set `FAZEL_PYTHON` to the interpreter used in Python launchers.
 
 Set `BAZEL_REGISTRY` to a local Bazel registry directory and `BAZEL_DISTDIR`
 to the directory containing downloads under their URL basenames. The Nix shell
