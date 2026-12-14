@@ -670,7 +670,8 @@ affect dependency selection. Fazel applies the complete patches and any
 `patch_cmds` after the registry's own patches.
 
 Archives support `.tar`, `.tar.gz`, `.tgz` and `.zip` with regular files and
-directories, `strip_prefix` and SHA-256. Fazel verifies registry overlays
+directories, `strip_prefix` and SHA-256. Tar archives can also contain
+relative file symlinks within the stripped repository. Fazel verifies registry overlays
 and applies them before the ordered, checksummed patches. It publishes
 verified trees under the local cache’s `repositories/` directory. A fresh cache
 needs the archives even when restoring analysis over HTTP. For `http_file`,

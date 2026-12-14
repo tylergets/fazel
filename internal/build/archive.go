@@ -406,6 +406,7 @@ func (s *archiveSource) extract(stream io.Reader, dir string) error {
 	}
 	defer root.Close()
 	tr := tar.NewReader(stream)
+	var links []struct{ name, target string }
 	// Release archives typically group many small files by directory. Reuse
 	// one directory handle and one copy buffer without trusting member paths.
 	parent := root
@@ -433,6 +434,16 @@ func (s *archiveSource) extract(stream io.Reader, dir string) error {
 			continue
 		}
 		switch h.Typeflag {
+		case tar.TypeSymlink:
+			// Add links only after all regular members. An archive member
+			// must never redirect extraction of a subsequent file.
+			if path.IsAbs(h.Linkname) || !fs.ValidPath(path.Join(path.Dir(name), h.Linkname)) {
+				return fmt.Errorf("invalid archive link %q -> %q", name, h.Linkname)
+			}
+			if err := root.MkdirAll(path.Dir(name), 0755); err != nil {
+				return err
+			}
+			links = append(links, struct{ name, target string }{name, h.Linkname})
 		case tar.TypeDir:
 			if err := root.MkdirAll(name, 0755); err != nil {
 				return err
@@ -460,6 +471,23 @@ func (s *archiveSource) extract(stream io.Reader, dir string) error {
 			files++
 		default:
 			return fmt.Errorf("unsupported archive member %q (type %c)", name, h.Typeflag)
+		}
+	}
+	for _, link := range links {
+		if err := root.Symlink(link.target, link.name); err != nil {
+			return err
+		}
+	}
+	// Check the chain within the stripped archive. Some releases (tar.bzl)
+	// omit the target of an unused example link. Like Bazel, leave the
+	// link dangling until a consumer actually requests that file.
+	for _, link := range links {
+		info, err := root.Stat(link.name)
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err != nil || !info.Mode().IsRegular() {
+			return fmt.Errorf("invalid archive link %q -> %q", link.name, link.target)
 		}
 	}
 	if files == 0 {

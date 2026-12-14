@@ -16,10 +16,15 @@ import (
 	"fazel/internal/cache"
 )
 
-func writeArchive(t *testing.T, dist, name string, files map[string]string) [32]byte {
+func writeArchive(t *testing.T, dist, name string, files map[string]string, links ...[2]string) [32]byte {
 	t.Helper()
 	var data bytes.Buffer
 	tw := tar.NewWriter(&data)
+	for _, link := range links {
+		if err := tw.WriteHeader(&tar.Header{Typeflag: tar.TypeSymlink, Name: link[0], Linkname: link[1], Mode: 0777}); err != nil {
+			t.Fatal(err)
+		}
+	}
 	for filename, text := range files {
 		if err := tw.WriteHeader(&tar.Header{Name: filename, Mode: 0644, Size: int64(len(text))}); err != nil {
 			t.Fatal(err)
@@ -41,18 +46,21 @@ func TestHTTPArchive(t *testing.T) {
 	s := setup(t)
 	dist, local := t.TempDir(), t.TempDir()
 	files := map[string]string{
-		"pkg/BUILD":     `exports_files(["data"])`,
-		"pkg/data":      "original\n",
-		"pkg/WORKSPACE": `workspace(name="assets")`,
+		"pkg/BUILD":         `exports_files(["e2e/bzlmod/.bazelversion"])`,
+		"pkg/.bazelversion": "7.7.1\n",
+		"pkg/WORKSPACE":     `workspace(name="assets")`,
 	}
-	sum := writeArchive(t, dist, "sample.tar", files)
+	// The rules_js 3.6.1 release includes this relative link.
+	link := [2]string{"pkg/e2e/bzlmod/.bazelversion", "../../.bazelversion"}
+	unused := [2]string{"pkg/e2e/smoke/tools/downloader.cfg", "../../../tools/downloader.cfg"}
+	sum := writeArchive(t, dist, "sample.tar", files, link, unused)
 	checkout := func(digest [32]byte) string {
 		dir := t.TempDir()
 		writeWorkspace(t, dir, map[string]string{
 			"WORKSPACE": fmt.Sprintf(`workspace(name="demo")
 load("@bazel_tools//tools/build_defs/repo:http.bzl", "http_archive")
 http_archive(name="assets", urls=["https://example.invalid/sample.tar"], strip_prefix="pkg", sha256="%x")`, digest),
-			"BUILD": `genrule(name="read",srcs=["@assets//:data"],outs=["result"],cmd="cat $< > $@")`,
+			"BUILD": `genrule(name="read",srcs=["@assets//:e2e/bzlmod/.bazelversion"],outs=["result"],cmd="cat $< > $@")`,
 		})
 		return dir
 	}
@@ -74,7 +82,11 @@ http_archive(name="assets", urls=["https://example.invalid/sample.tar"], strip_p
 	runBuild(sum, "SHA-256 mismatch")
 	runBuild(bad, "invalid archive member")
 	delete(files, "pkg/../escape")
-	sum = writeArchive(t, dist, "sample.tar", files)
+	for _, dest := range []string{"../../../outside", "/etc/passwd", ".bazelversion", ".."} {
+		bad := writeArchive(t, dist, "sample.tar", files, [2]string{link[0], dest})
+		runBuild(bad, "invalid archive link")
+	}
+	sum = writeArchive(t, dist, "sample.tar", files, link, unused)
 	dir := checkout(sum)
 	s.build(t, dir, local, "//:read")
 	compareProducts(t, want, p.products(t, filepath.Join(dir, "fazel-bin")))
