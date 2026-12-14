@@ -195,13 +195,26 @@ func (a *analyzer) typedAttribute(from, fn, k string, attr *starlarkstruct.Struc
 			items = append(items, l)
 		}
 		return starlark.NewList(items), nil
-	case starlark.String("label_keyed_string_dict"):
+	case starlark.String("label_keyed_string_dict"), starlark.String("string_keyed_label_dict"):
 		dict, ok := value.(*starlark.Dict)
 		if !ok {
 			return nil, fmt.Errorf("%s: expected a dictionary for %s", fn, k)
 		}
 		resolved := starlark.NewDict(dict.Len())
 		for _, pair := range dict.Items() {
+			if kind == starlark.String("string_keyed_label_dict") {
+				if _, ok := starlark.AsString(pair[0]); !ok {
+					return nil, fmt.Errorf("%s: expected string keys for %s", fn, k)
+				}
+				l, err := asLabel(pair[1])
+				if err != nil {
+					return nil, err
+				}
+				if err := resolved.SetKey(pair[0], l); err != nil {
+					return nil, err
+				}
+				continue
+			}
 			l, err := asLabel(pair[0])
 			if err != nil {
 				return nil, err

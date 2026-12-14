@@ -674,7 +674,8 @@ func TestPatchedVite(t *testing.T) {
 	// over the SHA-512-pinned TypeScript archive and its native packages.
 	const ts = `
 bazel_dep(name = "rules_venv", version = "0.40.0")
-register_toolchains("//tools/python:pytest_toolchain")
+bazel_dep(name = "llvm", version = "0.8.27")
+register_toolchains("@llvm//toolchain:all", "//tools/python:pytest_toolchain")
 bazel_dep(name = "aspect_rules_ts", version = "3.9.2", dev_dependency = True)
 bazel_dep(name = "aspect_tools_telemetry", version = "0.5.2")
 ts = use_extension("@aspect_rules_ts//ts:extensions.bzl", "ext", dev_dependency = True)

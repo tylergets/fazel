@@ -1,6 +1,7 @@
 package build
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -169,7 +170,10 @@ func (sl *stringList) Unpack(v starlark.Value) error {
 type configCondition struct {
 	match bool
 	err   error
+	flags []flagMatch
 }
+
+type flagMatch struct{ key, value string }
 
 type loader struct {
 	repoCode    string
@@ -200,7 +204,7 @@ var errNoMatch = errors.New("no matching select condition")
 // A BUILD file may declare config_setting or an alias after its consumers.
 // Retain only the declarations that still need a local condition.
 func (p *loader) deferRule(fn *starlark.Builtin, kwargs []starlark.Tuple, err error) (starlark.Value, error) {
-	if errors.Is(err, errFeatureFlag) {
+	if errors.Is(err, errFeatureFlag) || errors.Is(err, errNoMatch) {
 		return p.failedRule(&rule{kind: fn.Name(), selectErr: err}, kwargs)
 	}
 	if !errors.Is(err, errForwardCondition) {
@@ -318,7 +322,7 @@ func (a *analyzer) evaluate(pkg, filename string, data []byte) (map[string]*rule
 	// Most packages are evaluated once. Only retain compiled BUILD programs
 	// when a transition starts evaluating other variants in this request.
 	var err error
-	if a.prefix == "" {
+	if a.prefix == "" && !bytes.Contains(data, []byte(".pop")) {
 		_, err = starlark.ExecFile(thread, filename, data, p.env)
 	} else {
 		program, compileErr := p.program(filename, data)
@@ -377,6 +381,14 @@ func (p *loader) program(name string, data []byte) (*starlark.Program, error) {
 // mask those escapes while parsing and decode the original literals as bytes,
 // keeping their string type (including one-byte indexing) in the program.
 func compileStarlark(name string, data []byte, has func(string) bool) (*starlark.Program, error) {
+	// Bazel accepts dict.pop(key, default = value); Go Starlark requires
+	// the second argument to be positional. Normalize only that call shape.
+	if bytes.Contains(data, []byte(".pop")) {
+		if file, err := syntax.Parse(name, data, 0); err == nil {
+			normalizePop(file)
+			return starlark.FileProgram(file, has)
+		}
+	}
 	_, program, err := starlark.SourceProgram(name, data, has)
 	if err == nil || !strings.Contains(err.Error(), "non-ASCII") {
 		return program, err
@@ -422,7 +434,24 @@ func compileStarlark(name string, data []byte, has func(string) bool) (*starlark
 	if err != nil {
 		return nil, err
 	}
+	normalizePop(file)
 	return starlark.FileProgram(file, has)
+}
+
+func normalizePop(file *syntax.File) {
+	syntax.Walk(file, func(n syntax.Node) bool {
+		call, ok := n.(*syntax.CallExpr)
+		if ok && len(call.Args) == 2 {
+			fn, method := call.Fn.(*syntax.DotExpr)
+			arg, named := call.Args[1].(*syntax.BinaryExpr)
+			if method && fn.Name.Name == "pop" && named && arg.Op == syntax.EQ {
+				if id, ok := arg.X.(*syntax.Ident); ok && id.Name == "default" {
+					call.Args[1] = arg.Y
+				}
+			}
+		}
+		return true
+	})
 }
 
 func (a *analyzer) thread(name string) *starlark.Thread {
@@ -776,7 +805,7 @@ func (p *loader) add(name string, r *rule) error {
 func (p *loader) condition(l label) (bool, error) {
 	var seen map[label]bool
 	for {
-		if repo, pkg := splitRepository(l.pkg); repo == "platforms" || repo == "platforms~" {
+		if repo, pkg := splitRepository(l.pkg); repo == "platforms" || repo == "platforms~" || repo == "platforms+" {
 			return platformMatches("@platforms//" + pkg + ":" + l.name), nil
 		}
 		conditions, rules := p.conditions, p.rules
@@ -788,6 +817,25 @@ func (p *loader) condition(l label) (bool, error) {
 			conditions, rules = f.conditions, f.rules
 		}
 		if condition, ok := conditions[l.name]; ok {
+			// A toolchain package may load conditions that in turn refer
+			// to its flags. Look up defaults only for consumed conditions,
+			// in the package that declared the config_setting.
+			if len(condition.flags) != 0 && condition.match {
+				owner := loader{a: p.a, pkg: l.pkg, rules: rules}
+				for _, flag := range condition.flags {
+					v, err := owner.flagValue(flag.key)
+					if err != nil {
+						return false, fmt.Errorf("%s: %w", l, err)
+					}
+					match, err := matchSetting(v, flag.value)
+					if err != nil {
+						return false, fmt.Errorf("%s: %w", flag.key, err)
+					}
+					condition.match = condition.match && match
+				}
+				condition.flags = nil
+				conditions[l.name] = condition
+			}
 			return condition.match, condition.err
 		}
 		r := rules[l.name]
@@ -945,6 +993,7 @@ func (p *loader) builtin(thread *starlark.Thread, fn *starlark.Builtin, args sta
 		}
 		// No --define values are set in the default configuration.
 		match := defines == nil || defines.Len() == 0
+		var tests []flagMatch
 		for _, dict := range []*starlark.Dict{values, flags} {
 			if dict == nil {
 				continue
@@ -979,28 +1028,14 @@ func (p *loader) builtin(thread *starlark.Thread, fn *starlark.Builtin, args sta
 						p.conditions[name] = configCondition{err: fmt.Errorf("%w: unsupported configuration %q", errFeatureFlag, key)}
 						return starlark.None, nil
 					}
-					v, err := p.flagValue(key)
-					if errors.Is(err, errFeatureFlag) {
-						// Feature flags may depend on aspects unavailable until
-						// analysis. Keep unrelated targets in this package usable.
-						p.conditions[name] = configCondition{err: fmt.Errorf("%s: %w", name, err)}
-						return starlark.None, nil
-					}
-					if err != nil {
-						return p.deferRule(fn, kwargs, err)
-					}
-					ok, err := matchSetting(v, value)
-					if err != nil {
-						return nil, fmt.Errorf("%s: %w", key, err)
-					}
-					match = match && ok
+					tests = append(tests, flagMatch{key, value})
 				}
 			}
 		}
 		for _, c := range constraints {
 			match = match && platformMatches(c)
 		}
-		p.conditions[name] = configCondition{match: match}
+		p.conditions[name] = configCondition{match: match, flags: tests}
 	case "select":
 		var choices *starlark.Dict
 		var msg string

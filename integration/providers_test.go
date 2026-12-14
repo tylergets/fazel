@@ -74,12 +74,14 @@ def _manifest(ctx):
     out = ctx.actions.declare_file("manifest.txt")
     unused = ctx.actions.declare_file("unused")
     entries = [dep.label.name + "=" + alias for dep, alias in ctx.attr.deps.items()]
+    entries.extend([alias + "=" + dep[platform_common.ToolchainInfo].mode for alias, dep in ctx.attr.tools.items()])
     direct = ctx.attr.tool[platform_common.ToolchainInfo]
     ctx.actions.write(out, ctx.attr.exec_properties["Pool"] + ":" + direct.mode + ":" + ctx.toolchains["//:type"].mode + ":" + ",".join(entries))
     ctx.actions.write(unused, "not requested")
     return [DefaultInfo(files = depset([unused])), OutputGroupInfo(index = depset([out]))]
 manifest = rule(implementation = _manifest, attrs = {
     "deps": attr.label_keyed_string_dict(),
+    "tools": attr.string_keyed_label_dict(providers = [platform_common.ToolchainInfo]),
     "tool": attr.label(default = ":fast", providers = [platform_common.ToolchainInfo]),
 }, toolchains = [config_common.toolchain_type("//:compat", mandatory = False)])
 
@@ -97,7 +99,9 @@ constraint_setting(name = "flavor", default_constraint_value = ":base")
 constraint_value(name = "base", constraint_setting = ":flavor")
 filegroup(name = "first")
 filegroup(name = "second")
-manifest(name = "manifest", exec_properties = {"Pool": "linux"}, deps = {":second": "b"} | select({":base": {":first": "a"}, "//conditions:default": {}}))
+manifest(name = "manifest", exec_properties = {"Pool": "linux"},
+    tools = {"primary": ":normal", "alternate": ":fast"},
+    deps = {":second": "b"} | select({":base": {":first": "a"}, "//conditions:default": {}}))
 export_index()`,
 	}
 	local := t.TempDir()

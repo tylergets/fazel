@@ -117,13 +117,11 @@ func (r *resolver) repositoryRule(prefix string, p *loader) builtinFunc {
 					"delete":               starlark.NewBuiltin("delete", work.delete),
 					"download":             starlark.NewBuiltin("download", work.download),
 					"download_and_extract": starlark.NewBuiltin("download_and_extract", work.downloadAndExtract),
-				}
-				if r.separator == "+" {
-					fields["repo_metadata"] = starlark.NewBuiltin("repo_metadata", repoMetadata)
+					"repo_metadata":        starlark.NewBuiltin("repo_metadata", repoMetadata),
 				}
 				ctx := work.context("repository_ctx", fields)
 				var key string
-				if fields["repo_metadata"] != nil && !local && !configure && !p.dynamicRepo {
+				if !local && !configure && !p.dynamicRepo {
 					key = p.repositoryKey(impl, values, environ)
 					if repo := work.reuse(key); repo != nil {
 						_, err := r.register(prefix, name, repo)

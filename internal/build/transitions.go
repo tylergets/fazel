@@ -18,8 +18,11 @@ const (
 	testArgOption = "//command_line_option:test_arg"
 )
 
+var noneTransition = &transition{Struct: record("none_transition", nil)}
+
 var config = func() starlark.Value {
 	fields := starlark.StringDict{}
+	fields["none"] = constantBuiltin("none", noneTransition)
 	fields["exec"] = starlark.NewBuiltin("exec", func(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 		var group string
 		if err := starlark.UnpackArgs("config.exec", args, kwargs, "exec_group?", &group); err != nil {
@@ -68,23 +71,36 @@ type transition struct {
 	*starlarkstruct.Struct
 	impl            starlark.Callable
 	inputs, outputs stringList
+	pkg             string
 }
 
-func defineTransition(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+func defineTransition(thread *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 	t := &transition{Struct: record("transition", nil)}
+	t.pkg, _ = thread.Local("package").(string)
 	if err := starlark.UnpackArgs("transition", args, kwargs, "implementation", &t.impl, "inputs", &t.inputs, "outputs", &t.outputs); err != nil {
 		return nil, err
 	}
 	for _, keys := range []stringList{t.inputs, t.outputs} {
 		seen := map[string]bool{}
 		for _, key := range keys {
-			if !strings.HasPrefix(key, "//") || seen[key] {
+			repo, _, external := strings.Cut(strings.TrimPrefix(key, "@"), "//")
+			if !(strings.HasPrefix(key, "//") || strings.HasPrefix(key, "@") && external && validRepo(repo)) || seen[key] {
 				return nil, fmt.Errorf("invalid or duplicate transition key %q", key)
 			}
 			seen[key] = true
 		}
 	}
 	return t, nil
+}
+
+// Keep apparent keys in the Starlark dictionary but resolve settings in
+// the declaring .bzl's mapping only when its transition is actually used.
+func (a *analyzer) transitionKey(t *transition, key string) (string, error) {
+	if strings.HasPrefix(key, "//command_line_option:") {
+		return key, nil
+	}
+	l, err := a.parseLabel(t.pkg, key)
+	return l.String(), err
 }
 
 func (a *analyzer) cpu() string {
@@ -162,16 +178,19 @@ func (a *analyzer) transition(t *transition, attrs starlark.StringDict, incoming
 		return nil, fmt.Errorf("custom transitions in the exec configuration are unsupported")
 	}
 	settings := starlark.NewDict(len(t.inputs))
-	for _, key := range t.inputs {
+	for _, text := range t.inputs {
+		key, err := a.transitionKey(t, text)
+		if err != nil {
+			return nil, err
+		}
 		v := a.settings[key]
 		if v == nil {
-			var err error
 			v, err = a.settingDefault(key)
 			if err != nil {
 				return nil, err
 			}
 		}
-		settings.SetKey(starlark.String(key), v)
+		settings.SetKey(starlark.String(text), v)
 	}
 	settings.Freeze()
 	attr := record("attr", attrs)
@@ -203,10 +222,14 @@ func (a *analyzer) transition(t *transition, attrs starlark.StringDict, incoming
 		if next == nil {
 			next = starlark.StringDict{}
 		}
-		for _, key := range t.outputs {
-			value, found, _ := changes.Get(starlark.String(key))
+		for _, text := range t.outputs {
+			value, found, _ := changes.Get(starlark.String(text))
 			if !found {
-				return nil, fmt.Errorf("missing transition output %s", key)
+				return nil, fmt.Errorf("missing transition output %s", text)
+			}
+			key, err := a.transitionKey(t, text)
+			if err != nil {
+				return nil, err
 			}
 			def, err := a.settingDefault(key)
 			if err != nil {

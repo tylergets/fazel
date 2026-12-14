@@ -34,7 +34,7 @@ type inputAttr struct {
 	cfg        *transition
 	kind       string
 	labels     []starlark.Value
-	aliases    []starlark.Value // label_keyed_string_dict values in label order
+	aliases    []starlark.Value // string keys or values in label order
 	exec       bool
 	required   []*provider
 }
@@ -145,7 +145,8 @@ func record(kind string, fields starlark.StringDict) *starlarkstruct.Struct {
 
 var attributes = func() starlark.Value {
 	fields := starlark.StringDict{}
-	for _, kind := range []string{"label", "label_list", "label_keyed_string_dict", "string", "string_dict", "string_list_dict", "string_list", "int", "int_list", "bool", "output", "output_list"} {
+	for _, kind := range []string{"label", "label_list", "label_keyed_string_dict", "string_keyed_label_dict", "string", "string_dict", "string_list_dict", "string_list", "int", "int_list", "bool", "output", "output_list"} {
+		labelAttr := kind == "label" || kind == "label_list" || kind == "label_keyed_string_dict" || kind == "string_keyed_label_dict"
 		fields[kind] = starlark.NewBuiltin(kind, func(thread *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 			var doc string
 			var mandatory, executable bool
@@ -168,7 +169,7 @@ var attributes = func() starlark.Value {
 			if kind == "label" {
 				params = append(params, "allow_single_file?", &single, "executable?", &executable)
 			}
-			if kind == "label" || kind == "label_list" || kind == "label_keyed_string_dict" {
+			if labelAttr {
 				params = append(params, "allow_files?", &allowFiles, "cfg?", &cfg, "providers?", &required, "aspects?", &aspects)
 				params = append(params, "flags?", &flags, "allow_rules??", &allowRules)
 			}
@@ -205,7 +206,7 @@ var attributes = func() starlark.Value {
 					def = starlark.MakeInt(0)
 				case "string":
 					def = starlark.String("")
-				case "string_dict", "string_list_dict", "label_keyed_string_dict":
+				case "string_dict", "string_list_dict", "label_keyed_string_dict", "string_keyed_label_dict":
 					def = starlark.NewDict(0)
 				case "output_list", "label_list", "string_list", "int_list":
 					def = starlark.NewList(nil)
@@ -217,7 +218,7 @@ var attributes = func() starlark.Value {
 			if !configurable {
 				fields["configurable"] = starlark.False
 			}
-			if kind == "label" || kind == "label_list" || kind == "label_keyed_string_dict" {
+			if labelAttr {
 				pkg, _ := thread.Local("package").(string)
 				fields["default_package"] = starlark.String(pkg)
 			}
@@ -328,7 +329,7 @@ func (p *loader) defineRule(thread *starlark.Thread, _ *starlark.Builtin, args s
 	}
 	// Language rule sets export toolchain helpers alongside rules with
 	// initializers, implicit outputs and extra execution groups.
-	if initializer != nil || groups != nil || outputs != nil || subrules != nil {
+	if initializer != nil || groups != nil || outputs != nil || subrules != nil || cfg == noneTransition {
 		return starlark.NewBuiltin(impl.Name(), p.unsupportedRule), nil
 	}
 	if attrs == nil {
@@ -369,8 +370,11 @@ func (p *loader) defineRule(thread *starlark.Thread, _ *starlark.Builtin, args s
 			}
 		}
 		if tr, _ := attr.Attr("transition"); tr != nil {
-			if f.kind == "label_keyed_string_dict" {
-				f.unsupported = "transition on label_keyed_string_dict"
+			if tr == noneTransition {
+				f.unsupported = "config.none() transition"
+			}
+			if f.kind == "label_keyed_string_dict" || f.kind == "string_keyed_label_dict" {
+				f.unsupported = "transition on " + f.kind
 			}
 			f.cfg = tr.(*transition)
 		}
@@ -404,6 +408,15 @@ func (p *loader) defineRule(thread *starlark.Thread, _ *starlark.Builtin, args s
 		required, _ := attr.Attr("mandatory")
 		if !required.Truth() {
 			f.def, _ = attr.Attr("default")
+			if f.kind == "string_keyed_label_dict" || f.kind == "label_keyed_string_dict" {
+				origin, _ := attr.Attr("default_package")
+				from, _ := starlark.AsString(origin)
+				var err error
+				f.def, err = p.a.typedAttribute(from, impl.Name(), name, attr, f.def)
+				if err != nil {
+					return nil, err
+				}
+			}
 			if v, ok := f.def.(*starlarkstruct.Struct); ok && v.Constructor() == starlark.String("configuration_field") {
 				f.unsupported = "configuration_field"
 			}
@@ -511,7 +524,9 @@ func (p *loader) defineRule(thread *starlark.Thread, _ *starlark.Builtin, args s
 		} else if err := checkFeatures(features, nil); err != nil {
 			r.selectErr = err
 		}
-		if scope != "universal" {
+		// Target-scoped settings start from their declaration defaults in
+		// the separate exec configuration.
+		if scope != "universal" && scope != "target" {
 			return nil, fmt.Errorf("unsupported build setting scope %q", scope)
 		}
 		if setting != nil && settingKind(c.setting) != setting.kind {
@@ -574,7 +589,7 @@ func (p *loader) defineRule(thread *starlark.Thread, _ *starlark.Builtin, args s
 			}
 			c.values[name] = val
 			switch f.kind {
-			case "label", "files", "executable", "label_list", "label_keyed_string_dict":
+			case "label", "files", "executable", "label_list", "label_keyed_string_dict", "string_keyed_label_dict":
 				in := inputAttr{kind: f.kind, exec: f.exec, required: f.required, cfg: f.cfg, extensions: f.extensions, aspects: f.aspects}
 				var items starlark.Iterable = starlark.Tuple{val}
 				if f.kind == "label_list" {
@@ -590,18 +605,24 @@ func (p *loader) defineRule(thread *starlark.Thread, _ *starlark.Builtin, args s
 					default:
 						return nil, fmt.Errorf("%s requires a list of labels", name)
 					}
-				} else if f.kind == "label_keyed_string_dict" {
+				} else if f.kind == "label_keyed_string_dict" || f.kind == "string_keyed_label_dict" {
 					dict, ok := val.(*starlark.Dict)
 					if !ok {
-						return nil, fmt.Errorf("%s requires a label-keyed dictionary", name)
+						return nil, fmt.Errorf("%s requires a dictionary", name)
 					}
+					labels := make(starlark.Tuple, 0, dict.Len())
 					for _, pair := range dict.Items() {
-						if _, ok := starlark.AsString(pair[1]); !ok {
-							return nil, fmt.Errorf("%s must map labels to strings", name)
+						item, alias := pair[0], pair[1]
+						if f.kind == "string_keyed_label_dict" {
+							item, alias = alias, item
 						}
-						in.aliases = append(in.aliases, pair[1])
+						if _, ok := starlark.AsString(alias); !ok {
+							return nil, fmt.Errorf("%s requires %s", name, f.kind)
+						}
+						labels = append(labels, item)
+						in.aliases = append(in.aliases, alias)
 					}
-					items = dict
+					items = labels
 				}
 				for item := range starlark.Elements(items) {
 					switch item.(type) {
@@ -610,7 +631,7 @@ func (p *loader) defineRule(thread *starlark.Thread, _ *starlark.Builtin, args s
 						// Resolve it only if this target is actually requested.
 						in.labels = append(in.labels, item)
 					case starlark.NoneType:
-						if f.kind == "label_list" || f.kind == "label_keyed_string_dict" {
+						if f.kind == "label_list" || in.aliases != nil {
 							return nil, fmt.Errorf("%s requires labels", name)
 						}
 					default:
@@ -860,6 +881,14 @@ func (a *analyzer) resolveCustom(l label, r *rule) (target, error) {
 					}
 					seen[dep.label] = true
 					if err := dict.SetKey(dep, in.aliases[i]); err != nil {
+						return target{}, err
+					}
+				}
+				c.values[key] = dict
+			} else if in.kind == "string_keyed_label_dict" {
+				dict := starlark.NewDict(len(deps))
+				for i, dep := range deps {
+					if err := dict.SetKey(in.aliases[i], dep); err != nil {
 						return target{}, err
 					}
 				}
