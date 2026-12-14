@@ -127,7 +127,7 @@ func (g *graph) runPrograms(e *executor, opts Options) error {
 	}
 	if len(g.Programs) == 1 {
 		if opts.Progress != nil {
-			opts.Progress.Running(outputPath(g.Programs[0]))
+			opts.Progress.Running(e.outputPath(g.Programs[0]))
 		}
 		return run(g.Programs[0], os.Stdout, os.Stderr)
 	}
@@ -159,7 +159,7 @@ func (g *graph) runPrograms(e *executor, opts Options) error {
 		}
 		defer stderr.Close()
 		if opts.Progress != nil {
-			opts.Progress.Started(outputPath(g.Programs[i]))
+			opts.Progress.Started(e.outputPath(g.Programs[i]))
 		}
 		results[i] = run(g.Programs[i], stdout, stderr)
 		if opts.Progress != nil {
@@ -167,7 +167,7 @@ func (g *graph) runPrograms(e *executor, opts Options) error {
 			if results[i] != nil {
 				status = "Failed"
 			}
-			opts.Progress.Completed(outputPath(g.Programs[i]), status)
+			opts.Progress.Completed(e.outputPath(g.Programs[i]), status)
 		}
 		return nil
 	})
@@ -216,7 +216,7 @@ func (g *graph) runProgram(e *executor, name, program string, opts Options, stdo
 	err = e.linkRunfiles(root, name, g.Runfiles[program], func(file string, generated bool) string {
 		src := g.Repositories.sourcePath(file)
 		if generated {
-			src = outputPath(file)
+			src = e.outputPath(file)
 		}
 		if !filepath.IsAbs(src) {
 			src = filepath.Join(workspace, src)
@@ -226,7 +226,7 @@ func (g *graph) runProgram(e *executor, name, program string, opts Options, stdo
 	if err != nil {
 		return err
 	}
-	if err := os.Symlink(filepath.Join(workspace, outputPath(program)), launcher); err != nil {
+	if err := os.Symlink(filepath.Join(workspace, e.outputPath(program)), launcher); err != nil {
 		return err
 	}
 	cmd := exec.Command(launcher, append(g.ProgramArgs[program], opts.Args...)...)

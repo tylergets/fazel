@@ -14,9 +14,14 @@ import (
 )
 
 const (
-	cpuOption       = "//command_line_option:cpu"
-	platformsOption = "//command_line_option:platforms"
-	testArgOption   = "//command_line_option:test_arg"
+	cpuOption            = "//command_line_option:cpu"
+	modeOption           = "//command_line_option:compilation_mode"
+	hostCPUOption        = "//command_line_option:host_cpu"
+	hostPlatformOption   = "//command_line_option:host_platform"
+	extraPlatformsOption = "//command_line_option:extra_execution_platforms"
+	suffixOption         = "//command_line_option:platform_suffix"
+	platformsOption      = "//command_line_option:platforms"
+	testArgOption        = "//command_line_option:test_arg"
 )
 
 var noneTransition = &transition{Struct: record("none_transition", nil)}
@@ -137,8 +142,7 @@ func (a *analyzer) cpu() string {
 // On Bazel 9 the Make variable reports the platform CPU, while --cpu
 // and the output directory still use the legacy k8 spelling.
 func (a *analyzer) targetCPU() string {
-	cpu := a.cpu()
-	if cpu == "k8" && strings.HasPrefix(a.bazelVersion, "9.") {
+	if strings.HasPrefix(a.bazelVersion, "9.") {
 		if a.platform != nil {
 			if value, ok := a.platform[cpuConstraint]; ok {
 				return value.name
@@ -146,16 +150,22 @@ func (a *analyzer) targetCPU() string {
 		}
 		return "x86_64"
 	}
-	return cpu
+	return a.cpu()
 }
 
 func (a *analyzer) settingDefault(key string) (starlark.Value, error) {
 	switch key {
-	case cpuOption:
+	case cpuOption, hostCPUOption:
 		return starlark.String("k8"), nil
+	case modeOption:
+		return starlark.String(a.base.opts.Mode), nil
+	case hostPlatformOption:
+		return labelValue{hostPlatform}, nil
+	case suffixOption:
+		return starlark.None, nil
 	case platformsOption:
 		return starlark.NewList([]starlark.Value{labelValue{hostPlatform}}), nil
-	case testArgOption:
+	case testArgOption, extraPlatformsOption:
 		return starlark.NewList(nil), nil
 	}
 	l, err := parseLabel("", key)
@@ -284,16 +294,40 @@ func (a *analyzer) transition(t *transition, attrs starlark.StringDict, incoming
 			if err != nil {
 				return nil, err
 			}
-			if key == platformsOption {
+			switch key {
+			case platformsOption:
 				value, err = a.platformOption(value)
 				if err != nil {
 					return nil, err
 				}
-			} else if settingKind(value) != settingKind(def) {
-				return nil, fmt.Errorf("%s: expected %s, got %s", key, settingKind(def), value)
-			}
-			if key == cpuOption && !validRepo(string(value.(starlark.String))) {
-				return nil, fmt.Errorf("invalid cpu %s", value)
+			case hostCPUOption, hostPlatformOption:
+				if equal, _ := starlark.Equal(value, def); !equal {
+					return nil, fmt.Errorf("changing %s is unsupported", key)
+				}
+			case extraPlatformsOption:
+				// The only execution platform we can prioritize is the local host.
+				list, ok := value.(*starlark.List)
+				if !ok || list.Len() > 1 || list.Len() == 1 && list.Index(0) != (labelValue{hostPlatform}) {
+					return nil, fmt.Errorf("unsupported extra execution platforms %s", value)
+				}
+			case suffixOption:
+				if v, ok := starlark.AsString(value); value != starlark.None && (!ok || v != "" && !validRepo(v)) {
+					return nil, fmt.Errorf("invalid platform suffix %s", value)
+				}
+			case modeOption:
+				switch value {
+				case starlark.String("fastbuild"), starlark.String("dbg"), starlark.String("opt"):
+				default:
+					return nil, fmt.Errorf("invalid compilation mode %s", value)
+				}
+			case cpuOption:
+				if cpu, ok := starlark.AsString(value); !ok || !validRepo(cpu) {
+					return nil, fmt.Errorf("invalid cpu %s", value)
+				}
+			default:
+				if settingKind(value) != settingKind(def) {
+					return nil, fmt.Errorf("%s: expected %s, got %s", key, settingKind(def), value)
+				}
 			}
 			if equal, _ := starlark.Equal(value, def); equal {
 				delete(next, key)
@@ -354,16 +388,24 @@ func matchSetting(v starlark.Value, want string) (bool, error) {
 }
 
 // OutputPathMnemonicComputer fingerprints sorted, length-prefixed changes
-// from the baseline. CPU is already encoded in the directory name.
+// from the baseline. CPU, mode and platform suffix are already in the name.
 func (a *analyzer) configured(settings starlark.StringDict) (*analyzer, error) {
 	if a.configs == nil {
 		a.configs = map[string]*analyzer{a.binPrefix(): a}
 	}
-	cpu := "k8"
+	opts := a.base.opts
+	cpu, suffix := "k8", ""
 	var encoded []byte
 	for _, key := range settings.Keys() {
-		if key == cpuOption {
+		switch key {
+		case cpuOption:
 			cpu = settingText(settings[key])
+			continue
+		case modeOption:
+			opts.Mode = settingText(settings[key])
+			continue
+		case suffixOption:
+			suffix = settingText(settings[key])
 			continue
 		}
 		// Native test_arg uses Java's unquoted List.toString(), whereas
@@ -373,7 +415,7 @@ func (a *analyzer) configured(settings starlark.StringDict) (*analyzer, error) {
 			var args stringList
 			args.Unpack(settings[key])
 			value = "[" + strings.Join(args, ", ") + "]"
-		} else if key == platformsOption {
+		} else if key == platformsOption || key == extraPlatformsOption {
 			platform := settings[key].(*starlark.List).Index(0).(labelValue)
 			value = "[" + platform.String() + "]"
 			if repo, _ := splitRepository(platform.pkg); repo == "" {
@@ -384,7 +426,10 @@ func (a *analyzer) configured(settings starlark.StringDict) (*analyzer, error) {
 		encoded = binary.AppendUvarint(encoded, uint64(len(option)))
 		encoded = append(encoded, option...)
 	}
-	dir := "bazel-out/" + cpu + "-" + a.opts.Mode
+	dir := "bazel-out/" + cpu + "-" + opts.Mode
+	if suffix != "" {
+		dir += "-" + suffix
+	}
 	if len(encoded) > 0 {
 		dir += "-ST-" + cache.Digest(encoded)[:12]
 	}
@@ -392,7 +437,7 @@ func (a *analyzer) configured(settings starlark.StringDict) (*analyzer, error) {
 	if cfg := a.configs[prefix]; cfg != nil {
 		return cfg, nil
 	}
-	cfg := newAnalyzer(a.analysisState, a.opts)
+	cfg := newAnalyzer(a.analysisState, opts)
 	cfg.settings, cfg.prefix = settings, prefix
 	if value := settings[platformsOption]; value != nil {
 		l := value.(*starlark.List).Index(0).(labelValue)

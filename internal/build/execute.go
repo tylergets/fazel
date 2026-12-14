@@ -128,7 +128,7 @@ func (e *executor) execute(ctx context.Context, a *action, stageJobs int) (bool,
 		if e.local && !a.Directory && len(a.Outputs) == 1 {
 			name := a.Outputs[0]
 			out := e.files[name]
-			dest = &cache.Output{Path: outputPath(name), Mode: out.mode}
+			dest = &cache.Output{Path: e.outputPath(name), Mode: out.mode}
 			if len(out.producer.children) != 0 {
 				dest.Digest = &out.digest
 			}
@@ -262,7 +262,7 @@ func (e *executor) execute(ctx context.Context, a *action, stageJobs int) (bool,
 			// The shared execution tree already contains the result. On a
 			// cache write error, fall back to the normal publication path.
 			if err := store.PutFile(key, p, digest); err == nil {
-				return false, cache.PublishFile(p, outputPath(name), out.mode)
+				return false, cache.PublishFile(p, e.outputPath(name), out.mode)
 			}
 		}
 		files[i], err = os.ReadFile(p)
@@ -297,7 +297,7 @@ func (e *executor) publishLink(a *action, key string, store cache.Store) (bool, 
 		out.digest, out.mode = in.digest, in.mode
 		target = e.repos.sourcePath(src)
 		if in.producer != nil || isStatusFile(src) {
-			target = outputPath(src)
+			target = e.outputPath(src)
 		}
 		var err error
 		target, err = filepath.Abs(target)
@@ -318,7 +318,7 @@ func (e *executor) publishLink(a *action, key string, store cache.Store) (bool, 
 			defer e.progress.Activity(message)()
 		}
 	}
-	dest := outputPath(name)
+	dest := e.outputPath(name)
 	if previous, err := os.Readlink(dest); err == nil && previous == target {
 		return hit, nil
 	}
@@ -424,7 +424,7 @@ func (e *executor) stageInput(dir, name string, seen map[string]bool) error {
 			return unpackTree(p, bytes.NewReader(in.data))
 		}
 		if e.local && in.producer != nil {
-			return in.stageVerified(outputPath(name), p)
+			return in.stageVerified(e.outputPath(name), p)
 		}
 		if in.producer == nil && in.data == nil {
 			return in.stageVerified(e.repos.sourcePath(name), p)
@@ -613,7 +613,7 @@ func (e *executor) publish(a *action, files [][]byte, dir string) error {
 				out.data = data
 			}
 		}
-		dest := outputPath(name)
+		dest := e.outputPath(name)
 		if e.existing && dir == "" && matchesOutput(dest, data, out.mode) {
 			continue
 		}

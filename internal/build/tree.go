@@ -126,7 +126,7 @@ func (e *executor) captureTree(dir string, t *pendingTree, key string, store cac
 		return err
 	}
 	out := e.files[name]
-	tmp, err := newTree(outputPath(name))
+	tmp, err := newTree(e.outputPath(name))
 	if err != nil {
 		return err
 	}
@@ -332,7 +332,7 @@ func (e *executor) treeStamp(dir, key string) string {
 }
 
 func (e *executor) reuseTree(name, key string) bool {
-	stamp := e.treeStamp(outputPath(name), key)
+	stamp := e.treeStamp(e.outputPath(name), key)
 	if stamp == "" {
 		return false
 	}
@@ -356,7 +356,7 @@ func (e *executor) restoreTree(t *pendingTree, key string, store cache.Store) (b
 		dest.Unpack = func(src io.Reader) error {
 			t.discard() // retry from the remote after a corrupt local record
 			var err error
-			t.tmp, err = newTree(outputPath(name))
+			t.tmp, err = newTree(e.outputPath(name))
 			if err != nil {
 				return err
 			}
@@ -378,7 +378,7 @@ func (e *executor) restoreTree(t *pendingTree, key string, store cache.Store) (b
 	}
 	t.discard()
 	var err error
-	t.tmp, err = newTree(outputPath(name))
+	t.tmp, err = newTree(e.outputPath(name))
 	if err != nil {
 		return false, err
 	}
@@ -398,7 +398,7 @@ func (e *executor) commitTree(t *pendingTree) error {
 	if tmp == "" {
 		return nil // reused an existing verified tree
 	}
-	dest := outputPath(name)
+	dest := e.outputPath(name)
 	out := e.files[name]
 	if err := os.Chmod(tmp, 0755); err != nil {
 		return err

@@ -175,6 +175,63 @@ collect = rule(implementation = _collect, attrs = {
 	compare(t, want, dir, ".")
 }
 
+// The base and transitioned modes must never publish the same checkout
+// file. Compare every configured product after a fresh-checkout restore.
+func TestModeTransitions(t *testing.T) {
+	s := setup(t)
+	t.Setenv("USE_BAZEL_VERSION", "9.3.3")
+	files := map[string]string{
+		"MODULE.bazel": `module(name = "modes")
+bazel_dep(name = "platforms", version = "1.1.0")`,
+		"BUILD": `load(":defs.bzl", "variants")
+config_setting(name = "optimized", values = {"compilation_mode": "opt"})
+genrule(name = "tool", outs = ["mode.txt"], cmd = select({
+    ":optimized": "echo optimized $(BINDIR) $(TARGET_CPU) > $@",
+    "//conditions:default": "echo $(COMPILATION_MODE) $(BINDIR) $(TARGET_CPU) > $@",
+}))
+variants(name = "all_modes", dep = ":tool")`,
+		"defs.bzl": `_mode, _cpu, _suffix, _host, _platform, _extra = [
+    "//command_line_option:" + key for key in [
+        "compilation_mode", "cpu", "platform_suffix", "host_cpu", "host_platform", "extra_execution_platforms",
+    ]
+]
+_keys = [_mode, _cpu, _suffix, _host, _platform, _extra]
+def _split(settings, attr):
+    if settings[_suffix] != None or settings[_extra] or type(settings[_platform]) != "Label":
+        fail(settings)
+    return {
+        "base": settings,
+        "optimized": settings | {_mode: "opt"},
+        "other": settings | {_mode: "dbg", _cpu: "other", _suffix: "tools"},
+        "host": settings | {_mode: "opt", _cpu: settings[_host], _extra: [settings[_platform]]},
+    }
+split = transition(implementation = _split, inputs = _keys, outputs = _keys)
+def _variants(ctx):
+    return [DefaultInfo(files = depset(ctx.files.dep))]
+variants = rule(implementation = _variants, attrs = {"dep": attr.label(cfg = split)})`,
+	}
+	ref := t.TempDir()
+	writeWorkspace(t, ref, files)
+	run(t, ref, os.Getenv("BAZEL_9"), bazel9Args(t.TempDir(), "build", "//:all_modes")...)
+	cache := t.TempDir()
+	for _, warm := range []bool{false, true} {
+		dir := t.TempDir()
+		writeWorkspace(t, dir, files)
+		st := s.build(t, dir, cache, "--repository_disable_download", "//:all_modes")
+		if st.Hit != warm || st.Executed+st.Restored != 4 || warm && st.Restored != 4 {
+			t.Fatalf("warm=%v: %+v", warm, st)
+		}
+		for _, config := range []string{"k8-fastbuild", "k8-opt", "other-dbg-tools", "k8-opt-ST-f7ead6e6535a"} {
+			p := project{name: config, count: 1}
+			bin := filepath.Join(dir, "fazel-out", config, "bin")
+			if config == "k8-fastbuild" {
+				bin = filepath.Join(dir, "fazel-bin")
+			}
+			compareProducts(t, p.products(t, filepath.Join(ref, "bazel-out", config, "bin")), p.products(t, bin))
+		}
+	}
+}
+
 // Force a single BUILD file through sixteen configurations. Every variant
 // contributes its selected attributes and output directory to the oracle.
 func BenchmarkSplitAnalysis(b *testing.B) {

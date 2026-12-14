@@ -147,7 +147,7 @@ func Run(targets []string, store cache.Store, opts Options) (Stats, error) {
 		if in == nil || in.producer == nil || e.files[dest] != nil || !ok || !filepath.IsLocal(rel) {
 			return stats, fmt.Errorf("invalid output mirror %s from %s", dest, src)
 		}
-		if err := cache.PublishFile(outputPath(src), outputPath(dest), in.mode); err != nil {
+		if err := cache.PublishFile(e.outputPath(src), e.outputPath(dest), in.mode); err != nil {
 			return stats, err
 		}
 	}
@@ -162,12 +162,13 @@ func Run(targets []string, store cache.Store, opts Options) (Stats, error) {
 	return stats, nil
 }
 
-func outputPath(name string) string {
-	dir, rel, _ := strings.Cut(name, "/bin/")
-	if dir != "bazel-out/k8-fastbuild" && dir != "bazel-out/k8-opt" && dir != "bazel-out/k8-dbg" {
-		return filepath.Join("fazel-out", strings.TrimPrefix(name, "bazel-out/"))
+// Only the requested configuration owns fazel-bin. A transition can build
+// the very same label in a second compilation mode during this request.
+func (e *executor) outputPath(name string) string {
+	if rel, ok := strings.CutPrefix(name, e.binPrefix); ok {
+		return filepath.Join("fazel-bin", rel)
 	}
-	return filepath.Join("fazel-bin", rel)
+	return filepath.Join("fazel-out", strings.TrimPrefix(name, "bazel-out/"))
 }
 
 // Build edges in topological order. Only runnable actions occupy worker
@@ -297,7 +298,7 @@ func (e *executor) schedule(actions []action, jobs int, stats *Stats) error {
 				}
 				var output string
 				if progress != nil {
-					output = outputPath(t.a.Outputs[0])
+					output = e.outputPath(t.a.Outputs[0])
 					progress.Started(output)
 				}
 				hit, err := e.execute(ctx, t.a, slots)

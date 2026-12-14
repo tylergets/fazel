@@ -40,8 +40,8 @@ func (e *executor) workspaceStatus() error {
 	// status alone must not invalidate a cached action.
 	e.files[stableStatus] = &artifact{mode: 0444, data: stable, digest: cache.Digest(stable)}
 	e.files[volatileStatus] = &artifact{mode: 0444, data: volatile, digest: cache.Digest(nil)}
-	if err := cache.WriteFile(outputPath(stableStatus), stable, 0444); err != nil {
+	if err := cache.WriteFile(e.outputPath(stableStatus), stable, 0444); err != nil {
 		return err
 	}
-	return cache.WriteFile(outputPath(volatileStatus), volatile, 0444)
+	return cache.WriteFile(e.outputPath(volatileStatus), volatile, 0444)
 }
