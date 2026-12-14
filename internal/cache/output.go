@@ -61,6 +61,14 @@ const transferSize = 128 << 10
 
 var transferBuffers = sync.Pool{New: func() any { return new([transferSize]byte) }}
 
+func copyPayload(dst io.Writer, src *os.File) error {
+	buf := transferBuffers.Get().(*[transferSize]byte)
+	defer transferBuffers.Put(buf)
+	// Hide File.WriteTo so CopyBuffer can reuse the worker's buffer.
+	_, err := io.CopyBuffer(dst, struct{ io.Reader }{src}, buf[:])
+	return err
+}
+
 // Compute the key-bound checksum and, for intermediates only, the content
 // digest in a single streaming pass. No output-sized allocations.
 func transfer(src *os.File, dst io.Writer, key string, digest *string) ([]byte, error) {
@@ -70,10 +78,7 @@ func transfer(src *os.File, dst io.Writer, key string, digest *string) ([]byte, 
 	} else {
 		dst = io.MultiWriter(h, dst)
 	}
-	buf := transferBuffers.Get().(*[transferSize]byte)
-	defer transferBuffers.Put(buf)
-	// Hide File.WriteTo so CopyBuffer can reuse the worker's buffer.
-	if _, err := io.CopyBuffer(dst, struct{ io.Reader }{src}, buf[:]); err != nil {
+	if err := copyPayload(dst, src); err != nil {
 		return nil, err
 	}
 	if digest != nil {
@@ -114,16 +119,27 @@ func (s Store) PutFile(key, source string, digest *string) error {
 		return err
 	}
 	defer src.Close()
+	return s.PutStream(key, digest, func(dst io.Writer) error {
+		return copyPayload(dst, src)
+	})
+}
+
+// PutStream publishes the same record as PutWithDigest while a producer
+// serializes the payload. Only commit the checksum after the last byte.
+func (s Store) PutStream(key string, digest *string, write func(io.Writer) error) error {
 	name := s.path(key)
-	err = writeAtomic(name, 0600, func(dst *os.File) error {
+	err := writeAtomic(name, 0600, func(dst *os.File) error {
 		if _, err := dst.Seek(sha256.Size, io.SeekStart); err != nil {
 			return err
 		}
-		sum, err := transfer(src, dst, key, digest)
-		if err != nil {
+		h := sha256.New()
+		if err := write(io.MultiWriter(h, dst)); err != nil {
 			return err
 		}
-		_, err = dst.WriteAt(sum, 0)
+		if digest != nil {
+			*digest = hex.EncodeToString(h.Sum(nil))
+		}
+		_, err := dst.WriteAt(bindKey(h, key), 0)
 		return err
 	})
 	if err != nil || !s.Upload || s.Remote == "" {

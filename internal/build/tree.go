@@ -14,30 +14,31 @@ import (
 	"fazel/internal/cache"
 )
 
-// Encode a tree in sorted walk order, independent of timestamps, ownership
-// and absolute paths. Size zero denotes a directory; a file stores size+1.
-// Bazel normalizes generated regular files to executable outputs.
-func packTree(dir string) ([]byte, error) {
+type treeMember struct {
+	name string
+	size int64 // zero denotes a directory; a file stores size+1
+}
+
+// Capture in sorted walk order, independent of timestamps, ownership and
+// absolute paths. Bazel normalizes generated files to executable outputs.
+func (e *executor) captureTree(dir, name, key string, store cache.Store) error {
 	info, err := os.Lstat(dir)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	if !info.IsDir() {
-		return nil, fmt.Errorf("expected directory output %s", dir)
+		return fmt.Errorf("expected directory output %s", dir)
 	}
-	// Size the payload once. npm trees can have several multi-megabyte
-	// bundles mixed with hundreds of tiny declarations; append growth
-	// would repeatedly copy all preceding bundles.
-	type member struct {
-		name string
-		size int64
-	}
-	var members []member
+	var members []treeMember
 	var total int64
 	root := os.DirFS(dir)
 	err = fs.WalkDir(root, ".", func(name string, entry fs.DirEntry, err error) error {
 		if err != nil || name == "." {
 			return err
+		}
+		// Capture must reject any name the portable decoder can't restore.
+		if !fs.ValidPath(name) || !filepath.IsLocal(name) {
+			return fmt.Errorf("invalid tree path %q", name)
 		}
 		var size int64
 		if !entry.IsDir() {
@@ -50,42 +51,109 @@ func packTree(dir string) ([]byte, error) {
 			}
 			size = info.Size() + 1
 		}
-		members = append(members, member{name, size})
+		members = append(members, treeMember{name, size})
 		total += int64(len(name)+2*binary.MaxVarintLen64) + size
 		return nil
 	})
 	if err != nil {
-		return nil, err
+		return err
 	}
-	data := make([]byte, 0, total)
+	out := e.files[name]
+	tmp, err := newTree(outputPath(name))
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(tmp)
+	out.mode = os.ModeDir | 0555
+	if e.local && key != "" && total >= cache.StreamThreshold {
+		// Local consumers already have the original in the execution tree.
+		// Write a private checkout copy and the cache record from the same
+		// bytes, without retaining one SDK-sized buffer per concurrent job.
+		err = store.PutStream(key, &out.digest, func(dst io.Writer) error {
+			record := bufio.NewWriterSize(dst, 128<<10)
+			if err := writeTree(dir, tmp, members, record); err != nil {
+				return err
+			}
+			return record.Flush()
+		})
+		if err == nil {
+			return e.commitTree(tmp, name, key)
+		}
+		// Cache writes are best-effort. If the producer finished, its
+		// digest and checkout are complete even if the cache rename failed.
+		if out.digest != "" {
+			return e.commitTree(tmp, name, "")
+		}
+		// Retry with the buffered path, discarding any partial checkout.
+		if err := os.RemoveAll(tmp); err != nil {
+			return err
+		}
+		if err := os.Mkdir(tmp, 0700); err != nil {
+			return err
+		}
+	}
+	// Small trees amortize the cache write in one buffer. Isolated
+	// consumers also need a portable copy after this action's tree closes.
+	record := bytes.NewBuffer(make([]byte, 0, total))
+	if err := writeTree(dir, tmp, members, record); err != nil {
+		return err
+	}
+	data := record.Bytes()
+	if key != "" {
+		store.PutWithDigest(key, data, &out.digest)
+	} else if len(out.producer.children) > 0 {
+		out.digest = cache.Digest(data)
+	}
+	if !e.local && len(out.producer.children) > 0 {
+		out.data = data
+	}
+	return e.commitTree(tmp, name, "")
+}
+
+func writeTree(dir, tmp string, members []treeMember, record io.Writer) error {
+	buf := inputBuffers.Get().(*[64 << 10]byte)
+	defer inputBuffers.Put(buf)
+	var header []byte
 	for _, m := range members {
-		data = binary.AppendUvarint(data, uint64(len(m.name)))
-		data = append(data, m.name...)
-		data = binary.AppendUvarint(data, uint64(m.size))
+		header = binary.AppendUvarint(header[:0], uint64(len(m.name)))
+		header = append(header, m.name...)
+		header = binary.AppendUvarint(header, uint64(m.size))
+		if _, err := record.Write(header); err != nil {
+			return err
+		}
+		dest := filepath.Join(tmp, m.name)
 		if m.size == 0 {
+			if err := os.Mkdir(dest, 0755); err != nil {
+				return err
+			}
 			continue
 		}
 		f, err := os.Open(filepath.Join(dir, m.name))
 		if err != nil {
-			return nil, err
+			return err
 		}
-		// Include one spare byte to reject a file that grew after stat.
-		start := len(data)
-		data = data[:start+int(m.size)]
-		n, err := io.ReadFull(f, data[start:])
-		if err == io.ErrUnexpectedEOF || err == io.EOF {
+		output, err := os.OpenFile(dest, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0555)
+		if err != nil {
+			f.Close()
+			return err
+		}
+		// Read one extra byte to detect growth between the walk and copy.
+		n, err := io.CopyBuffer(io.MultiWriter(record, output), io.LimitReader(f, m.size), buf[:])
+		if closeErr := output.Close(); err == nil {
+			err = closeErr
+		}
+		if err == nil {
 			err = f.Chmod(0555)
 		}
 		f.Close()
 		if err != nil {
-			return nil, err
+			return err
 		}
-		if int64(n) != m.size-1 {
-			return nil, fmt.Errorf("directory member %s changed during capture", m.name)
+		if n != m.size-1 {
+			return fmt.Errorf("directory member %s changed during capture", m.name)
 		}
-		data = data[:start+n]
 	}
-	return data, nil
+	return nil
 }
 
 var treeReaders = sync.Pool{New: func() any { return bufio.NewReaderSize(nil, 128<<10) }}
@@ -235,7 +303,7 @@ func (e *executor) restoreTree(name, key string, store cache.Store, dest *cache.
 		return false, nil
 	}
 	if data != nil {
-		return true, e.publishTree(name, key, data, true)
+		return true, e.publishTree(name, data)
 	}
 	out := e.files[name]
 	out.mode, out.treeKey = os.ModeDir|0555, key
@@ -250,16 +318,11 @@ func newTree(dest string) (string, error) {
 	return os.MkdirTemp(parent, ".fazel-tree-")
 }
 
-func (e *executor) publishTree(name, key string, data []byte, hit bool) error {
+func (e *executor) publishTree(name string, data []byte) error {
 	out := e.files[name]
+	out.mode = os.ModeDir | 0555
 	if len(out.producer.children) > 0 {
-		out.mode = os.ModeDir | 0555
-		if out.digest == "" {
-			out.digest = cache.Digest(data)
-		}
-		if hit || !e.local {
-			out.data = data
-		}
+		out.data = data
 	}
 	tmp, err := newTree(outputPath(name))
 	if err != nil {
@@ -269,10 +332,7 @@ func (e *executor) publishTree(name, key string, data []byte, hit bool) error {
 	if err := unpackTree(tmp, bytes.NewReader(data)); err != nil {
 		return err
 	}
-	if len(data) < cache.StreamThreshold {
-		key = ""
-	}
-	return e.commitTree(tmp, name, key)
+	return e.commitTree(tmp, name, "")
 }
 
 func (e *executor) commitTree(tmp, name, key string) error {

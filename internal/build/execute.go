@@ -198,14 +198,7 @@ func (e *executor) execute(ctx context.Context, a *action, stageJobs int) (bool,
 	}
 	if a.Directory {
 		name := a.Outputs[0]
-		data, err := packTree(filepath.Join(dir, name))
-		if err != nil {
-			return false, err
-		}
-		if dest != nil {
-			store.PutWithDigest(key, data, dest.Digest)
-		}
-		return false, e.publishTree(name, key, data, false)
+		return false, e.captureTree(filepath.Join(dir, name), name, key, store)
 	}
 	if manifest != "" {
 		mask, err := a.dependencies(dir)
