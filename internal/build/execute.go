@@ -483,7 +483,13 @@ func (e *executor) runAction(ctx context.Context, a *action, dir string) error {
 		return os.WriteFile(filepath.Join(dir, a.Outputs[0]), []byte(content), 0555)
 	}
 	args := a.Args
-	if a.Script != "" {
+	if a.Run != nil && len(a.Run.Expansions) != 0 {
+		var err error
+		args, err = a.expandArgs(dir)
+		if err != nil {
+			return err
+		}
+	} else if a.Script != "" {
 		// Long genrules source the setup file by exec path. Publish it
 		// atomically since several scripts can share this execution tree.
 		if err := cache.WriteFile(filepath.Join(dir, genruleSetup), []byte("set -eu -o pipefail\n"), 0444); err != nil {

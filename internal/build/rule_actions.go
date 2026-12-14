@@ -372,6 +372,7 @@ type runAction struct {
 	DefaultEnv bool                       `json:",omitempty"`
 	Workspace  string                     `json:",omitempty"`
 	Runfiles   map[string]runfileManifest `json:",omitempty"`
+	Expansions []treeArgs                 `json:",omitempty"`
 }
 
 func (r *runAction) addRunfiles(g *graph, program string, files runfileManifest) error {

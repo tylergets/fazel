@@ -2,6 +2,10 @@ package build
 
 import (
 	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 
 	"go.starlark.net/starlark"
@@ -79,8 +83,20 @@ func (g *argGroup) appendTo(dst, values []string) []string {
 }
 
 type commandArgs struct {
-	frozen bool
-	values []string
+	frozen     bool
+	values     []string
+	expansions []treeArgs
+}
+
+// Only groups with generated directory inputs need to survive analysis.
+// At counts ordinary arguments preceding the group; successive groups can
+// share the same insertion point. Trees indexes File values, not strings
+// that happen to spell the same path.
+type treeArgs struct {
+	argGroup
+	At     int
+	Values []string
+	Trees  []int
 }
 
 func (*commandArgs) Type() string         { return "Args" }
@@ -148,10 +164,14 @@ func (a *commandArgs) add(thread *starlark.Thread, fn *starlark.Builtin, args st
 		}
 	}
 	var values []string
+	var trees []int
 	for value := range starlark.Elements(items) {
 		f, file := value.(*ruleFile)
 		if file && f.directory && expand {
-			return nil, fmt.Errorf("directory arguments require expand_directories=False")
+			if fn.Name() == "add" || mapper != nil {
+				return nil, fmt.Errorf("directory expansion requires add_all or add_joined without map_each")
+			}
+			trees = append(trees, len(values))
 		}
 		if mapper != nil {
 			mapped, err := starlark.Call(thread, mapper, starlark.Tuple{value}, nil)
@@ -183,7 +203,11 @@ func (a *commandArgs) add(thread *starlark.Thread, fn *starlark.Builtin, args st
 		}
 		values = append(values, text)
 	}
-	a.values = g.appendTo(a.values, values)
+	if len(trees) == 0 {
+		a.values = g.appendTo(a.values, values)
+	} else {
+		a.expansions = append(a.expansions, treeArgs{g, len(a.values), values, trees})
+	}
 	return a, nil
 }
 
@@ -191,6 +215,7 @@ func (act *action) addArguments(arguments *starlark.List) error {
 	if arguments == nil {
 		return nil
 	}
+	var inputs map[string]bool
 	for v := range arguments.Elements() {
 		if arg, ok := starlark.AsString(v); ok {
 			act.Args = append(act.Args, arg)
@@ -200,7 +225,64 @@ func (act *action) addArguments(arguments *starlark.List) error {
 		if !ok {
 			return fmt.Errorf("expected string or Args")
 		}
+		for _, group := range obj.expansions {
+			if inputs == nil {
+				inputs = make(map[string]bool, len(act.Inputs))
+				for _, name := range act.Inputs {
+					inputs[name] = true
+				}
+			}
+			for _, i := range group.Trees {
+				if !inputs[group.Values[i]] {
+					return fmt.Errorf("expanded directory %s is not an action input", group.Values[i])
+				}
+			}
+			group.At += len(act.Args)
+			if act.Run == nil {
+				// Preserve the plain run_shell environment.
+				act.Run = &runAction{DefaultEnv: true, Env: []string{"LC_ALL=C"}}
+			}
+			act.Run.Expansions = append(act.Run.Expansions, group)
+		}
 		act.Args = append(act.Args, obj.values...)
 	}
 	return nil
+}
+
+// Run only on a cache miss, after input verification and staging. The
+// action key includes the expansion recipe and the input tree digests.
+func (act *action) expandArgs(dir string) ([]string, error) {
+	var args []string
+	next := 0
+	members := make(map[string][]string)
+	for _, group := range act.Run.Expansions {
+		args = append(args, act.Args[next:group.At]...)
+		next = group.At
+		var values []string
+		start := 0
+		for _, i := range group.Trees {
+			values = append(values, group.Values[start:i]...)
+			start = i + 1
+			tree := group.Values[i]
+			files, ok := members[tree]
+			if !ok {
+				err := fs.WalkDir(os.DirFS(filepath.Join(dir, tree)), ".", func(name string, d fs.DirEntry, err error) error {
+					if err == nil && !d.IsDir() {
+						files = append(files, tree+"/"+name)
+					}
+					return err
+				})
+				if err != nil {
+					return nil, fmt.Errorf("expanding %s: %w", tree, err)
+				}
+				// Bazel sorts complete exec paths, not directory entries.
+				slices.Sort(files)
+				members[tree] = files
+			}
+			values = append(values, files...)
+		}
+		values = append(values, group.Values[start:]...)
+		args = group.appendTo(args, values)
+	}
+	return append(args, act.Args[next:]...), nil
 }

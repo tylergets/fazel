@@ -199,27 +199,34 @@ inspect(name="inspect", srcs=[":group"], extra="extra")`,
     manifest = ctx.actions.declare_file("manifest")
     assets = ctx.actions.declare_directory("assets")
     types = ctx.actions.declare_directory("types")
+    empty = ctx.actions.declare_directory("empty")
     ctx.actions.run_shell(
         inputs = [ctx.file.src],
-        outputs = [manifest, assets, types],
-        arguments = [ctx.file.src.path, manifest.path, assets.path, types.path],
+        outputs = [manifest, assets, types, empty],
+        arguments = [ctx.file.src.path, manifest.path, assets.path, types.path, empty.path],
         use_default_shell_env = True,
         command = """set -eu
 cp "$1" "$2"
-mkdir -p "$3/sub" "$4"
+mkdir -p "$3/sub" "$4" "$5"
+touch "$3/sub file" "$3/sub.txt"
 head -c 1048581 /dev/zero > "$3/sub/blob"
 cp "$1" "$3/sub/$(cat "$1")"
 echo 'export type T = number;' > "$4/main.d.ts"
 """,
     )
-    return [DefaultInfo(files=depset([manifest, assets, types]))]
+    return [DefaultInfo(files=depset([manifest, assets, types, empty]))]
 
 def _inspect(ctx):
-    manifest, assets, types = ctx.files.srcs
+    manifest, assets, types, empty = ctx.files.srcs
     if manifest.is_directory or not assets.is_directory or not types.is_directory:
         fail("incorrect file types")
     out = ctx.actions.declare_file("report")
     summary = ctx.actions.declare_directory("summary")
+    paths = ctx.actions.args().add("start")
+    paths.add_all("--empty", [empty], terminate_with = "end")
+    paths.add_all("--files", [assets, manifest, types, assets], before_each = "-i", uniquify = True)
+    paths.add_joined("--joined", ctx.files.srcs, join_with = ":", format_each = "/%s")
+    paths.add_all([assets], expand_directories = False)
     ctx.actions.run(
         executable = "bash",
         inputs = ctx.files.srcs + [ctx.file.extra],
@@ -228,9 +235,10 @@ def _inspect(ctx):
         arguments = ["-c", """set -eu
 cat "$1" "$2/sub/$(cat "$1")" "$3/main.d.ts" "$4" > "$5"
 sha256sum < "$2/sub/blob" >> "$5"
+printf '<%s>\\n' "${@:7}" >> "$5"
 mkdir -p "$6"
 sha256sum < "$5" > "$6/digest"
-""", "", manifest.path, assets.path, types.path, ctx.file.extra.path, out.path, summary.path],
+""", "", manifest.path, assets.path, types.path, ctx.file.extra.path, out.path, summary.path, paths, "end"],
     )
     return [DefaultInfo(files=depset([out, summary]))]
 
@@ -243,7 +251,7 @@ inspect = rule(implementation=_inspect, attrs={"srcs": attr.label_list(), "extra
 		dir := checkout()
 		writeWorkspace(t, dir, map[string]string{"version": version, "extra": extra})
 		bin := s.bazel(t, dir, "//:inspect")
-		for _, tree := range []string{"assets", "assets/sub", "types", "summary"} {
+		for _, tree := range []string{"assets", "assets/sub", "types", "empty", "summary"} {
 			if err := os.Chmod(filepath.Join(bin, tree), 0755); err != nil {
 				t.Fatal(err)
 			}
