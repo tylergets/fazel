@@ -989,9 +989,13 @@ flag_alias(name="build_python_zip", starlark_flag="//python/config_settings:buil
 	addModule("common", "1.10", commonDeps, map[string]string{
 		"BUILD": `exports_files(["text"])`, "text": "v1.10\n",
 	})
-	addModule("bridge", "1", `bazel_dep(name="common",version="1.10",repo_name="shared")`, map[string]string{
-		"BUILD": `alias(name="via",actual="@shared//:text",visibility=["//visibility:public"])`,
-	})
+	bridge := func(command string) {
+		addModule("bridge", "1", `bazel_dep(name="common",version="1.10",repo_name="shared")`, map[string]string{
+			"BUILD":    `alias(name="via",actual="@shared//:text",visibility=["//visibility:public"])`,
+			"copy.bzl": fmt.Sprintf("COPY = %q", command),
+		})
+	}
+	bridge("cat $(SRCS) > $@")
 	checkout := func() string {
 		t.Helper()
 		dir := t.TempDir()
@@ -999,7 +1003,8 @@ flag_alias(name="build_python_zip", starlark_flag="//python/config_settings:buil
 			"MODULE.bazel": `module(name="demo")
 bazel_dep(name="common", version="1.2")
 bazel_dep(name="bridge", version="1")`,
-			"BUILD": `genrule(name="copy",srcs=["@common//:text","@bridge//:via"],outs=["out"],cmd="cat $(SRCS) > $@")`,
+			"BUILD": `load("@bridge//:copy.bzl", "COPY")
+genrule(name="copy",srcs=["@common//:text","@bridge//:via"],outs=["out"],cmd=COPY)`,
 		})
 		return dir
 	}
@@ -1013,8 +1018,15 @@ bazel_dep(name="bridge", version="1")`,
 		}
 	}
 	build(t.TempDir(), false, "v1.10\n")
+	// Only common supplies an action input. The remote worker can skip
+	// bridge's archive, but replacing its registry pin must reload copy.bzl.
+	if err := os.Remove(filepath.Join(dist, "bridge-1.tar")); err != nil {
+		t.Fatal(err)
+	}
 	local := t.TempDir()
 	build(local, true, "v1.10\n")
+	bridge("sed 's/^v1[.]10/updated/' $(SRCS) > $@")
+	build(local, false, "updated\n")
 	addModule("common", "1.10", commonDeps, map[string]string{"BUILD": `exports_files(["text"])`, "text": "replacement\n"})
 	build(local, false, "replacement\n")
 	// An overlay can replace an existing member without changing the tarball.

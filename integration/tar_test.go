@@ -51,6 +51,12 @@ func TestTar(t *testing.T) {
 	defer remote.Close()
 	var want map[string]fingerprint
 	local := t.TempDir()
+	// The worker needs the executable for action inputs, but not tar.bzl,
+	// Skylib or any other archive used only to construct the action graph.
+	dist, workerDist := os.Getenv("BAZEL_DISTDIR"), t.TempDir()
+	if err := os.Symlink(filepath.Join(dist, "tar_linux_amd64"), filepath.Join(workerDist, "tar_linux_amd64")); err != nil {
+		t.Fatal(err)
+	}
 	for _, state := range []struct {
 		name string
 		runs int
@@ -66,7 +72,11 @@ func TestTar(t *testing.T) {
 			want = p.products(t, filepath.Join(dir, "bazel-bin"))
 		}
 		args := append([]string{"--remote-cache=" + remote.URL, "--remote-upload"}, p.buildArgs()...)
+		if state.name != "cold" {
+			t.Setenv("BAZEL_DISTDIR", workerDist)
+		}
 		st := s.build(t, dir, local, args...)
+		t.Setenv("BAZEL_DISTDIR", dist)
 		if st.Hit != (state.name != "cold") || st.Hit && st.Evaluations != 0 || st.Executed != state.runs || st.Executed+st.Restored != p.actions() {
 			t.Fatalf("%s: %+v", state.name, st)
 		}

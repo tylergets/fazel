@@ -917,9 +917,12 @@ such as the commit ID written by `git archive`. Tar archives can also contain
 relative file symlinks and directory links to subtrees without symlinks
 inside the stripped repository. Fazel verifies registry overlays
 and applies them before the ordered, checksummed patches. It publishes
-verified trees under the local cache’s `repositories/` directory. A fresh cache
-needs the archives even when restoring analysis over HTTP. For `http_file`,
-Fazel checks the SHA-256 of the input on every build.
+verified trees under the local cache’s `repositories/` directory. On an HTTP
+analysis hit, a fresh worker skips pinned archives used only to load rules
+and toolchains. It checks their declarations and registry inputs, including
+patches and overlays. It still restores archives that supply action inputs
+or repository executables, or have override patches or commands. For
+`http_file`, Fazel checks the SHA-256 of the input on every build.
 
 Repository rules can write top-level files before extracting an archive into
 a separate directory. After extraction, `repository_ctx.execute` runs in a
@@ -1083,6 +1086,7 @@ nix develop -c go test -count=1 -v ./...          # Run tests with verbose outpu
 ./scripts/benchmark.sh --tar 3                    # Brotli sources via upstream tar.bzl and bsdtar
 ./scripts/benchmark.sh --typescript 3             # TypeScript 7 SDK, warm RSS and compiler change
 ./scripts/benchmark.sh --compiler-change 10       # Isolate the switch to 5.8.2, including CPU time
+./scripts/benchmark.sh --fresh-worker 10          # Empty disk cache, HTTP restore of tar and Vitest
 ./scripts/benchmark.sh --npm 3                    # Imports, lockfile translation, linking and TypeScript
 ./scripts/benchmark.sh --transitions 3            # C++ variants, wrapped test and split transitions
 ./scripts/benchmark.sh --exec 3                   # Target and exec generators

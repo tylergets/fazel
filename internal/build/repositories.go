@@ -178,36 +178,52 @@ func (r *repository) ensureFiles(c repositoryCache) error {
 	return nil
 }
 
-// Purely in-memory repositories are intermediate results of analysis.
-// Retain their generator inputs, but avoid saving and revalidating the
-// generated modules when nothing needs their files after analysis.
+// A pinned archive used only for analysis is represented by its inputs:
+// the loader records source.json, patches, overlays and the declarations
+// that supplied the pin. A fresh worker needn't download and unpack the
+// same tree just to rediscover the same BUILD files and .bzl code.
 func (g *graph) finishRepositories(c repositoryCache) error {
 	if len(g.Repositories) == 0 {
 		return nil
 	}
+	ephemeral := make(map[string]bool)
+	for name, r := range g.Repositories {
+		// Patch commands may observe host state outside the archive.
+		if src := r.Archive; src != nil && src.Override == nil {
+			ephemeral[name] = true
+		}
+	}
 	for _, name := range g.Sources {
 		repo, _ := splitRepository(name)
+		delete(ephemeral, repo)
 		if err := g.Repositories[repo].ensureFiles(c); err != nil {
 			return err
 		}
 	}
-	var ephemeral map[string]bool
+	// Tool validation requires the actual executable and its mode.
+	for name := range g.RepoTools {
+		repo, _ := splitRepository(name)
+		delete(ephemeral, repo)
+	}
 	for name, r := range g.Repositories {
 		if r.Generated != nil && r.localRoot == "" {
-			if ephemeral == nil {
-				ephemeral = make(map[string]bool)
-			}
+			// In-memory repository: no consumer requested a physical file.
 			ephemeral[name] = true
-			delete(g.Repositories, name)
 		}
 	}
 	if len(ephemeral) > 0 {
-		unused := func(name, _ string) bool {
+		for name := range ephemeral {
+			delete(g.Repositories, name)
+		}
+		unused := func(name string) bool {
 			repo, _ := splitRepository(name)
 			return ephemeral[repo]
 		}
-		maps.DeleteFunc(g.Modules, unused)
-		maps.DeleteFunc(g.Packages, unused)
+		maps.DeleteFunc(g.Modules, func(name, _ string) bool { return unused(name) })
+		maps.DeleteFunc(g.Packages, func(pkg, _ string) bool { return unused(pkg) })
+		maps.DeleteFunc(g.MissingFiles, func(name string, _ bool) bool { return unused(name) })
+		maps.DeleteFunc(g.ToolchainPackages, func(pkg string, _ []string) bool { return unused(pkg) })
+		g.Globs = slices.DeleteFunc(g.Globs, func(pattern globRecord) bool { return unused(pattern.Pkg) })
 	}
 	return nil
 }
