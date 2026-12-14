@@ -313,6 +313,8 @@ func (act *action) requirements(req *starlark.Dict) error {
 			act.NoRemote = true
 		case "no-remote-exec", "no-sandbox":
 			// Already executed locally.
+		case "supports-path-mapping":
+			// Optional capability; the executor uses unmapped paths.
 		default:
 			return fmt.Errorf("unsupported execution requirement %q", key)
 		}
@@ -371,12 +373,21 @@ func (s *ruleActions) run(_ *starlark.Thread, _ *starlark.Builtin, args starlark
 	var outputs, arguments *starlark.List
 	var env, requirements *starlark.Dict
 	var progress, mnemonic string
+	var toolchain starlark.Value
 	act := action{Run: new(runAction)}
 	if err := starlark.UnpackArgs("run", args, kwargs, "outputs", &outputs, "executable", &executable,
 		"inputs?", &inputs, "tools?", &tools, "arguments?", &arguments, "mnemonic?", &mnemonic,
 		"progress_message?", &progress, "use_default_shell_env?", &act.Run.DefaultEnv, "env??", &env,
-		"execution_requirements??", &requirements); err != nil {
+		"execution_requirements??", &requirements, "toolchain??", &toolchain); err != nil {
 		return nil, err
+	}
+	if toolchain != nil {
+		switch toolchain.(type) {
+		case starlark.String, labelValue:
+			// Execution and target platforms are both Linux x86-64.
+		default:
+			return nil, fmt.Errorf("expected a toolchain label, got %s", toolchain)
+		}
 	}
 	if err := act.requirements(requirements); err != nil {
 		return nil, err

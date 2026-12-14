@@ -11,7 +11,7 @@
   inputs.rulesNode = { url = "github:bazel-contrib/rules_nodejs/v6.3.3"; flake = false; };
   inputs.examples = { url = "github:bazelbuild/examples/c511c5d8659148c4d6ef715f24864c90cc25a6ab"; flake = false; };
   inputs.generators = { url = "github:bazelbuild/examples/b3cd1925b9623075a53a45cb82fc4df045d64275"; flake = false; };
-  inputs.registry = { url = "github:bazelbuild/bazel-central-registry/66563c56467079a633e77cb46b17513dd9152f08"; flake = false; };
+  inputs.registry = { url = "github:bazelbuild/bazel-central-registry/52258e339a068ee1afc4e65d6ef4a8303c8a55d9"; flake = false; };
 
   outputs = { nixpkgs, re2, re2Modules, brotli, flatbuffers, ortools, skylib, bazelSrc, rulesNode, examples, generators, registry, ... }:
     let
@@ -69,6 +69,9 @@
         "abseil-cpp/20240722.0" "zlib/1.3.1.bcr.3" "rules_python/0.33.2"
         "rules_proto/6.0.0-rc1" "apple_support/1.15.1"
         "aspect_rules_js/2.2.0" "aspect_bazel_lib/2.8.1" "rules_nodejs/6.3.0"
+        "aspect_rules_js/3.6.1" "bazel_lib/3.7.0" "rules_nodejs/6.7.7"
+        "tar.bzl/0.10.4" "hermetic_launcher/0.0.17" "bazel_skylib/1.9.2"
+        "protobuf/36.2" "bazel_features/1.55.0" "rules_cc/0.2.18" "platforms/1.1.0"
       ]);
       bazelTools = pkgs.runCommand "fazel-bazel-tools" {} ''
         mkdir -p "$out/tools"
@@ -121,6 +124,7 @@
         MODULE_GLOP_SRC = proto.glop;
         MODULE_CPSAT_SRC = proto.cpsat;
         MODULE_JS_SRC = import ./integration/js.nix { inherit pkgs; };
+        MODULE_VITEST_SRC = import ./integration/js.nix { inherit pkgs; vitest = true; };
         MODULE_DATA_SRC = "${examples}/bzlmod/03-introduce_dependencies_with_module_extension";
         MODULE_SHELL_SRC = "${examples}/bzlmod/04-local_config_and_register_toolchains";
         FAZEL_TOOL_PATH = toolPath;

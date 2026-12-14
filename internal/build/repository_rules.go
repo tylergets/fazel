@@ -59,10 +59,10 @@ func (r *resolver) repositoryRule(prefix string) builtinFunc {
 		var impl starlark.Callable
 		var doc string
 		var environ stringList
-		var local bool
+		var local, configure bool
 		schema := starlark.NewDict(0)
 		pkg := thread.Local("package")
-		if err := starlark.UnpackArgs("repository_rule", args, kwargs, "implementation", &impl, "environ?", &environ, "local?", &local, "attrs?", &schema, "doc?", &doc); err != nil {
+		if err := starlark.UnpackArgs("repository_rule", args, kwargs, "implementation", &impl, "environ?", &environ, "local?", &local, "configure?", &configure, "attrs?", &schema, "doc?", &doc); err != nil {
 			return nil, err
 		}
 		return starlark.NewBuiltin(impl.Name(), func(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {

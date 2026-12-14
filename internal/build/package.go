@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"path"
 	"regexp"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -129,6 +130,7 @@ func (sl *stringList) Unpack(v starlark.Value) error {
 }
 
 type loader struct {
+	loadAccess map[string]*rule
 	modulePkgs map[string]string
 	httpRules  starlark.StringDict
 	a          *analyzer
@@ -159,6 +161,10 @@ func (p *loader) deferRule(fn *starlark.Builtin, kwargs []starlark.Tuple, err er
 	return starlark.None, nil
 }
 
+func unsupportedBuiltin(_ *starlark.Thread, fn *starlark.Builtin, _ starlark.Tuple, _ []starlark.Tuple) (starlark.Value, error) {
+	return nil, fmt.Errorf("%s is unsupported", fn.Name())
+}
+
 func (a *analyzer) newLoader(pkg string) *loader {
 	p := &loader{a: a, pkg: pkg, rules: make(map[string]*rule), conditions: make(map[string]bool), modules: make(map[string]starlark.StringDict)}
 	env := starlark.StringDict{}
@@ -169,17 +175,18 @@ func (a *analyzer) newLoader(pkg string) *loader {
 		env[name] = starlark.NewBuiltin(name, p.builtin)
 	}
 	env["label_flag"] = starlark.NewBuiltin("label_flag", p.declare)
+	env["starlark_doc_extract"] = starlark.NewBuiltin("starlark_doc_extract", p.declare)
 	env["toolchain_type"] = starlark.NewBuiltin("toolchain_type", p.declare)
 	env["constraint_setting"] = starlark.NewBuiltin("constraint_setting", p.declare)
 	env["constraint_value"] = starlark.NewBuiltin("constraint_value", p.declare)
 	for _, name := range []string{"proto_library", "cc_proto_library", "proto_lang_toolchain", "java_proto_library", "java_lite_proto_library"} {
 		env[name] = starlark.NewBuiltin(name, p.declare)
 	}
-	// rules_python re-exports the runtime rule and version aspect alongside
-	// py_binary. Loading their definitions does not select a Python runtime.
-	env["py_runtime"] = starlark.NewBuiltin("py_runtime", func(_ *starlark.Thread, _ *starlark.Builtin, _ starlark.Tuple, _ []starlark.Tuple) (starlark.Value, error) {
-		return nil, fmt.Errorf("custom py_runtime is unsupported")
-	})
+	// rules_python and rules_cc compatibility modules re-export the full
+	// native rule family even for consumers loading only a provider.
+	for _, name := range []string{"py_runtime", "cc_import", "cc_shared_library", "objc_import", "objc_library", "fdo_prefetch_hints", "fdo_profile", "memprof_profile", "propeller_optimize", "cc_toolchain", "cc_toolchain_alias"} {
+		env[name] = starlark.NewBuiltin(name, unsupportedBuiltin)
+	}
 	env["bazel_version"] = starlark.String("7.6.0")
 	env["native"] = starlarkstruct.FromStringDict(starlark.String("native"), env)
 	delete(env, "bazel_version")
@@ -188,14 +195,18 @@ func (a *analyzer) newLoader(pkg string) *loader {
 	env["coverage_common"] = coverageCommon
 	env["InstrumentedFilesInfo"] = instrumentedFilesInfo
 	env["RunEnvironmentInfo"] = &provider{key: "RunEnvironmentInfo"}
-	for _, name := range []string{"PyInfo", "PyRuntimeInfo", "JavaInfo", "JavaPluginInfo", "ProtoInfo", "OutputGroupInfo", "CcInfo", "CcToolchainConfigInfo", "DebugPackageInfo"} {
+	for _, name := range []string{"PyInfo", "PyRuntimeInfo", "PyCcLinkParamsProvider", "JavaInfo", "JavaPluginInfo", "ProtoInfo", "OutputGroupInfo", "CcInfo", "CcToolchainConfigInfo", "CcSharedLibraryInfo", "CcSharedLibraryHintInfo", "PackageSpecificationInfo", "DebugPackageInfo"} {
 		env[name] = &provider{key: name}
 	}
+	// Bazel 7 feature detection re-exports these globals without using them.
+	env["cc_proto_aspect"] = record("aspect", nil)
+	env["subrule"] = starlark.NewBuiltin("subrule", unsupportedBuiltin)
 	env["proto_common_do_not_use"] = record("proto_common", starlark.StringDict{"ProtoLangToolchainInfo": &provider{key: "ProtoLangToolchainInfo"}})
 	env["java_common"] = record("java_common", starlark.StringDict{"JavaRuntimeInfo": &provider{key: "JavaRuntimeInfo"}})
 	env["struct"] = starlark.NewBuiltin("struct", starlarkstruct.Make)
 	env["json"] = json.Module
 	env["rule"] = starlark.NewBuiltin("rule", p.defineRule)
+	env["visibility"] = starlark.NewBuiltin("visibility", p.loadVisibility)
 	env["repository_rule"] = starlark.NewBuiltin("repository_rule", (*resolver)(nil).repositoryRule(""))
 	env["transition"] = starlark.NewBuiltin("transition", defineTransition)
 	env["config"] = config
@@ -211,7 +222,8 @@ func (a *analyzer) newLoader(pkg string) *loader {
 	env["depset"] = starlark.NewBuiltin("depset", newFileSet)
 	env["DefaultInfo"] = defaultInfoBuiltin
 	env["Label"] = starlark.NewBuiltin("Label", p.labelValue)
-	env["cc_common"] = starlarkstruct.FromStringDict(starlark.String("cc_common"), nil)
+	env["cc_common"] = record("cc_common", starlark.StringDict{"merge_cc_infos": starlark.NewBuiltin("merge_cc_infos", unsupportedBuiltin)})
+	env["apple_common"] = record("apple_common", starlark.StringDict{"Objc": &provider{key: "Objc"}, "new_objc_provider": starlark.NewBuiltin("new_objc_provider", unsupportedBuiltin)})
 	env["platform_common"] = platformCommon
 	env["config_common"] = configCommon
 	p.env = env
@@ -340,6 +352,40 @@ func (p *loader) thread(filename, pkg string) *starlark.Thread {
 	return thread
 }
 
+func (p *loader) loadVisibility(thread *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+	var value starlark.Value
+	if err := starlark.UnpackArgs("visibility", args, kwargs, "value", &value); err != nil {
+		return nil, err
+	}
+	if _, ok := p.modulePkgs[thread.Name]; !ok || p.loadAccess[thread.Name] != nil {
+		return nil, fmt.Errorf("visibility may only be declared once in a .bzl file")
+	}
+	var specs stringList
+	if s, ok := starlark.AsString(value); ok {
+		specs = stringList{s}
+	} else if err := specs.Unpack(value); err != nil {
+		return nil, err
+	}
+	if p.loadAccess == nil {
+		p.loadAccess = make(map[string]*rule)
+	}
+	p.loadAccess[thread.Name] = &rule{packages: specs}
+	return starlark.None, nil
+}
+
+func (p *loader) checkLoad(name, parent string) error {
+	access := p.loadAccess[name]
+	if access == nil || parent == p.modulePkgs[name] || slices.Contains(access.packages, "public") {
+		return nil
+	}
+	repo, _ := splitRepository(p.modulePkgs[name])
+	from, pkg := splitRepository(parent)
+	if repo != from || !access.matchesPackage(pkg) {
+		return fmt.Errorf("%s is not visible to //%s", name, parent)
+	}
+	return nil
+}
+
 func (p *loader) load(parent, text string) (starlark.StringDict, error) {
 	if text == "@bazel_tools//tools/build_defs/repo:http.bzl" {
 		if p.httpRules != nil {
@@ -367,7 +413,7 @@ func (p *loader) load(parent, text string) (starlark.StringDict, error) {
 		if globals == nil {
 			return nil, fmt.Errorf("load cycle at %s", name)
 		}
-		return globals, nil
+		return globals, p.checkLoad(name, parent)
 	}
 	if err := p.a.checkBoundary(l); err != nil {
 		return nil, err
@@ -400,7 +446,7 @@ func (p *loader) load(parent, text string) (starlark.StringDict, error) {
 	}
 	globals.Freeze()
 	p.modules[name] = globals
-	return globals, nil
+	return globals, p.checkLoad(name, parent)
 }
 
 func (p *loader) declare(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
@@ -444,6 +490,10 @@ func (p *loader) declare(_ *starlark.Thread, fn *starlark.Builtin, args starlark
 	var features stringList
 	params := []any{"name", &r.name}
 	switch r.kind {
+	case "starlark_doc_extract":
+		var deps, symbols stringList
+		params = append(params, "src", &r.actual, "deps?", &deps, "symbol_names?", &symbols)
+		r.selectErr = fmt.Errorf("%s is unsupported", r.kind)
 	case "constraint_value":
 		params = append(params, "constraint_setting", &r.actual)
 	case "toolchain":

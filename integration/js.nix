@@ -1,18 +1,35 @@
-{ pkgs }:
+{ pkgs, vitest ? false }:
+
+let
+  runner = pkgs.importNpmLock.buildNodeModules {
+    npmRoot = ./vitest;
+    inherit (pkgs) nodejs;
+  };
+  wrapper = if vitest then "node_bin/node" else "node_wrapper.sh";
+  nodeType = if vitest then "runtime_toolchain_type" else "toolchain_type";
+in
 
 # Register Nix tools with the upstream rules rather than downloading a
 # second Node.js SDK. The Nix build sandbox has no /usr/bin/env.
-pkgs.runCommand "fazel-rules-js" {} ''
+pkgs.runCommand "fazel-rules-js" {} (''
   mkdir -p "$out/src"
   cd "$out"
   cat > MODULE.bazel <<'EOF'
   module(name = "demo")
-  bazel_dep(name = "aspect_rules_js", version = "2.1.1")
+  bazel_dep(name = "aspect_rules_js", version = "${if vitest then "3.6.0" else "2.1.1"}")
+  ${if vitest then ''
+  bazel_dep(name = "bazel_lib", version = "3.7.0", repo_name = "libtools")
+  bazel_dep(name = "aspect_bazel_lib", version = "2.22.5")
+  bazel_dep(name = "rules_nodejs", version = "6.7.7")
+  bazel_dep(name = "protobuf", version = "36.2")
+  bazel_dep(name = "rules_python", version = "2.5.2")
+  '' else ''
   bazel_dep(name = "aspect_bazel_lib", version = "2.8.1", repo_name = "libtools")
   bazel_dep(name = "rules_nodejs", version = "6.3.0")
+  ''}
   single_version_override(
       module_name = "aspect_rules_js",
-      version = "2.2.0",
+      version = "${if vitest then "3.6.1" else "2.2.0"}",
       patches = ["//:bash.patch"],
       patch_strip = 1,
   )
@@ -25,9 +42,9 @@ pkgs.runCommand "fazel-rules-js" {} ''
   @@ -1 +1 @@
   -#!/usr/bin/env bash
   +#!${pkgs.bash}/bin/bash
-  diff --git a/js/private/node_wrapper.sh b/js/private/node_wrapper.sh
-  --- a/js/private/node_wrapper.sh
-  +++ b/js/private/node_wrapper.sh
+  diff --git a/js/private/${wrapper} b/js/private/${wrapper}
+  --- a/js/private/${wrapper}
+  +++ b/js/private/${wrapper}
   @@ -1 +1 @@
   -#!/usr/bin/env bash
   +#!${pkgs.bash}/bin/bash
@@ -39,13 +56,11 @@ pkgs.runCommand "fazel-rules-js" {} ''
 
   exports_files(["bash.patch"])
   nodejs_toolchain(name = "node", node_path = "${pkgs.nodejs}/bin/node", npm = "npm")
-  toolchain(name = "node_tool", toolchain = ":node", toolchain_type = "@rules_nodejs//nodejs:toolchain_type")
+  toolchain(name = "node_tool", toolchain = ":node", toolchain_type = "@rules_nodejs//nodejs:${nodeType}")
   coreutils_toolchain(name = "core", binary = "coreutils")
   toolchain(name = "copy_tool", toolchain = ":core", toolchain_type = "@libtools//lib:coreutils_toolchain_type")
 
   js_library(name = "lib", srcs = ["src/total.js"])
-  js_test(name = "checks", entry_point = "checks.js", data = [":lib", "items.json"], args = ["42"], size = "small")
-  js_test(name = "empty", entry_point = "checks.js", data = [":lib", "items.json"], args = ["0"], size = "small")
   EOF
   cat > coreutils <<'EOF'
   #!${pkgs.bash}/bin/bash
@@ -57,6 +72,27 @@ pkgs.runCommand "fazel-rules-js" {} ''
   EOF
   chmod +x coreutils npm
   echo 'module.exports = (items) => items.reduce((sum, n) => sum + n, 0);' > src/total.js
+'' + (if vitest then ''
+  echo 'import "file://${runner}/node_modules/vitest/dist/cli.js";' > run.mjs
+  for i in {0..7}; do
+    cat >> BUILD <<EOF
+  js_test(
+      name = "vitest_$i",
+      entry_point = "run.mjs",
+      data = [":lib", "case$i.test.js"],
+      args = ["run", "--globals", "--no-file-parallelism", "--maxWorkers=1", "--no-cache", "case$i.test.js"],
+  )
+  EOF
+    cat > "case$i.test.js" <<EOF
+  const total = require("./src/total.js");
+  test("total $i", () => expect(total([$i, 7])).toBe($((i + 7))));
+  EOF
+  done
+'' else ''
+  cat >> BUILD <<'EOF'
+  js_test(name = "checks", entry_point = "checks.js", data = [":lib", "items.json"], args = ["42"], size = "small")
+  js_test(name = "empty", entry_point = "checks.js", data = [":lib", "items.json"], args = ["0"], size = "small")
+  EOF
   echo '{"42":[13,29],"0":[]}' > items.json
   cat > checks.js <<'EOF'
   const assert = require("node:assert/strict");
@@ -65,4 +101,4 @@ pkgs.runCommand "fazel-rules-js" {} ''
   assert.equal(total(require("./items.json")[expected]), Number(expected));
   console.log("total:", expected);
   EOF
-''
+''))

@@ -24,8 +24,27 @@ var coverageCommon = record("coverage_common", starlark.StringDict{
 	}),
 })
 
-// Aspect definitions can be loaded; applying one to a label is rejected
-// when the containing target is requested.
+// A dependency that lacks a required provider doesn't need the aspect.
+// Reject actual applications and unsupported provider predicates.
+func appliesTo(aspect starlark.Value, t target) bool {
+	def, ok := aspect.(*starlarkstruct.Struct)
+	if !ok || def.Constructor() != starlark.String("aspect") {
+		return true
+	}
+	v, _ := def.Attr("required_providers")
+	if required, ok := v.(*starlark.List); ok {
+		for item := range required.Elements() {
+			if p, ok := item.(*provider); ok && t.providers[p.key] == nil {
+				if p.key == "ProtoInfo" && t.proto != nil || p.key == "CcInfo" && t.cc != nil || p.key == "JavaInfo" && t.java != nil {
+					continue
+				}
+				return false
+			}
+		}
+	}
+	return true
+}
+
 func defineAspect(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 	var impl starlark.Callable
 	var attrs stringList

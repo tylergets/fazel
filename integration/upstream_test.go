@@ -597,6 +597,31 @@ func TestUpstream(t *testing.T) {
 	}
 }
 
+// This graph includes rules_python's flag_alias and Protobuf 36.2, which
+// require newer Bazel versions. TestUpstream compares the Bazel 7 fixture.
+func TestVitest(t *testing.T) {
+	s := setup(t)
+	p := project{src: "MODULE_VITEST_SRC"}
+	for i := range 8 {
+		p.targets = append(p.targets, fmt.Sprintf("//:vitest_%d", i))
+	}
+	local := t.TempDir()
+	cold := s.build(t, p.checkout(t), local, p.targets...)
+	dir := p.checkout(t)
+	warm := s.build(t, dir, local, p.targets...)
+	// Eight launchers and test files plus one shared runner and library.
+	if cold.Executed != 18 || !warm.Hit || warm.Executed != 0 || warm.Restored != cold.Executed {
+		t.Fatalf("cold %+v, warm %+v", cold, warm)
+	}
+	log := run(t, dir, s.binary, append([]string{"test", "--cache-dir", local}, p.targets...)...)
+	for i := range p.targets {
+		if !bytes.Contains(log, fmt.Appendf(nil, "case%d.test.js", i)) {
+			t.Fatalf("missing case %d in Vitest output: %s", i, log)
+		}
+	}
+	t.Logf("8 Vitest targets passed; executed=%d restored=%d", cold.Executed, warm.Restored)
+}
+
 // Compile and link across repository boundaries. Both worktrees contain
 // independent copies of the full RE2 checkout at a workspace-relative path.
 func TestExternalCC(t *testing.T) {

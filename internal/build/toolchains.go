@@ -70,7 +70,7 @@ var configCommon = record("config_common", starlark.StringDict{
 })
 
 type toolchainRequirement struct {
-	name      string
+	name      starlark.Value
 	mandatory bool
 }
 
@@ -88,14 +88,12 @@ func (types *toolchainRequirements) Unpack(v starlark.Value) error {
 			m, _ := req.Attr("mandatory")
 			mandatory = bool(m.Truth())
 		}
-		name, ok := starlark.AsString(item)
-		if l, isLabel := item.(labelValue); isLabel {
-			name, ok = l.String(), true
-		}
-		if !ok {
+		switch item.(type) {
+		case starlark.String, labelValue:
+			*types = append(*types, toolchainRequirement{item, mandatory})
+		default:
 			return fmt.Errorf("expected toolchain label or config_common.toolchain_type")
 		}
-		*types = append(*types, toolchainRequirement{name, mandatory})
 	}
 	return nil
 }
@@ -112,14 +110,17 @@ func (a *analyzer) resolveToolchains(pkg string, types toolchainRequirements) (*
 	}
 	result := starlark.NewDict(len(types))
 	for _, req := range types {
-		text := req.name
 		r, err := a.resolver()
 		if err != nil {
 			return nil, err
 		}
-		want, err := a.parseLabel(pkg, text)
-		if err != nil {
-			return nil, err
+		resolved, ok := req.name.(labelValue)
+		want := resolved.label
+		if !ok {
+			want, err = a.parseLabel(pkg, string(req.name.(starlark.String)))
+			if err != nil {
+				return nil, err
+			}
 		}
 		value, err := a.toolchain(r, want)
 		if err != nil {
@@ -131,7 +132,10 @@ func (a *analyzer) resolveToolchains(pkg string, types toolchainRequirements) (*
 			}
 			value = starlark.None
 		}
-		if err := result.SetKey(starlark.String(text), value); err != nil {
+		if err := result.SetKey(req.name, value); err != nil {
+			return nil, err
+		}
+		if err := result.SetKey(labelValue{want}, value); err != nil {
 			return nil, err
 		}
 	}

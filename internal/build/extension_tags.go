@@ -130,6 +130,12 @@ func repoAttributes(fn string, schema *starlark.Dict, args starlark.Tuple, kwarg
 			if err := list.Unpack(values[k]); err != nil {
 				return nil, fmt.Errorf("%s: %s: %w", fn, k, err)
 			}
+		case starlark.String("string_dict"), starlark.String("string_list_dict"):
+			dict, err := stringDictAttr(k, string(kind.(starlark.String)), values[k])
+			if err != nil {
+				return nil, fmt.Errorf("%s: %w", fn, err)
+			}
+			values[k] = dict
 		default:
 			return nil, fmt.Errorf("%s: unsupported repository attribute type %s", fn, kind)
 		}

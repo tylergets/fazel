@@ -79,6 +79,17 @@ The [JavaScript fixture](integration/js.nix) uses upstream `aspect_rules_js`
 Two `js_test` targets share an entry point, JSON data and a `js_library`.
 The check compares seven outputs and runs both launchers with distinct arguments.
 
+A separate run exercises eight Vitest 3.2.6 targets with `aspect_rules_js`
+3.6.1, `rules_nodejs` 6.7.7, Protobuf 36.2 and `rules_python` 2.5.2. Nix
+installs Vitest from the [npm lockfile](integration/vitest/package-lock.json).
+The test builds 18 actions, restores them in a fresh workspace and runs all
+eight targets. Bazel 7.6.0 rejects `rules_python`'s `flag_alias`, so this
+workload is excluded from the artifact comparison above.
+
+```sh
+nix develop -c go test -count=1 -v -run '^TestVitest$' ./integration
+```
+
 Another test links a consumer against an external RE2 checkout through
 `local_repository`, compares the executable and all 23 objects with Bazel
 and runs the program.

@@ -28,6 +28,7 @@ type customRule struct {
 }
 
 type inputAttr struct {
+	aspects    *starlark.List
 	extensions stringList
 	cfg        *transition
 	kind       string
@@ -94,7 +95,7 @@ func record(kind string, fields starlark.StringDict) *starlarkstruct.Struct {
 
 var attributes = func() starlark.Value {
 	fields := starlark.StringDict{}
-	for _, kind := range []string{"label", "label_list", "string", "string_dict", "string_list", "int", "bool", "output", "output_list"} {
+	for _, kind := range []string{"label", "label_list", "string", "string_dict", "string_list_dict", "string_list", "int", "int_list", "bool", "output", "output_list"} {
 		fields[kind] = starlark.NewBuiltin(kind, func(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 			var doc string
 			var mandatory, executable bool
@@ -107,7 +108,7 @@ var attributes = func() starlark.Value {
 			var cfg starlark.Value
 			var def starlark.Value
 			params := []any{"doc?", &doc, "mandatory?", &mandatory}
-			if strings.HasSuffix(kind, "_list") || kind == "string_dict" {
+			if strings.HasSuffix(kind, "_list") || strings.HasSuffix(kind, "_dict") {
 				params = append(params, "allow_empty?", &allowEmpty)
 			}
 			if kind == "string" || kind == "int" {
@@ -151,9 +152,9 @@ var attributes = func() starlark.Value {
 					def = starlark.MakeInt(0)
 				case "string":
 					def = starlark.String("")
-				case "string_dict":
+				case "string_dict", "string_list_dict":
 					def = starlark.NewDict(0)
-				case "output_list", "label_list", "string_list":
+				case "output_list", "label_list", "string_list", "int_list":
 					def = starlark.NewList(nil)
 				default:
 					def = starlark.None
@@ -200,6 +201,37 @@ var attributes = func() starlark.Value {
 	return record("attr", fields)
 }()
 
+// Dictionary attributes accept tuple or list inputs, but expose lists to
+// the implementation. bazel_features uses pairs of version bounds.
+func stringDictAttr(name, kind string, val starlark.Value) (*starlark.Dict, error) {
+	dict, ok := val.(*starlark.Dict)
+	if !ok {
+		return nil, fmt.Errorf("%s must be a dictionary", name)
+	}
+	out := starlark.NewDict(dict.Len())
+	for _, item := range dict.Items() {
+		if _, ok := starlark.AsString(item[0]); !ok {
+			return nil, fmt.Errorf("%s requires string keys", name)
+		}
+		v := item[1]
+		if kind == "string_list_dict" {
+			if tuple, ok := v.(starlark.Tuple); ok {
+				v = starlark.NewList(tuple)
+			}
+			var list stringList
+			if err := list.Unpack(v); err != nil {
+				return nil, fmt.Errorf("%s[%s]: %w", name, item[0], err)
+			}
+		} else if _, ok := starlark.AsString(v); !ok {
+			return nil, fmt.Errorf("%s must map strings to strings", name)
+		}
+		if err := out.SetKey(item[0], v); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
+}
+
 func checkAllowed(name string, val starlark.Value, allowed *starlark.List) error {
 	for item := range allowed.Elements() {
 		if equal, _ := starlark.Equal(val, item); equal {
@@ -239,6 +271,7 @@ func (p *loader) defineRule(thread *starlark.Thread, _ *starlark.Builtin, args s
 		compute     *starlark.Function
 		nonempty    bool
 		extensions  stringList
+		aspects     *starlark.List
 		unsupported string
 	}
 	defPkg, _ := thread.Local("package").(string)
@@ -285,7 +318,10 @@ func (p *loader) defineRule(thread *starlark.Thread, _ *starlark.Builtin, args s
 				f.required = append(f.required, provider)
 			}
 		}
-		for _, opt := range []string{"aspects", "extensions", "flags", "allow_rules"} {
+		if v, _ := attr.Attr("aspects"); v != nil {
+			f.aspects = v.(*starlark.List)
+		}
+		for _, opt := range []string{"extensions", "flags", "allow_rules"} {
 			if v, _ := attr.Attr(opt); v != nil {
 				f.unsupported = opt
 			}
@@ -341,8 +377,9 @@ func (p *loader) defineRule(thread *starlark.Thread, _ *starlark.Builtin, args s
 		params = append(params, "name", &r.name, "visibility??", &r.visibility, "tags??", &r.tags, "testonly??", &testonly, "applicable_licenses??", &licenses)
 		params = append(params, "compatible_with?", &environments, "exec_compatible_with?", &r.execConstraints,
 			"target_compatible_with?", &r.targetConstraints, "features?", &features)
+		scope := "universal"
 		if setting != nil {
-			params = append(params, "build_setting_default", &c.setting)
+			params = append(params, "build_setting_default", &c.setting, "scope?", &scope)
 		}
 		if r.executable {
 			params = append(params, "args?", &r.args)
@@ -376,6 +413,9 @@ func (p *loader) defineRule(thread *starlark.Thread, _ *starlark.Builtin, args s
 			r.selectErr = fmt.Errorf("incompatible rule constraints")
 		} else if err := checkFeatures(features, nil); err != nil {
 			r.selectErr = err
+		}
+		if scope != "universal" {
+			return nil, fmt.Errorf("unsupported build setting scope %q", scope)
 		}
 		if setting != nil && settingKind(c.setting) != setting.kind {
 			return nil, fmt.Errorf("build_setting_default must be a %s", setting.kind)
@@ -435,7 +475,7 @@ func (p *loader) defineRule(thread *starlark.Thread, _ *starlark.Builtin, args s
 			c.values[name] = val
 			switch f.kind {
 			case "label", "files", "executable", "label_list":
-				in := inputAttr{kind: f.kind, exec: f.exec, required: f.required, cfg: f.cfg, extensions: f.extensions}
+				in := inputAttr{kind: f.kind, exec: f.exec, required: f.required, cfg: f.cfg, extensions: f.extensions, aspects: f.aspects}
 				var items starlark.Iterable = starlark.Tuple{val}
 				if f.kind == "label_list" {
 					list, ok := val.(*starlark.List)
@@ -479,16 +519,23 @@ func (p *loader) defineRule(thread *starlark.Thread, _ *starlark.Builtin, args s
 				if err := starlark.AsInt(val, &n); err != nil {
 					return nil, fmt.Errorf("%s: %w", name, err)
 				}
-			case "string_dict":
-				dict, ok := val.(*starlark.Dict)
+			case "int_list":
+				list, ok := val.(*starlark.List)
 				if !ok {
-					return nil, fmt.Errorf("%s must be a dictionary", name)
+					return nil, fmt.Errorf("%s requires a list of integers", name)
 				}
-				for _, item := range dict.Items() {
-					if item[0].Type() != "string" || item[1].Type() != "string" {
-						return nil, fmt.Errorf("%s must map strings to strings", name)
+				for item := range list.Elements() {
+					var n int32
+					if err := starlark.AsInt(item, &n); err != nil {
+						return nil, fmt.Errorf("%s: %w", name, err)
 					}
 				}
+			case "string_dict", "string_list_dict":
+				dict, err := stringDictAttr(name, f.kind, val)
+				if err != nil {
+					return nil, err
+				}
+				c.values[name] = dict
 			case "string":
 				_, ok := starlark.AsString(val)
 				if !ok {
@@ -605,6 +652,13 @@ func (a *analyzer) resolveCustom(l label, r *rule) (target, error) {
 					}
 					if key == "data" && len(r.args) > 0 {
 						dataLabels = append(dataLabels, dep)
+					}
+					if in.aspects != nil {
+						for aspect := range in.aspects.Elements() {
+							if appliesTo(aspect, child) {
+								return target{}, fmt.Errorf("%s: applying aspects to %s is unsupported", key, dep)
+							}
+						}
 					}
 					for _, p := range in.required {
 						if child.providers[p.key] == nil {

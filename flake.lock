@@ -155,17 +155,17 @@
     "registry": {
       "flake": false,
       "locked": {
-        "lastModified": 1740774432,
-        "narHash": "sha256-7kFk90Z8LpUvfxf6Ol/+3ZRuIRaEIebKznCrZaiYcDI=",
+        "lastModified": 1797270158,
+        "narHash": "sha256-p4D2zlYKhj7hwOj2ktMce+p7XdybvijmmEYkyKtv2oU=",
         "owner": "bazelbuild",
         "repo": "bazel-central-registry",
-        "rev": "66563c56467079a633e77cb46b17513dd9152f08",
+        "rev": "52258e339a068ee1afc4e65d6ef4a8303c8a55d9",
         "type": "github"
       },
       "original": {
         "owner": "bazelbuild",
         "repo": "bazel-central-registry",
-        "rev": "66563c56467079a633e77cb46b17513dd9152f08",
+        "rev": "52258e339a068ee1afc4e65d6ef4a8303c8a55d9",
         "type": "github"
       }
     },

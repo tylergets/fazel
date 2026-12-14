@@ -557,6 +557,12 @@ func (r *resolver) extend(from string, imp repoImport) (string, error) {
 	if r.a.graph.Repositories[name] == nil {
 		return "", fmt.Errorf("%s did not generate @%s", ext.symbol, imp.name)
 	}
+	// Generated .bzl files can load dependencies visible to the module
+	// defining the extension, regardless of the importing module's aliases.
+	if owner == "_main" {
+		owner = ""
+	}
+	r.imports[name] = r.imports[owner]
 	return name, nil
 }
 
