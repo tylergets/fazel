@@ -114,10 +114,18 @@ func (w *repoWork) getenv(_ *starlark.Thread, fn *starlark.Builtin, args starlar
 	if err := starlark.UnpackArgs(fn.Name(), args, kwargs, "name", &key, "default?", &fallback); err != nil {
 		return nil, err
 	}
-	w.dynamicInputs = true
-	w.a.graph.RepoEnv[key] = environmentKey(key)
-	if value, ok := os.LookupEnv(key); ok {
+	if value, ok := w.lookupEnv(key); ok {
 		return starlark.String(value), nil
 	}
 	return fallback, nil
+}
+
+func (w *repoWork) lookupEnv(key string) (string, bool) {
+	if w.inputs.Env == nil {
+		w.inputs.Env = map[string]string{}
+	}
+	digest := environmentKey(key)
+	w.a.graph.RepoEnv[key] = digest
+	w.inputs.Env[key] = digest
+	return os.LookupEnv(key)
 }

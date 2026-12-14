@@ -229,6 +229,9 @@ func (a *analyzer) newLoader(pkg string) *loader {
 		env[name] = starlark.NewBuiltin(name, unsupportedBuiltin)
 	}
 	env["bazel_version"] = starlark.String(a.bazelVersion)
+	for _, name := range []string{"module_name", "module_version", "package_relative_label"} {
+		env[name] = starlark.NewBuiltin(name, p.builtin)
+	}
 	env["native"] = starlarkstruct.FromStringDict(starlark.String("native"), env)
 	delete(env, "bazel_version")
 	env["macro"] = starlark.NewBuiltin("macro", p.defineMacro)
@@ -830,6 +833,38 @@ func (p *loader) builtin(thread *starlark.Thread, fn *starlark.Builtin, args sta
 	case "package_name":
 		_, pkg := splitRepository(p.pkg)
 		return starlark.String(pkg), unpack()
+	case "package_relative_label":
+		var value starlark.Value
+		if err := unpack("input", &value); err != nil {
+			return nil, err
+		}
+		if l, ok := value.(labelValue); ok {
+			return l, nil
+		}
+		text, ok := starlark.AsString(value)
+		if !ok {
+			return nil, fmt.Errorf("expected a string or Label")
+		}
+		l, err := p.a.parseLabelMode(p.pkg, text, true)
+		return labelValue{l}, err
+	case "module_name", "module_version":
+		if err := unpack(); err != nil {
+			return nil, err
+		}
+		resolver, err := p.a.resolver()
+		if err != nil {
+			return nil, err
+		}
+		repo, _ := splitRepository(p.pkg)
+		for i, m := range resolver.modules {
+			if i == 0 && repo == "" || i != 0 && resolver.moduleRepo(m.name) == repo {
+				if fn.Name() == "module_name" {
+					return starlark.String(m.name), nil
+				}
+				return starlark.String(m.version), nil
+			}
+		}
+		return starlark.None, nil
 	case "repository_name":
 		repo, _ := splitRepository(p.pkg)
 		return starlark.String("@" + repo), unpack()

@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"crypto/sha256"
+	"crypto/sha512"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -140,10 +141,13 @@ func TestAspectTelemetry(t *testing.T) {
 	files := map[string]string{
 		"MODULE.bazel": string(module) + `
 bazel_dep(name = "aspect_tools_telemetry", version = "0.5.2")
+bazel_dep(name = "bazel_env.bzl", version = "0.11.1")
 tel = use_extension("@aspect_tools_telemetry//:extension.bzl", "telemetry")
 use_repo(tel, "aspect_tools_telemetry_report")`,
 		"BUILD": `load("@aspect_tools_telemetry_report//:defs.bzl", "TELEMETRY")
+load("@bazel_env.bzl//:bazel_env.bzl", "bazel_env")
 exports_files(["bash.patch"])
+bazel_env(name = "env", tools = {"format": ":format"})
 genrule(name = "format", srcs = ["@aspect_tools_telemetry_report//:report.json"], outs = ["format.sh"],
     executable = True, cmd = """echo '#!` + os.Getenv("BAZEL_SH") + `' > $@
 echo 'sed -i "s/ *$$//" "$$BUILD_WORKSPACE_DIRECTORY/input"' >> $@
@@ -454,12 +458,18 @@ bazel_dep(name="bridge", version="1")`,
 		t.Fatal(err)
 	}
 	const text = "overlaid\n"
-	digest := sha256.Sum256([]byte(text))
+	digest := sha512.Sum384([]byte(text))
+	archive, err := os.ReadFile(filepath.Join(dist, "common-1.10.tar"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pin := sha512.Sum512(archive)
 	var metadata map[string]any
 	if err := json.Unmarshal(src, &metadata); err != nil {
 		t.Fatal(err)
 	}
-	metadata["overlay"] = map[string]string{"text": "sha256-" + base64.StdEncoding.EncodeToString(digest[:])}
+	metadata["integrity"] = "sha512-" + base64.StdEncoding.EncodeToString(pin[:])
+	metadata["overlay"] = map[string]string{"text": "sha384-" + base64.StdEncoding.EncodeToString(digest[:])}
 	src, err = json.Marshal(metadata)
 	if err != nil {
 		t.Fatal(err)
@@ -470,10 +480,18 @@ bazel_dep(name="bridge", version="1")`,
 	})
 	build(local, false, text)
 	build(t.TempDir(), true, text)
-	writeWorkspace(t, registry, map[string]string{dir + "overlay/text": "corrupted\n"})
-	cmd := exec.CommandContext(t.Context(), s.binary, "build", "--cache-dir="+local, "//:copy")
+	// A fresh worker must still verify the compressed bytes, even when the
+	// overlay masks the changed file and all actions are already cached.
+	writeArchive(t, dist, "common-1.10.tar", map[string]string{"text": "modified"})
+	cmd := exec.CommandContext(t.Context(), s.binary, "build", "--cache-dir="+t.TempDir(), "--remote-cache="+remote.URL, "//:copy")
 	cmd.Dir = checkout()
-	if log, err := cmd.CombinedOutput(); err == nil || !bytes.Contains(log, []byte("SHA-256 mismatch")) {
+	if log, err := cmd.CombinedOutput(); err == nil || !bytes.Contains(log, []byte("SHA-512 mismatch")) {
+		t.Fatalf("expected corrupt archive rejection: %v %s", err, log)
+	}
+	writeWorkspace(t, registry, map[string]string{dir + "overlay/text": "corrupted\n"})
+	cmd = exec.CommandContext(t.Context(), s.binary, "build", "--cache-dir="+local, "//:copy")
+	cmd.Dir = checkout()
+	if log, err := cmd.CombinedOutput(); err == nil || !bytes.Contains(log, []byte("SHA-384 mismatch")) {
 		t.Fatalf("expected corrupt overlay rejection: %v %s", err, log)
 	}
 }

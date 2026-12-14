@@ -675,7 +675,7 @@ With this file in `docs/BUILD`, `fazel build //docs:manual` writes
 | `bazel_dep`, local registry selection with `max_compatibility_level`, `local_path_override`, `single_version_override`, `use_extension`, `use_repo`, `override_repo`, `use_repo_rule`, offline `http_file` and `http_archive` | Simultaneous versions of a module, root archive and Git overrides, network registries |
 | `tag_class`, label and label-list tags, `module_ctx.modules`, dev dependencies, `repository_rule` attributes, `path`, `workspace_root`, `which`, `execute`, `read`, `delete` and generated files | Arbitrary absolute host commands and generated symlinks |
 | `repository_ctx.download` from the offline distdir with a SHA-256 digest or SHA-256/384/512 integrity pin, including executable tools | Network downloads and background fetches |
-| `repository_ctx.download_and_extract` with one SHA-256-pinned offline tar or zip, optional output directory, `stripPrefix`, reads and file writes | Multiple extractions into one repository and running commands after extraction |
+| `repository_ctx.download_and_extract` with one offline tar or zip pinned by SHA-256/384/512, optional output directory, `stripPrefix`, reads and file writes | Multiple extractions into one repository and running commands after extraction |
 | Root and dependency `register_toolchains` labels and `:all` patterns, Linux x86-64 constraints, `ToolchainInfo` and `ctx.toolchains` | Recursive toolchain patterns and cross-compilation |
 | `toolchains` with `TemplateVariableInfo` in genrules and C++ `copts`, `ctx.var` for `COMPILATION_MODE`, `TARGET_CPU`, `BINDIR` and `GENDIR` | Full Make variable expansion |
 | Computed private label and label-list defaults, `values` constraints for strings and integers, forward references in `select` | Configurable attributes as inputs to rule transitions |
@@ -745,7 +745,8 @@ affect dependency selection. Fazel applies the complete patches and any
 `patch_cmds` after the registry's own patches.
 
 Archives support `.tar`, `.tar.gz`, `.tgz`, `.tar.xz`, `.txz` and `.zip` with regular files and
-directories, `strip_prefix` and SHA-256. Tar archives can also contain
+directories and `strip_prefix`. Fazel verifies SHA-256, SHA-384 or SHA-512
+integrity pins while streaming the archive. Tar archives can also contain
 relative file symlinks and directory links to subtrees without symlinks
 inside the stripped repository. Fazel verifies registry overlays
 and applies them before the ordered, checksummed patches. It publishes
@@ -770,7 +771,9 @@ and [reproducible ZIP packager](integration/testdata/release).
 directories in `FAZEL_TOOL_PATH` (or `PATH` when unset). Analysis checks
 the selected path and executable bytes again on reuse, including previously
 missing programs. The [Aspect telemetry integration](integration/registry_test.go)
-loads the upstream 0.5.2 extension with uploads disabled and runs a formatter.
+loads the upstream 0.5.2 extension with uploads disabled, declares a
+`bazel_env.bzl` 0.11.1 environment and runs `//:format`. Loading this macro
+uses the SHA-512-pinned `rules_coreutils` 1.0.2 archive.
 
 ## How cache reuse works
 

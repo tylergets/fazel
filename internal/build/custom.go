@@ -319,7 +319,6 @@ func (p *loader) defineRule(thread *starlark.Thread, _ *starlark.Builtin, args s
 	defPkg, _ := thread.Local("package").(string)
 	fields := make([]field, 0, attrs.Len())
 	var computed []field
-	hasTransition, allowlisted := cfg != nil, false
 	for _, pair := range attrs.Items() {
 		name, ok := starlark.AsString(pair[0])
 		attr, valid := pair[1].(*starlarkstruct.Struct)
@@ -342,7 +341,6 @@ func (p *loader) defineRule(thread *starlark.Thread, _ *starlark.Builtin, args s
 				f.unsupported = "transition on label_keyed_string_dict"
 			}
 			f.cfg = tr.(*transition)
-			hasTransition = true
 		}
 		if allowed, _ := attr.Attr("values"); allowed != nil {
 			f.allowed = allowed.(*starlark.List)
@@ -382,7 +380,6 @@ func (p *loader) defineRule(thread *starlark.Thread, _ *starlark.Builtin, args s
 			if f.kind != "files" || f.def != starlark.String("@bazel_tools//tools/allowlists/function_transition_allowlist") {
 				return nil, fmt.Errorf("expected Bazel's function transition allowlist")
 			}
-			allowlisted = true
 			continue
 		}
 		if fn, ok := f.def.(*starlark.Function); ok {
@@ -397,9 +394,6 @@ func (p *loader) defineRule(thread *starlark.Thread, _ *starlark.Builtin, args s
 			continue
 		}
 		fields = append(fields, f)
-	}
-	if hasTransition && !allowlisted {
-		return nil, fmt.Errorf("transition requires _allowlist_function_transition")
 	}
 	// Computed defaults see the configured attribute values, before labels
 	// turn into Targets. Declaration order must not affect the selected deps.
@@ -539,11 +533,18 @@ func (p *loader) defineRule(thread *starlark.Thread, _ *starlark.Builtin, args s
 				in := inputAttr{kind: f.kind, exec: f.exec, required: f.required, cfg: f.cfg, extensions: f.extensions, aspects: f.aspects}
 				var items starlark.Iterable = starlark.Tuple{val}
 				if f.kind == "label_list" {
-					list, ok := val.(*starlark.List)
-					if !ok {
+					// Bazel coerces dictionary keys in insertion order. For
+					// example bazel_env forwards its toolchain name map.
+					switch list := val.(type) {
+					case *starlark.List:
+						items = list
+					case starlark.Tuple:
+						items = list
+					case *starlark.Dict:
+						items = list
+					default:
 						return nil, fmt.Errorf("%s requires a list of labels", name)
 					}
-					items = list
 				} else if f.kind == "label_keyed_string_dict" {
 					dict, ok := val.(*starlark.Dict)
 					if !ok {

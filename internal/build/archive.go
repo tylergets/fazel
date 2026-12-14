@@ -6,8 +6,8 @@ import (
 	"bufio"
 	"bytes"
 	"compress/gzip"
+	"crypto"
 	"crypto/sha256"
-	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -25,6 +25,7 @@ import (
 
 type archiveSource struct {
 	File, SHA256, Prefix string
+	Integrity            string `json:",omitempty"`
 	Format               string `json:",omitempty"`
 	PatchStrip           int
 	Patches              [][]byte            `json:",omitempty"`
@@ -34,40 +35,30 @@ type archiveSource struct {
 	Override             *overridePatches    `json:",omitempty"`
 }
 
-func integritySHA256(s string) (string, error) {
-	encoded, ok := strings.CutPrefix(s, "sha256-")
-	sum, err := base64.StdEncoding.DecodeString(encoded)
-	if !ok || err != nil || len(sum) != sha256.Size {
-		return "", fmt.Errorf("expected sha256 integrity, got %q", s)
-	}
-	return hex.EncodeToString(sum), nil
-}
-
-func archiveFromURL(raw, digest, prefix string) (*archiveSource, error) {
+func pinnedArchive(raw, digest, integrity, prefix, format string) (*archiveSource, error) {
 	u, err := url.Parse(raw)
 	if err != nil || !validPath(path.Base(u.Path)) || prefix != "" && !fs.ValidPath(prefix) {
 		return nil, fmt.Errorf("invalid archive URL or strip_prefix: %q, %q", raw, prefix)
 	}
-	if data, err := hex.DecodeString(digest); err != nil || len(data) != sha256.Size {
-		return nil, fmt.Errorf("archive %s requires SHA-256", raw)
-	}
-	return &archiveSource{File: path.Base(u.Path), SHA256: strings.ToLower(digest), Prefix: prefix}, nil
-}
-
-func pinnedArchive(raw, digest, integrity, prefix, format string) (*archiveSource, error) {
+	source := &archiveSource{File: path.Base(u.Path), Prefix: prefix}
 	if integrity != "" {
 		if digest != "" {
 			return nil, fmt.Errorf("specify only one of sha256 and integrity")
 		}
-		var err error
-		digest, err = integritySHA256(integrity)
+		algorithm, want, err := parseIntegrity(integrity)
 		if err != nil {
 			return nil, err
 		}
-	}
-	source, err := archiveFromURL(raw, digest, prefix)
-	if err != nil {
-		return nil, err
+		// Preserve the same archive key for hex and SRI SHA-256 pins.
+		if algorithm == crypto.SHA256 {
+			source.SHA256 = hex.EncodeToString(want)
+		} else {
+			source.Integrity = integrity
+		}
+	} else if data, err := hex.DecodeString(digest); err != nil || len(data) != sha256.Size {
+		return nil, fmt.Errorf("archive %s requires sha256 or integrity", raw)
+	} else {
+		source.SHA256 = strings.ToLower(digest)
 	}
 	switch format {
 	case "", "zip", "tar", "tar.gz", "tgz", "tar.xz", "txz":
@@ -132,7 +123,7 @@ func (r *resolver) registryInput(dir, filename, integrity string) ([]byte, error
 	if !fs.ValidPath(filename) || filename == "." {
 		return nil, fmt.Errorf("%s: invalid registry path %q", dir, filename)
 	}
-	want, err := integritySHA256(integrity)
+	algorithm, want, err := parseIntegrity(integrity)
 	if err != nil {
 		return nil, err
 	}
@@ -140,8 +131,10 @@ func (r *resolver) registryInput(dir, filename, integrity string) ([]byte, error
 	if err != nil {
 		return nil, err
 	}
-	if cache.Digest(data) != want {
-		return nil, fmt.Errorf("%s: SHA-256 mismatch for %s", dir, filename)
+	sum := algorithm.New()
+	sum.Write(data)
+	if !bytes.Equal(sum.Sum(nil), want) {
+		return nil, fmt.Errorf("%s: %s mismatch for %s", dir, algorithm, filename)
 	}
 	return data, nil
 }
@@ -165,11 +158,7 @@ func (r *resolver) moduleSource(name, version string) (*archiveSource, error) {
 	if src.Type != "" && src.Type != "archive" {
 		return nil, fmt.Errorf("%s: unsupported registry source %q", dir, src.Type)
 	}
-	digest, err := integritySHA256(src.Integrity)
-	if err != nil {
-		return nil, err
-	}
-	source, err := archiveFromURL(src.URL, digest, src.StripPrefix)
+	source, err := pinnedArchive(src.URL, "", src.Integrity, src.StripPrefix, "")
 	if err != nil {
 		return nil, err
 	}
@@ -266,7 +255,15 @@ func (r *repository) extractArchive(jobs int) error {
 			return err
 		}
 	}
-	sum := sha256.New()
+	algorithm := crypto.SHA256
+	want, err := hex.DecodeString(src.SHA256)
+	if src.Integrity != "" {
+		algorithm, want, err = parseIntegrity(src.Integrity)
+	}
+	if err != nil {
+		return err
+	}
+	sum := algorithm.New()
 	stream := io.TeeReader(f, sum)
 	var extractErr error
 	if src.Format == "zip" || src.Format == "" && strings.HasSuffix(src.File, ".zip") {
@@ -281,8 +278,8 @@ func (r *repository) extractArchive(jobs int) error {
 	if _, err := io.Copy(io.Discard, stream); err != nil {
 		return err
 	}
-	if hex.EncodeToString(sum.Sum(nil)) != src.SHA256 {
-		return fmt.Errorf("SHA-256 mismatch for %s", src.File)
+	if !bytes.Equal(sum.Sum(nil), want) {
+		return fmt.Errorf("%s mismatch for %s", algorithm, src.File)
 	}
 	if extractErr != nil {
 		return extractErr

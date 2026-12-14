@@ -3,8 +3,6 @@ package build
 import (
 	"bytes"
 	"context"
-	"encoding/base64"
-	"encoding/hex"
 	"fmt"
 	"io/fs"
 	"os"
@@ -124,11 +122,7 @@ func (w *repoWork) downloadAndExtract(_ *starlark.Thread, fn *starlark.Builtin, 
 	src.Output = output
 	src.Files = map[string]repoFile{}
 	w.archive = src
-	sum, _ := hex.DecodeString(src.SHA256)
-	return record("download_result", starlark.StringDict{
-		"success": starlark.True, "sha256": starlark.String(src.SHA256),
-		"integrity": starlark.String("sha256-" + base64.StdEncoding.EncodeToString(sum)),
-	}), nil
+	return downloadResult(src.SHA256, src.Integrity), nil
 }
 
 func (w *repoWork) file(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {

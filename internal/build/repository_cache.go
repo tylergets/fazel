@@ -44,7 +44,7 @@ func (p *loader) repositoryKey(impl starlark.Callable, attrs starlark.StringDict
 		env[name] = environmentKey(name)
 	}
 	repositoryToolPath(env)
-	return cache.Key("repo-call-v1", []any{p.repoCode, fn.Position().String(), attrs.String(), environ, env})
+	return cache.Key("repo-call-v2", []any{p.repoCode, fn.Position().String(), attrs.String(), environ, env})
 }
 
 func repositoryToolPath(env map[string]string) string {
@@ -68,6 +68,7 @@ type repoToolInput struct {
 type repoInputs struct {
 	Labels   []repoLabel
 	Tools    []repoToolInput
+	Env      map[string]string `json:",omitempty"`
 	Executed bool
 }
 
@@ -77,7 +78,7 @@ type repoRecord struct {
 }
 
 // Only retain successful, explicitly reproducible imports with pinned
-// downloads. Leave source reads, watches and dynamic environment lookups
+// downloads. Leave source reads, watches and executable searches
 // to the complete analysis graph's input validation.
 func (w *repoWork) remember(key string, repo *repository) {
 	if key == "" || w.dynamicInputs || len(w.downloads) == 0 || len(repo.Generated) == 0 {
@@ -97,6 +98,12 @@ func (w *repoWork) reuse(key string) *repository {
 	var cached repoRecord
 	if !ok || json.Unmarshal(data, &cached) != nil || len(cached.Files) == 0 {
 		return nil
+	}
+	for name, digest := range cached.Inputs.Env {
+		if environmentKey(name) != digest {
+			return nil
+		}
+		w.a.graph.RepoEnv[name] = digest
 	}
 	// Resolve apparent names again so overrides take effect and sibling
 	// tool repositories are present in the new graph, including on HTTP.

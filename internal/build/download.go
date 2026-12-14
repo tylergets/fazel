@@ -1,8 +1,10 @@
 package build
 
 import (
+	"bytes"
+	"crypto"
 	"crypto/sha256"
-	"crypto/sha512"
+	_ "crypto/sha512" // register SHA-384 and SHA-512 for crypto.Hash.New
 	"encoding/base64"
 	"encoding/hex"
 	"fmt"
@@ -17,6 +19,37 @@ import (
 
 type downloadedFile struct {
 	File, SHA256 string
+}
+
+func parseIntegrity(s string) (crypto.Hash, []byte, error) {
+	name, encoded, _ := strings.Cut(s, "-")
+	var algorithm crypto.Hash
+	switch name {
+	case "sha256":
+		algorithm = crypto.SHA256
+	case "sha384":
+		algorithm = crypto.SHA384
+	case "sha512":
+		algorithm = crypto.SHA512
+	default:
+		return 0, nil, fmt.Errorf("unsupported integrity algorithm %q", name)
+	}
+	sum, err := base64.StdEncoding.Strict().DecodeString(encoded)
+	if err != nil || len(sum) != algorithm.Size() || strings.ContainsAny(encoded, "\r\n") {
+		return 0, nil, fmt.Errorf("invalid %s integrity %q", algorithm, s)
+	}
+	return algorithm, sum, nil
+}
+
+func downloadResult(digest, integrity string) starlark.Value {
+	fields := starlark.StringDict{"success": starlark.True}
+	if integrity == "" || strings.HasPrefix(integrity, "sha256-") {
+		sum, _ := hex.DecodeString(digest)
+		integrity = "sha256-" + base64.StdEncoding.EncodeToString(sum)
+		fields["sha256"] = starlark.String(digest)
+	}
+	fields["integrity"] = starlark.String(integrity)
+	return record("download_result", fields)
 }
 
 func firstURL(v starlark.Value) (string, error) {
@@ -64,6 +97,14 @@ func (w *repoWork) download(_ *starlark.Thread, fn *starlark.Builtin, args starl
 	if (digest == "") == (integrity == "") {
 		return nil, fmt.Errorf("download %s requires exactly one of sha256 and integrity", filename)
 	}
+	algorithm := crypto.SHA256
+	var want []byte
+	if integrity != "" {
+		algorithm, want, err = parseIntegrity(integrity)
+		if err != nil {
+			return nil, err
+		}
+	}
 	src, err := os.Open(source)
 	if err != nil {
 		return nil, err
@@ -84,15 +125,10 @@ func (w *repoWork) download(_ *starlark.Thread, fn *starlark.Builtin, args starl
 		return nil, err
 	}
 	h := sha256.New()
-	sri, prefix := h, "sha256-"
+	sri := h
 	writers := []io.Writer{dest, h}
-	switch {
-	case strings.HasPrefix(integrity, "sha384-"):
-		sri, prefix = sha512.New384(), "sha384-"
-	case strings.HasPrefix(integrity, "sha512-"):
-		sri, prefix = sha512.New(), "sha512-"
-	}
-	if sri != h {
+	if algorithm != crypto.SHA256 {
+		sri = algorithm.New()
 		writers = append(writers, sri)
 	}
 	_, err = io.Copy(io.MultiWriter(writers...), src)
@@ -104,17 +140,14 @@ func (w *repoWork) download(_ *starlark.Thread, fn *starlark.Builtin, args starl
 		return nil, closeErr
 	}
 	sum := hex.EncodeToString(h.Sum(nil))
-	actual := prefix + base64.StdEncoding.EncodeToString(sri.Sum(nil))
-	if digest != "" && !strings.EqualFold(digest, sum) || integrity != "" && integrity != actual {
+	if digest != "" && !strings.EqualFold(digest, sum) || integrity != "" && !bytes.Equal(want, sri.Sum(nil)) {
 		return nil, fmt.Errorf("download checksum mismatch for %s", filename)
 	}
 	if w.downloads == nil {
 		w.downloads = map[string]*downloadedFile{}
 	}
 	w.downloads[output] = &downloadedFile{filename, sum}
-	return record("download_result", starlark.StringDict{
-		"success": starlark.True, "sha256": starlark.String(sum), "integrity": starlark.String(actual),
-	}), nil
+	return downloadResult(sum, integrity), nil
 }
 
 func (w *repoWork) delete(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {

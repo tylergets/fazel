@@ -29,9 +29,7 @@ func (env *repoEnvironment) Get(key starlark.Value) (starlark.Value, bool, error
 	if !ok {
 		return nil, false, nil
 	}
-	env.work.dynamicInputs = true
-	env.work.a.graph.RepoEnv[name] = environmentKey(name)
-	value, found := os.LookupEnv(name)
+	value, found := env.work.lookupEnv(name)
 	return starlark.String(value), found, nil
 }
 
