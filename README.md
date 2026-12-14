@@ -142,6 +142,10 @@ products per cache state**.
 10.3.0.1 and Buildifier 10.3.0. It checks the formatted bytes against
 Bazel 9.3.3 in both loader modes, including a fresh checkout with a warm
 cache. In Bazel 9 mode it also compares the generated launcher.
+`TestMultitool` runs the same binary via `rules_multitool` 1.11.1's
+`workspace_root` wrapper. The extension renders the hub and platform
+toolchain definitions from a lockfile. A fresh HTTP worker restores
+both actions and runs the formatter in the new checkout.
 
 Set `USE_BAZEL_VERSION=9.3.3` to select Bazel 9 module names, built-in
 module dependencies and `TARGET_CPU` expansion. Fazel defaults to 7.6.0.

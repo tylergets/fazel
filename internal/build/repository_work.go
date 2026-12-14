@@ -98,12 +98,12 @@ func (w *repoWork) context(kind string, fields starlark.StringDict) starlark.Val
 func (w *repoWork) downloadAndExtract(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 	var url starlark.Value
 	var output, digest, format, prefix, integrity, canonical string
-	var auth *starlark.Dict
+	var auth, headers *starlark.Dict
 	if len(args) > 5 {
 		return nil, fmt.Errorf("download_and_extract supports at most five positional arguments")
 	}
 	if err := starlark.UnpackArgs(fn.Name(), args, kwargs, "url", &url, "output?", &output, "sha256?", &digest,
-		"type?", &format, "stripPrefix?", &prefix, "auth?", &auth, "integrity?", &integrity, "canonical_id?", &canonical); err != nil {
+		"type?", &format, "stripPrefix?", &prefix, "auth?", &auth, "headers?", &headers, "integrity?", &integrity, "canonical_id?", &canonical); err != nil {
 		return nil, err
 	}
 	if w.root != nil || w.files != nil || w.archive != nil {

@@ -527,6 +527,15 @@ func (p *loader) load(parent, text string) (starlark.StringDict, error) {
 	if err != nil {
 		return nil, err
 	}
+	if p.httpRules != nil && name == "external/bazel_tools/tools/build_defs/repo/utils.bzl" {
+		// Like http_file and http_archive, these helpers operate against
+		// the offline distdir. Never consult host credentials for a pin.
+		for _, key := range []string{"read_netrc", "read_user_netrc", "get_auth"} {
+			if globals[key] != nil {
+				globals[key] = starlark.NewBuiltin(key, offlineAuth)
+			}
+		}
+	}
 	for _, symbol := range globals.Keys() {
 		if provider, ok := globals[symbol].(*provider); ok && provider.key == "" {
 			provider.key = name + "%" + symbol

@@ -52,6 +52,7 @@
         "aspect_tools_telemetry/0.5.2"
         "aspect_rules_ts/3.9.2"
         "buildifier_prebuilt/10.3.0.1"
+        "rules_multitool/1.11.1"
         "bazel_env.bzl/0.11.1" "rules_coreutils/1.0.2"
         "aspect_rules_js/3.6.1" "bazel_lib/3.7.0" "rules_nodejs/6.7.7"
         "tar.bzl/0.10.4" "hermetic_launcher/0.0.17" "bazel_skylib/1.9.2"

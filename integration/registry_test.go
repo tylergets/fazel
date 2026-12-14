@@ -213,6 +213,74 @@ buildifier(name = "format", exclude_patterns = ["./BUILD", "./MODULE.bazel", "./
 	}
 }
 
+// The hub generates a toolchain per platform and wraps the selected
+// executable to run in BUILD_WORKSPACE_DIRECTORY.
+func TestMultitool(t *testing.T) {
+	s := setup(t)
+	module, err := os.ReadFile(filepath.Join(os.Getenv(vitestSDKProject.src), "MODULE.base"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkout := func() string {
+		dir := vitestSDKProject.checkout(t)
+		writeWorkspace(t, dir, map[string]string{
+			"MODULE.bazel": string(bytes.Replace(module, []byte(`module(name = "demo")`), []byte(`module(name = "demo")
+bazel_dep(name = "rules_multitool", version = "1.11.1")
+bazel_dep(name = "buildifier_prebuilt", version = "10.3.0.1")
+mt = use_extension("@rules_multitool//multitool:extension.bzl", "multitool", dev_dependency = True)
+mt.hub(lockfile = "//:multitool.lock.json")
+use_repo(mt, "multitool")
+single_version_override(module_name = "rules_multitool", patches = ["//:shell.patch"], patch_strip = 1)`), 1)),
+			"shell.patch": `--- a/multitool/private/run_in.template.sh
++++ b/multitool/private/run_in.template.sh
+@@ -1 +1 @@
+-#!/usr/bin/env bash
++#!` + os.Getenv("BAZEL_SH") + "\n",
+			"BUILD": `exports_files(["bash.patch", "shell.patch", "multitool.lock.json"])
+alias(name = "format", actual = "@multitool//tools/buildifier:workspace_root")`,
+			"multitool.lock.json": `{"buildifier":{"binaries":[
+  {"kind":"file","os":"macos","cpu":"arm64","url":"https://example.invalid/unused","sha256":"acd6c073fe7fba522e01493d624bef9ce10fb9792fc49edf8447a8e17983b2ac"},
+  {"kind":"file","os":"linux","cpu":"x86_64","url":"https://github.com/bazelbuild/buildtools/releases/download/v10.3.0/buildifier-linux-amd64","sha256":"5593d3228f4b1d81a43d6f9672dccd9c09bb760352e5c990250475f03f541e0a"}
+]}}`,
+			"fix.bzl": "X=[1,2,3]\n",
+		})
+		return dir
+	}
+	ref := checkout()
+	run(t, ref, os.Getenv("BAZEL_9"), bazel9Args(t.TempDir(), "run", "//:format", "--", "fix.bzl")...)
+	want, err := os.ReadFile(filepath.Join(ref, "fix.bzl"))
+	if err != nil || string(want) != "X = [1, 2, 3]\n" {
+		t.Fatalf("Bazel multitool: %q: %v", want, err)
+	}
+	p := project{name: "multitool", count: 1}
+	products := p.products(t, filepath.Join(ref, "bazel-bin"))
+	for _, version := range []string{"", "9.3.3"} {
+		t.Setenv("USE_BAZEL_VERSION", version)
+		local := t.TempDir()
+		remote := httptest.NewServer(cache.Store{Dir: local}.Handler())
+		defer remote.Close()
+		for _, warm := range []bool{false, true} {
+			dir := checkout()
+			args := []string{"run", "--stats", "--cache-dir=" + local}
+			if warm {
+				args[2] = "--cache-dir=" + t.TempDir()
+				args = append(args, "--remote-cache="+remote.URL)
+			}
+			log := run(t, dir, s.binary, append(args, "//:format", "--", "fix.bzl")...)
+			var st stats
+			if err := json.Unmarshal(log, &st); err != nil || st.Hit != warm || st.Executed+st.Restored != 2 || (st.Restored == 2) != warm {
+				t.Fatalf("warm=%v: %s: %v", warm, log, err)
+			}
+			if data, err := os.ReadFile(filepath.Join(dir, "fix.bzl")); err != nil || !bytes.Equal(data, want) {
+				t.Fatalf("Fazel multitool: %q: %v", data, err)
+			}
+			if version != "" {
+				compareProducts(t, products, p.products(t, filepath.Join(dir, "fazel-bin")))
+			}
+		}
+	}
+}
+
 // Load the actual Aspect extension before launching a workspace formatter.
 // Disable uploads independently of DO_NOT_TRACK, which the test toggles.
 func TestAspectTelemetry(t *testing.T) {

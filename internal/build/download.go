@@ -21,6 +21,21 @@ type downloadedFile struct {
 	File, SHA256 string
 }
 
+func offlineAuth(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+	var ctx, value starlark.Value
+	params := []any{"ctx", &ctx}
+	switch fn.Name() {
+	case "read_netrc":
+		params = append(params, "filename", &value)
+	case "get_auth":
+		params = append(params, "urls", &value)
+	}
+	if err := starlark.UnpackArgs(fn.Name(), args, kwargs, params...); err != nil {
+		return nil, err
+	}
+	return starlark.NewDict(0), nil
+}
+
 func parseIntegrity(s string) (crypto.Hash, []byte, error) {
 	name, encoded, _ := strings.Cut(s, "-")
 	var algorithm crypto.Hash
@@ -69,12 +84,12 @@ func (w *repoWork) download(_ *starlark.Thread, fn *starlark.Builtin, args starl
 	var urls, target starlark.Value
 	var digest, integrity, canonical string
 	var executable bool
-	var auth *starlark.Dict
+	var auth, headers *starlark.Dict
 	if len(args) > 4 {
 		return nil, fmt.Errorf("download supports at most four positional arguments")
 	}
 	if err := starlark.UnpackArgs(fn.Name(), args, kwargs, "url", &urls, "output", &target,
-		"sha256?", &digest, "executable?", &executable, "auth?", &auth, "canonical_id?", &canonical, "integrity?", &integrity); err != nil {
+		"sha256?", &digest, "executable?", &executable, "auth?", &auth, "headers?", &headers, "canonical_id?", &canonical, "integrity?", &integrity); err != nil {
 		return nil, err
 	}
 	raw, err := firstURL(urls)
