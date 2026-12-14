@@ -194,7 +194,7 @@ func (a *analyzer) resolveCustom(l label, r *rule) (target, error) {
 			if len(t.files) != 1 {
 				return target{}, fmt.Errorf("%s requires a single input", key)
 			}
-			f := &ruleFile{t.files[0], strings.TrimPrefix(t.files[0], a.opts.binPrefix())}
+			f := &ruleFile{t.files[0], shortPath(strings.TrimPrefix(t.files[0], a.opts.binPrefix()))}
 			inputs[key] = f
 			actions.available[f] = true
 		}

@@ -29,7 +29,18 @@ func splitRepository(name string) (string, string) {
 	return "", name
 }
 
+// File.short_path uses the sibling repository, unlike Bazel 7's legacy rootpath.
+func shortPath(rel string) string {
+	if rest, ok := strings.CutPrefix(rel, "external/"); ok {
+		return "../" + rest
+	}
+	return rel
+}
+
 func (repos repositories) sourcePath(name string) string {
+	if len(repos) == 0 {
+		return name
+	}
 	repo, rel := splitRepository(name)
 	r := repos[repo]
 	if r == nil {
@@ -51,6 +62,9 @@ func (repos repositories) sourcePath(name string) string {
 }
 
 func (repos repositories) readFile(name string) ([]byte, error) {
+	if len(repos) == 0 {
+		return os.ReadFile(name)
+	}
 	repo, rel := splitRepository(name)
 	if r := repos[repo]; r != nil && r.Build != nil {
 		if content, ok := r.Build[rel]; ok {
@@ -65,6 +79,17 @@ func validRepo(name string) bool {
 	return validPath(name) && !strings.ContainsAny(name, "/~")
 }
 
+func (g *graph) workspace() (string, error) {
+	if g.Workspace == "" {
+		ws, err := workspaceName()
+		if err != nil {
+			return "", err
+		}
+		g.Workspace = ws
+	}
+	return g.Workspace, nil
+}
+
 func (a *analyzer) parseLabel(pkg, text string) (label, error) {
 	if !strings.HasPrefix(text, "@") && !strings.HasPrefix(text, "//") {
 		return parseLabel(pkg, text)
@@ -76,14 +101,11 @@ func (a *analyzer) parseLabel(pkg, text string) (label, error) {
 			return label{}, fmt.Errorf("invalid repository label %q", text)
 		}
 		text = "//" + rest
-		if a.graph.Workspace == "" {
-			ws, err := workspaceName()
-			if err != nil {
-				return label{}, err
-			}
-			a.graph.Workspace = ws
+		ws, err := a.graph.workspace()
+		if err != nil {
+			return label{}, err
 		}
-		if name == "" || name == a.graph.Workspace {
+		if name == "" || name == ws {
 			repo = ""
 		} else {
 			r, err := a.resolver()
@@ -121,6 +143,7 @@ type resolver struct {
 	overrides  map[string]string
 	extensions map[string]bool
 	toolchains []string
+	selected   map[label]starlark.Value
 }
 
 func (a *analyzer) resolver() (*resolver, error) {
@@ -265,7 +288,11 @@ func (r *resolver) resolve(from, alias string) (string, error) {
 		return "", fmt.Errorf("unknown repository @%s", alias)
 	}
 	if imp.ext != nil {
-		return r.extend(from, imp)
+		name, err := r.extend(from, imp)
+		if err == nil {
+			r.imports[from][alias] = repoImport{name: name}
+		}
+		return name, err
 	}
 	name := imp.name
 	if name == "" || repos[name] != nil {

@@ -100,7 +100,7 @@ func (s *ruleActions) declare(name string) (*ruleFile, error) {
 		return nil, fmt.Errorf("duplicate output %s", full)
 	}
 	s.producers[full] = nil
-	return &ruleFile{full, short}, nil
+	return &ruleFile{full, shortPath(short)}, nil
 }
 
 func (s *ruleActions) declareFile(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {

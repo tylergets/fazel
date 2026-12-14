@@ -42,14 +42,19 @@ func (p project) bazelTargets() []string {
 		args = append(args, "--shell_executable="+os.Getenv("EXAMPLES_SHELL"))
 	}
 	if strings.HasPrefix(p.src, "MODULE_") {
-		registry := os.Getenv("BAZEL_REGISTRY")
-		args = append(args, "--enable_bzlmod", "--registry=file://"+registry)
-		// The registry uses the same patch basename for different rule sets.
-		for _, mod := range []string{"bazel_features/1.11.0", "rules_python/0.22.1", "rules_cc/0.0.9"} {
-			args = append(args, "--distdir="+filepath.Join(registry, "modules", mod, "patches"))
-		}
+		args = append(args, moduleFlags()...)
 	}
 	return append(args, p.targets...)
+}
+
+func moduleFlags() []string {
+	registry := os.Getenv("BAZEL_REGISTRY")
+	args := []string{"--enable_bzlmod", "--registry=file://" + registry}
+	// The registry uses the same patch basename for different rule sets.
+	for _, mod := range []string{"bazel_features/1.11.0", "rules_python/0.22.1", "rules_cc/0.0.9"} {
+		args = append(args, "--distdir="+filepath.Join(registry, "modules", mod, "patches"))
+	}
+	return args
 }
 
 func (p project) checkout(t testing.TB) string {

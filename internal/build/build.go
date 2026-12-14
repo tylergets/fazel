@@ -118,7 +118,7 @@ func Run(targets []string, store cache.Store, opts Options) (Stats, error) {
 			return stats, fmt.Errorf("no runnable targets for %s", opts.Command)
 		}
 		for _, program := range g.Programs {
-			if err := runProgram(program, g.Runfiles[program], opts); err != nil {
+			if err := g.runProgram(program, opts); err != nil {
 				return stats, fmt.Errorf("%s: %w", program, err)
 			}
 		}

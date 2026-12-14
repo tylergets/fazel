@@ -67,8 +67,8 @@ func workspaceName() (string, error) {
 
 // Materialize runfiles only when launching a program. Keep absolute
 // symlink destinations out of the worktree-independent analysis cache.
-func runProgram(program string, files []string, opts Options) error {
-	name, err := workspaceName()
+func (g *graph) runProgram(program string, opts Options) error {
+	name, err := g.workspace()
 	if err != nil {
 		return err
 	}
@@ -83,21 +83,43 @@ func runProgram(program string, files []string, opts Options) error {
 	defer os.RemoveAll(dir)
 	root := filepath.Join(dir, "runfiles")
 	repo := filepath.Join(root, name)
+	if err := os.MkdirAll(repo, 0755); err != nil {
+		return err
+	}
 	binPrefix := opts.binPrefix()
-	for _, file := range files {
+	linked := make(map[string]bool)
+	for _, file := range g.Runfiles[program] {
 		rel, generated := strings.CutPrefix(file, binPrefix)
 		if !validPath(rel) {
 			return fmt.Errorf("invalid runfile %q", rel)
 		}
-		src := file
+		src := g.Repositories.sourcePath(file)
 		if generated {
 			src = outputPath(file)
 		}
 		dest := filepath.Join(repo, rel)
+		if external, tail := splitRepository(rel); external != "" {
+			dest = filepath.Join(root, external, tail)
+			// Bazel 7 enables legacy_external_runfiles by default. One
+			// directory link per repository serves all of its rootpaths.
+			if !linked[external] {
+				legacy := filepath.Join(repo, "external")
+				if err := os.MkdirAll(legacy, 0755); err != nil {
+					return err
+				}
+				if err := os.Symlink(filepath.Join(root, external), filepath.Join(legacy, external)); err != nil {
+					return err
+				}
+				linked[external] = true
+			}
+		}
 		if err := os.MkdirAll(filepath.Dir(dest), 0755); err != nil {
 			return err
 		}
-		if err := os.Symlink(filepath.Join(workspace, src), dest); err != nil {
+		if !filepath.IsAbs(src) {
+			src = filepath.Join(workspace, src)
+		}
+		if err := os.Symlink(src, dest); err != nil {
 			return err
 		}
 	}

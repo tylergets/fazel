@@ -54,7 +54,7 @@ func (a *analyzer) expand(cmd, pkg, binPrefix string, outputs, inputs []string, 
 		default:
 			kind, text, _ := strings.Cut(token, " ")
 			singular := strings.TrimSuffix(kind, "s")
-			if singular != "location" && singular != "execpath" && singular != "rootpath" {
+			if singular != "location" && singular != "execpath" && singular != "rootpath" && singular != "rlocationpath" {
 				return "", fmt.Errorf("unsupported expansion %q", token)
 			}
 			dep, err := a.parseLabel(pkg, strings.TrimSpace(text))
@@ -72,10 +72,19 @@ func (a *analyzer) expand(cmd, pkg, binPrefix string, outputs, inputs []string, 
 				if i > 0 {
 					result.WriteByte(' ')
 				}
-				if singular == "rootpath" {
+				switch singular {
+				case "rootpath":
+					file = strings.TrimPrefix(file, binPrefix)
+				case "rlocationpath":
 					file = strings.TrimPrefix(file, binPrefix)
 					if rest, ok := strings.CutPrefix(file, "external/"); ok {
-						file = "../" + rest
+						file = rest
+					} else {
+						ws, err := a.graph.workspace()
+						if err != nil {
+							return "", err
+						}
+						file = path.Join(ws, file)
 					}
 				}
 				result.WriteString(file)

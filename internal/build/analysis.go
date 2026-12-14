@@ -220,7 +220,7 @@ func analyze(targets []string, store cache.Store, stats *Stats, opts Options) (g
 	if err != nil {
 		return graph{}, err
 	}
-	keyParts := []string{"graph-v9", opts.Mode, opts.Command, os.Getenv("FAZEL_SCRIPT_SHELL")}
+	keyParts := []string{"graph-v10", opts.Mode, opts.Command, os.Getenv("FAZEL_SCRIPT_SHELL")}
 	for _, l := range roots {
 		f, err := a.lookup(l.pkg)
 		if err != nil {
@@ -462,13 +462,15 @@ func (a *analyzer) resolveRule(l label, r *rule) (target, error) {
 		return target{}, err
 	}
 	var t target
+	outputLocations := strings.Contains(r.cmd, "$(location") || strings.Contains(r.cmd, "$(execpath") ||
+		strings.Contains(r.cmd, "$(rootpath") || strings.Contains(r.cmd, "$(rlocationpath")
 	for _, name := range r.outs {
 		if err := a.checkBoundary(label{l.pkg, name}); err != nil {
 			return target{}, err
 		}
 		out := binPrefix + path.Join(l.pkg, name)
 		t.files = append(t.files, out)
-		if strings.Contains(r.cmd, "$(location") || strings.Contains(r.cmd, "$(execpath") || strings.Contains(r.cmd, "$(rootpath") {
+		if outputLocations {
 			locations[label{l.pkg, name}] = []string{out}
 		}
 	}

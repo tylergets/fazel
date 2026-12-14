@@ -42,6 +42,9 @@ func (a *analyzer) resolveToolchains(pkg string, types []string) (*starlark.Dict
 // Registration order breaks ties among toolchains compatible with the
 // current Linux x86-64 execution and target platforms.
 func (r *resolver) toolchain(want label) (starlark.Value, error) {
+	if selected := r.selected[want]; selected != nil {
+		return selected, nil
+	}
 	for _, text := range r.toolchains {
 		l, err := r.a.parseLabel("", text)
 		if err != nil {
@@ -69,6 +72,10 @@ func (r *resolver) toolchain(want label) (starlark.Value, error) {
 		if t.toolchain == nil {
 			return nil, fmt.Errorf("%s does not provide ToolchainInfo", text)
 		}
+		if r.selected == nil {
+			r.selected = make(map[label]starlark.Value)
+		}
+		r.selected[want] = t.toolchain
 		return t.toolchain, nil
 	}
 	return nil, fmt.Errorf("no compatible registered toolchain for %s", want)
