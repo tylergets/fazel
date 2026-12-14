@@ -92,8 +92,45 @@ type ccInfo struct {
 	alwayslink                        bool
 	virtual                           map[string]string
 	headers, flags, objects, linkopts []string
+	srcHeaders, exportFlags           []string
 	deps                              []*ccInfo
 	outputs                           []action
+}
+
+// A header-only library forwards its inputs without ever needing a flat
+// list. Walk overlapping subgraphs just once per compiling target. Preserve
+// the order: direct headers and quote paths, deps, then headers from srcs
+// and the target's defines/includes. Compiled deps already have flat lists.
+func (c *ccInfo) collectInputs() {
+	seen := make(map[*ccInfo]bool)
+	var visit func(*ccInfo)
+	visit = func(dep *ccInfo) {
+		if seen[dep] {
+			return
+		}
+		seen[dep] = true
+		c.headers = append(c.headers, dep.headers...)
+		c.flags = append(c.flags, dep.flags...)
+		for alias, source := range dep.virtual {
+			if c.virtual == nil {
+				c.virtual = make(map[string]string)
+			}
+			c.virtual[alias] = source
+		}
+		if len(dep.objects) == 0 {
+			for _, child := range dep.deps {
+				visit(child)
+			}
+			c.headers = append(c.headers, dep.srcHeaders...)
+			c.flags = append(c.flags, dep.exportFlags...)
+		}
+	}
+	for _, dep := range c.deps {
+		visit(dep)
+	}
+	c.headers = unique(append(c.headers, c.srcHeaders...))
+	c.flags = unique(append(c.flags, c.exportFlags...))
+	c.srcHeaders, c.exportFlags = nil, nil
 }
 
 // Reverse postorder gives dependents before dependencies, even in diamonds.
@@ -145,23 +182,14 @@ func (a *analyzer) compile(l label, r *rule, srcs, hdrs, runtimeFiles []string) 
 		}
 		info.deps = append(info.deps, t.cc)
 		runtimeFiles = append(runtimeFiles, t.runfiles...)
-		info.headers = append(info.headers, t.cc.headers...)
-		info.flags = append(info.flags, t.cc.flags...)
-		for alias, source := range t.cc.virtual {
-			if info.virtual == nil {
-				info.virtual = make(map[string]string)
-			}
-			info.virtual[alias] = source
-		}
 	}
 	for _, d := range opts.defines {
-		info.flags = append(info.flags, "-D"+d)
+		info.exportFlags = append(info.exportFlags, "-D"+d)
 	}
 	for _, dir := range opts.includes {
 		base := path.Join(l.pkg, dir)
-		info.flags = append(info.flags, "-isystem"+base, "-isystem"+path.Join(binPrefix, base))
+		info.exportFlags = append(info.exportFlags, "-isystem"+base, "-isystem"+path.Join(binPrefix, base))
 	}
-	info.flags = unique(info.flags)
 	var sources []string
 	count := make(map[string]int)
 	for _, file := range srcs {
@@ -170,12 +198,14 @@ func (a *analyzer) compile(l label, r *rule, srcs, hdrs, runtimeFiles []string) 
 			sources = append(sources, file)
 			count[strings.TrimSuffix(path.Base(file), path.Ext(file))]++
 		case ".h", ".hh", ".hpp", ".hxx", ".inc", ".inl", ".ipp", ".tcc":
-			info.headers = append(info.headers, file)
+			info.srcHeaders = append(info.srcHeaders, file)
 		default:
 			return target{}, fmt.Errorf("unsupported C/C++ source %s", file)
 		}
 	}
-	info.headers = unique(info.headers)
+	if len(sources) != 0 {
+		info.collectInputs()
+	}
 	var headers *compileHeaders
 	compileObject := func(i int, src string, pic bool) action {
 		stem := strings.TrimSuffix(path.Base(src), path.Ext(src))

@@ -2,13 +2,43 @@ package integration_test
 
 import (
 	"bytes"
+	"fmt"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"fazel/internal/cache"
 )
+
+// Overlapping diamonds of header-only libraries, as in BenchmarkProviders.
+// Only the final binary needs the complete set of 2,048 compile inputs.
+func BenchmarkHeaderClosure(b *testing.B) {
+	var build, source strings.Builder
+	files := map[string]string{"WORKSPACE": ""}
+	build.WriteString("load(\"@rules_cc//cc:defs.bzl\", \"cc_library\", \"cc_binary\")\n")
+	for layer := range layers {
+		for j := range width {
+			i := layer*width + j
+			deps := ""
+			if layer > 0 {
+				deps = fmt.Sprintf(`":n%d", ":n%d"`, i-width, (layer-1)*width+(j+1)%width)
+			}
+			fmt.Fprintf(&build, "cc_library(name=\"n%d\", hdrs=[\"h%d.h\"], deps=[%s])\n", i, i, deps)
+			files[fmt.Sprintf("h%d.h", i)] = fmt.Sprintf("#define V%d %d\n", i, i)
+			fmt.Fprintf(&source, "#include \"h%d.h\"\n", i)
+		}
+	}
+	fmt.Fprintf(&build, `cc_binary(name="app", srcs=["main.cc"], deps=[":n%%d" %% i for i in range(%d, %d)])`, (layers-1)*width, layers*width)
+	source.WriteString("int values[] = {")
+	for i := range layers * width {
+		fmt.Fprintf(&source, "V%d,", i)
+	}
+	source.WriteString("};\nint main() { return values[0]; }\n")
+	files["BUILD"], files["main.cc"] = build.String(), source.String()
+	benchmarkFootprint(b, "//:app", 2, func(dir string) { writeWorkspace(b, dir, files) })
+}
 
 // After a conditional include changes, the new transitive header must
 // invalidate the correct object even in a fresh checkout with only HTTP reuse.

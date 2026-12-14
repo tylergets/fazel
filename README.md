@@ -253,6 +253,16 @@ These are separate three-run samples at `dc157c2` and `a673521`. All 259 files
 matched Bazel. `./scripts/benchmark.sh --headers 3` now checks a separate
 exec launcher as well, for 260 files.
 
+The [header closure benchmark](integration/headers_test.go) uses `rules_cc`
+0.0.9 to build 2,048 header-only libraries in 128 overlapping layers. Fazel
+now collects transitive headers only for targets that compile sources.
+Over seven alternating rounds with eight jobs, cold analysis fell from
+**198.3 to 37.62 ms**, peak Fazel RSS from **129.7 to 34.06 MiB**, and cold
+wall time from **316.6 to 143.6 ms**. Fresh warm builds took 10.37 and
+9.99 ms respectively. The object and executable matched Bazel on every build.
+For the comparison, set `FAZEL_BENCHMARK_BASELINE` to an absolute path to
+a `5f20b54` binary and run `BenchmarkHeaderClosure` below.
+
 On [RE2 with Abseil, GoogleTest and Google Benchmark](REGISTRY_BENCHMARKS.md),
 Fazel built `//:all` in **15.565 s cold and 65 ms warm**, versus Bazel’s
 **20.590 s and 4.041 s**. These are three-run medians in fresh workspaces
@@ -509,6 +519,7 @@ nix develop -c go test -count=1 -v ./...          # Run tests with verbose outpu
 nix develop -c go test -run '^$' -bench '^BenchmarkMemory$' -benchtime=5x ./integration
 nix develop -c go test -run '^$' -bench '^BenchmarkSources$' -benchtime=5x ./integration
 nix develop -c go test -run '^$' -bench '^BenchmarkDiscovery$' -benchtime=7x ./integration
+nix develop -c go test -run '^$' -bench '^BenchmarkHeaderClosure$' -benchtime=7x ./integration
 ```
 
 The regular suite uses a two-department catalog with 201 rules. The benchmark
