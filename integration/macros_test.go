@@ -181,6 +181,98 @@ Path(out).write_text(repr([os.getenv("PATH"), os.environ["NOTE"], mapped, litera
 	}
 }
 
+// Record the command line as well as the bytes read from each response
+// file. Bazel can leave the private .params files in its output directory.
+func TestParamFiles(t *testing.T) {
+	s := setup(t)
+	checkout := func(version string) string {
+		dir := t.TempDir()
+		writeWorkspace(t, dir, map[string]string{
+			"WORKSPACE": "",
+			"BUILD": `load(":params.bzl", "bundle")
+bundle(name="bundle", src="version")`,
+			"version": version,
+			"params.bzl": `def _impl(ctx):
+    a = ctx.actions
+    tree = a.declare_directory("generated")
+    a.run_shell(
+        inputs = [ctx.file.src], outputs = [tree], use_default_shell_env = True,
+        arguments = [ctx.file.src.path, tree.path],
+        command = """mkdir -p "$2"; touch "$2/a b" "$2/$(cat "$1")" """,
+    )
+    listing = a.declare_file("listing")
+    paths = a.args().add_all("--inputs", [tree], before_each = "-i")
+    paths.add_joined([tree], join_with = ":")
+    paths.set_param_file_format("multiline")
+    a.write(listing, paths)
+    shell = a.args().add_all(["", "a b", "x'y", "~home", "a~b", "@%-_+:,./", "$HOME", "café"])
+    shell.add("--pair", "x=y")
+    quoted = a.declare_file("quoted")
+    a.write(quoted, shell)
+    flags = a.args().add("positional").add("--opt", "one two")
+    flags.add_all("--files", [tree], before_each = "-i")
+    flags.add_joined("--joined", ["a", "b"], join_with = ",").add("-v")
+    flags.set_param_file_format("flag_per_line")
+    small = a.args().add("small").use_param_file("@%s")
+    large = a.args().add_all(["long value"] * 5000).use_param_file("@%s")
+    report = a.declare_file("result.txt")
+    a.run_shell(
+        inputs = [tree], outputs = [report], use_default_shell_env = True,
+        arguments = [
+            report.path, small, shell.use_param_file("@%s", use_always = True),
+            "between", paths.use_param_file("--file=%s", use_always = True),
+            flags.use_param_file("@%s", use_always = True), large, "end",
+        ],
+        command = """set -eu
+out=$1; shift
+for arg; do
+    echo "<$arg>"
+    case "$arg" in
+        @*) cat "${arg#@}" ;;
+        --file=*) cat "${arg#--file=}" ;;
+    esac
+done > "$out"
+""",
+    )
+    return [DefaultInfo(files=depset([report, listing, quoted]))]
+bundle = rule(implementation=_impl, attrs={"src": attr.label(allow_single_file=True)})`,
+		})
+		return dir
+	}
+	oracle := func(version string) map[string]fingerprint {
+		dir := checkout(version)
+		bin := s.bazel(t, dir, "//:bundle")
+		if err := os.Chmod(filepath.Join(bin, "generated"), 0755); err != nil {
+			t.Fatal(err)
+		}
+		return project{}.scan(t, bin, dir)
+	}
+	initial, changed := oracle("first"), oracle("second")
+	remote := httptest.NewServer(cache.Store{Dir: t.TempDir()}.Handler())
+	defer remote.Close()
+	for _, strategy := range []string{"local", "isolated"} {
+		local := t.TempDir()
+		for _, step := range []struct {
+			version string
+			want    map[string]fingerprint
+			runs    int
+		}{{"first", initial, 4}, {"first", initial, 0}, {"second", changed, 3}} {
+			dir := checkout(step.version)
+			if step.runs == 0 {
+				local = t.TempDir()
+			}
+			st := s.build(t, dir, local, "--spawn_strategy="+strategy, "--remote-cache="+remote.URL, "--remote-upload", "//:bundle")
+			if st.Executed != step.runs || st.Restored+st.Executed != 4 || step.runs < 4 && !st.Hit {
+				t.Fatalf("%s expected %d executions: %+v", strategy, step.runs, st)
+			}
+			got := project{}.scan(t, filepath.Join(dir, "fazel-bin"), dir)
+			compareProducts(t, step.want, got)
+			compareProducts(t, got, step.want)
+			t.Logf("%s: %d Bazel products matched: %+v", strategy, len(got), st)
+		}
+	}
+}
+
 // One action emits a manifest and two trees. Pass them through a native
 // filegroup so the consumer has to recover each artifact's type.
 func TestMixedOutputs(t *testing.T) {

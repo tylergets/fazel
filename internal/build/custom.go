@@ -764,6 +764,7 @@ func (r *rule) bindAttr(p *loader, f *ruleField, supplied starlark.Value) error 
 type textAction struct {
 	Content       string      `json:",omitempty"`
 	Substitutions [][2]string `json:",omitempty"`
+	Args          *argChunk   `json:",omitempty"`
 }
 
 // Transitions see Labels before dependency resolution. In particular,
@@ -1107,9 +1108,10 @@ func (s *ruleActions) text(_ *starlark.Thread, fn *starlark.Builtin, args starla
 	var executable bool
 	var substitutions *starlark.Dict
 	act := action{Text: new(textAction)}
+	var content starlark.Value
 	params := []any{}
 	if fn.Name() == "write" {
-		params = append(params, "output", &output, "content", &act.Text.Content)
+		params = append(params, "output", &output, "content", &content)
 	} else {
 		params = append(params, "template", &template, "output", &output, "substitutions", &substitutions)
 	}
@@ -1117,7 +1119,28 @@ func (s *ruleActions) text(_ *starlark.Thread, fn *starlark.Builtin, args starla
 	if err := starlark.UnpackArgs(fn.Name(), args, kwargs, params...); err != nil {
 		return nil, err
 	}
-	if template != nil {
+	if obj, ok := content.(*commandArgs); ok {
+		chunk := obj.snapshot()
+		if len(chunk.Expansions) == 0 {
+			act.Text.Content = paramContent(chunk.Values, chunk.Format)
+		} else {
+			// write always writes the full contents, ignoring use_param_file.
+			chunk.Param = nil
+			act.Text.Args = &chunk
+			for _, group := range chunk.Expansions {
+				for _, i := range group.Trees {
+					act.Inputs = append(act.Inputs, group.Values[i])
+				}
+			}
+			act.Inputs = unique(act.Inputs)
+		}
+	} else if content != nil {
+		text, ok := starlark.AsString(content)
+		if !ok {
+			return nil, fmt.Errorf("write content must be a string or Args")
+		}
+		act.Text.Content = text
+	} else if template != nil {
 		if !s.available(template) {
 			return nil, fmt.Errorf("undeclared template")
 		}

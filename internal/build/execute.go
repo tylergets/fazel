@@ -470,7 +470,13 @@ func (e *executor) stageTool(dir, program, workspace string, files runfileManife
 func (e *executor) runAction(ctx context.Context, a *action, dir string) error {
 	if text := a.Text; text != nil {
 		content := text.Content
-		if len(a.Inputs) > 0 {
+		if text.Args != nil {
+			values, err := text.Args.expand(dir, make(map[string][]string))
+			if err != nil {
+				return err
+			}
+			content = paramContent(values, text.Args.Format)
+		} else if len(a.Inputs) > 0 {
 			data, err := os.ReadFile(filepath.Join(dir, a.Inputs[0]))
 			if err != nil {
 				return err
@@ -483,9 +489,9 @@ func (e *executor) runAction(ctx context.Context, a *action, dir string) error {
 		return os.WriteFile(filepath.Join(dir, a.Outputs[0]), []byte(content), 0555)
 	}
 	args := a.Args
-	if a.Run != nil && len(a.Run.Expansions) != 0 {
+	if a.Run != nil && len(a.Run.Deferred) != 0 {
 		var err error
-		args, err = a.expandArgs(dir)
+		args, err = e.expandArgs(a, dir)
 		if err != nil {
 			return err
 		}

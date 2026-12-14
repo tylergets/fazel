@@ -83,9 +83,19 @@ func (g *argGroup) appendTo(dst, values []string) []string {
 }
 
 type commandArgs struct {
-	frozen     bool
-	values     []string
-	expansions []treeArgs
+	frozen bool
+	argChunk
+	// set_param_file_format can follow the add calls. Remember which
+	// ranges would collapse to a single flag_per_line argument.
+	groups [][2]int
+}
+
+type argChunk struct {
+	At         int
+	Values     []string
+	Expansions []treeArgs `json:",omitempty"`
+	Format     string     `json:",omitempty"`
+	Param      *paramFile `json:",omitempty"`
 }
 
 // Only groups with generated directory inputs need to survive analysis.
@@ -106,11 +116,15 @@ func (a *commandArgs) Freeze()            { a.frozen = true }
 func (*commandArgs) Hash() (uint32, error) {
 	return 0, fmt.Errorf("unhashable: Args")
 }
-func (*commandArgs) AttrNames() []string { return []string{"add", "add_all", "add_joined"} }
+func (*commandArgs) AttrNames() []string {
+	return []string{"add", "add_all", "add_joined", "set_param_file_format", "use_param_file"}
+}
 func (a *commandArgs) Attr(name string) (starlark.Value, error) {
 	switch name {
 	case "add", "add_all", "add_joined":
 		return starlark.NewBuiltin(name, a.add), nil
+	case "set_param_file_format", "use_param_file":
+		return starlark.NewBuiltin(name, a.configureParamFile), nil
 	}
 	return nil, nil
 }
@@ -204,9 +218,13 @@ func (a *commandArgs) add(thread *starlark.Thread, fn *starlark.Builtin, args st
 		values = append(values, text)
 	}
 	if len(trees) == 0 {
-		a.values = g.appendTo(a.values, values)
+		start := len(a.Values)
+		a.Values = g.appendTo(a.Values, values)
+		if len(a.Values)-start > 1 && (a.Format == "" || a.Format == "flag_per_line") {
+			a.groups = append(a.groups, [2]int{start, len(a.Values)})
+		}
 	} else {
-		a.expansions = append(a.expansions, treeArgs{g, len(a.values), values, trees})
+		a.Expansions = append(a.Expansions, treeArgs{g, len(a.Values), values, trees})
 	}
 	return a, nil
 }
@@ -216,8 +234,14 @@ func (act *action) addArguments(arguments *starlark.List) error {
 		return nil
 	}
 	var inputs map[string]bool
+	chunks := 1 // executable and its fixed arguments
+	var inStrings, maySpill bool
 	for v := range arguments.Elements() {
 		if arg, ok := starlark.AsString(v); ok {
+			if !inStrings {
+				chunks++
+				inStrings = true
+			}
 			act.Args = append(act.Args, arg)
 			continue
 		}
@@ -225,7 +249,9 @@ func (act *action) addArguments(arguments *starlark.List) error {
 		if !ok {
 			return fmt.Errorf("expected string or Args")
 		}
-		for _, group := range obj.expansions {
+		chunks++
+		inStrings = false
+		for _, group := range obj.Expansions {
 			if inputs == nil {
 				inputs = make(map[string]bool, len(act.Inputs))
 				for _, name := range act.Inputs {
@@ -237,30 +263,46 @@ func (act *action) addArguments(arguments *starlark.List) error {
 					return fmt.Errorf("expanded directory %s is not an action input", group.Values[i])
 				}
 			}
-			group.At += len(act.Args)
-			if act.Run == nil {
-				// Preserve the plain run_shell environment.
-				act.Run = &runAction{DefaultEnv: true, Env: []string{"LC_ALL=C"}}
-			}
-			act.Run.Expansions = append(act.Run.Expansions, group)
 		}
-		act.Args = append(act.Args, obj.values...)
+		chunk := obj.snapshot()
+		if chunk.Param == nil && len(chunk.Expansions) == 0 {
+			act.Args = append(act.Args, chunk.Values...)
+			continue
+		}
+		if act.Run == nil {
+			// Preserve the plain run_shell environment.
+			act.Run = &runAction{DefaultEnv: true, Env: []string{"LC_ALL=C"}}
+		}
+		chunk.At = len(act.Args)
+		act.Run.Deferred = append(act.Run.Deferred, chunk)
+		maySpill = maySpill || chunk.Param != nil && !chunk.Param.Always
+	}
+	if maySpill {
+		// Bazel reserves space for a parameter file reference per command
+		// line, including each contiguous run of literal arguments.
+		act.Run.ParamLimit = 32768 - 512*chunks
 	}
 	return nil
 }
 
-// Run only on a cache miss, after input verification and staging. The
-// action key includes the expansion recipe and the input tree digests.
-func (act *action) expandArgs(dir string) ([]string, error) {
+func (c *argChunk) expand(dir string, members map[string][]string) ([]string, error) {
+	if len(c.Expansions) == 0 {
+		return c.Values, nil
+	}
 	var args []string
 	next := 0
-	members := make(map[string][]string)
-	for _, group := range act.Run.Expansions {
-		args = append(args, act.Args[next:group.At]...)
+	for _, group := range c.Expansions {
+		if group.At < next || group.At > len(c.Values) {
+			return nil, fmt.Errorf("invalid directory argument offset")
+		}
+		args = append(args, c.Values[next:group.At]...)
 		next = group.At
 		var values []string
 		start := 0
 		for _, i := range group.Trees {
+			if i < start || i >= len(group.Values) {
+				return nil, fmt.Errorf("invalid directory argument index")
+			}
 			values = append(values, group.Values[start:i]...)
 			start = i + 1
 			tree := group.Values[i]
@@ -282,7 +324,11 @@ func (act *action) expandArgs(dir string) ([]string, error) {
 			values = append(values, files...)
 		}
 		values = append(values, group.Values[start:]...)
-		args = group.appendTo(args, values)
+		if c.Format == "flag_per_line" {
+			args = append(args, flagLine(group.appendTo(nil, values))...)
+		} else {
+			args = group.appendTo(args, values)
+		}
 	}
-	return append(args, act.Args[next:]...), nil
+	return append(args, c.Values[next:]...), nil
 }

@@ -805,7 +805,8 @@ With this file in `docs/BUILD`, `fazel build //docs:manual` writes
 | Starlark rule and attribute transitions, named splits, `ctx.split_attr`, `ctx.build_setting_value`, `flag_values`, native `cpu`, `platforms` and `test_arg`, including `bazel_lib`'s `platform_transition_filegroup` | Arbitrary native flags, command-line overrides for Starlark settings and transitions inside exec configurations |
 | Custom `rule` implementations with label, label-keyed dictionary, output, string, string list, boolean and integer attributes, `provider` fields and initializers, `DefaultInfo`, named output groups and transitive file or provider depsets | Applying aspects, arbitrary depset elements and orders other than default and postorder |
 | Starlark `executable` and `test` rules, `ctx.outputs.executable`, `args`, `DefaultInfo`, `ctx.runfiles`, `merge`, `merge_all` and `ctx.expand_location` with explicit targets | Runfiles symlink maps and full test attributes |
-| `ctx.bin_dir.path`, `ctx.configuration.default_shell_env`, `ctx.actions.write`, `expand_template`, `declare_file`, `run_shell`, `run`, `FilesToRunProvider` tools and target `_validation` outputs | Parameter files, resource-aware scheduling and full action APIs |
+| `ctx.bin_dir.path`, `ctx.configuration.default_shell_env`, `ctx.actions.write`, `expand_template`, `declare_file`, `run_shell`, `run`, `FilesToRunProvider` tools and target `_validation` outputs | Resource-aware scheduling and full action APIs |
+| `Args.use_param_file`, `set_param_file_format` and `ctx.actions.write` with `Args`, including generated directory inputs | Custom `--min_param_file_size` and persistent workers |
 | `Args.add`, `add_all` and `add_joined` with formatting, deduplication, single-argument `map_each` or automatic tree expansion | `map_each` on expanded trees and two-argument directory expander callbacks |
 | `declare_directory` alongside files and other trees in one action, `declare_symlink` with a relative in-tree `target_path`, `symlink(target_file=…)` for files | Links inside tree artifacts and absolute unresolved links |
 | Native `py_binary`, `py_library` and `py_test` with local Python 3, Bazel 7's launcher and the `rules_python` 0.25.0 `py_binary` macro | Custom Python runtimes, zip launchers and full `rules_python` support |
@@ -1006,6 +1007,12 @@ cache miss stages a verified copy from the record. `Args.add_all` and
 that point. Use `expand_directories = False` to pass the directory itself.
 Relative links are separate outputs and keep their original spelling in
 runfiles.
+
+`Args.use_param_file` lets a tool read long argument lists from a file in
+the execution tree. Fazel uses Bazel's default 32 KiB command-line budget,
+reserving 512 bytes per argument group. `use_always = True` forces a file
+even for short lists. `shell`, `multiline` and `flag_per_line` formats also
+work with `ctx.actions.write`. Only declared outputs are published.
 
 Java compilation uses Turbine header JARs as inputs to dependent compilers.
 The [Java library test](integration/java_test.go) edits a generated method
