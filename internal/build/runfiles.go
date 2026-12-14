@@ -3,6 +3,7 @@ package build
 import (
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -82,13 +83,72 @@ func (a *analyzer) programArgs(pkg, program string, args []string, locations map
 	return nil
 }
 
-// Materialize runfiles only when launching a program. Keep absolute
-// symlink destinations out of the worktree-independent analysis cache.
-func (g *graph) runProgram(program string, opts Options) error {
+func (g *graph) runPrograms(opts Options) error {
 	name, err := g.workspace()
 	if err != nil {
 		return err
 	}
+	run := func(program string, stdout, stderr *os.File) error {
+		if err := g.runProgram(name, program, opts, stdout, stderr); err != nil {
+			return fmt.Errorf("%s: %w", program, err)
+		}
+		return nil
+	}
+	if len(g.Programs) == 1 {
+		return run(g.Programs[0], os.Stdout, os.Stderr)
+	}
+
+	// Run independent tests up to the build's job limit. Spool logs to
+	// disk so slow tests cannot block workers or retain a suite's output
+	// in memory. Replay both streams in target order even on failure.
+	logs, err := os.MkdirTemp("", "fazel-test-logs-*")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(logs)
+	results := make([]error, len(g.Programs))
+	logPath := func(i int, stream string) string {
+		return filepath.Join(logs, fmt.Sprintf("%d.%s", i, stream))
+	}
+	err = parallelInputs(len(g.Programs), opts.Jobs, func(i int) error {
+		stdout, err := os.Create(logPath(i, "out"))
+		if err != nil {
+			return err
+		}
+		defer stdout.Close()
+		stderr, err := os.Create(logPath(i, "err"))
+		if err != nil {
+			return err
+		}
+		defer stderr.Close()
+		results[i] = run(g.Programs[i], stdout, stderr)
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	for i := range results {
+		for _, log := range []struct {
+			stream string
+			dest   *os.File
+		}{{"out", os.Stdout}, {"err", os.Stderr}} {
+			f, err := os.Open(logPath(i, log.stream))
+			if err != nil {
+				return err
+			}
+			_, err = io.Copy(log.dest, f)
+			f.Close()
+			if err != nil {
+				return err
+			}
+		}
+	}
+	return errors.Join(results...)
+}
+
+// Materialize runfiles only when launching a program. Keep absolute
+// symlink destinations out of the worktree-independent analysis cache.
+func (g *graph) runProgram(name, program string, opts Options, stdout, stderr *os.File) error {
 	workspace, err := os.Getwd()
 	if err != nil {
 		return err
@@ -122,7 +182,10 @@ func (g *graph) runProgram(program string, opts Options) error {
 	cmd := exec.Command(launcher, append(g.ProgramArgs[program], opts.Args...)...)
 	repo := filepath.Join(root, name)
 	cmd.Dir = repo
-	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+	cmd.Stdout, cmd.Stderr = stdout, stderr
+	if opts.Command == "run" {
+		cmd.Stdin = os.Stdin
+	}
 	cmd.Env = append(os.Environ(), "PWD="+repo, "RUNFILES_DIR="+root, "JAVA_RUNFILES="+root)
 	if opts.Command == "test" {
 		tmp := filepath.Join(dir, "tmp")

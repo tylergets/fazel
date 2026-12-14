@@ -637,6 +637,10 @@ With this file in `docs/BUILD`, `fazel build //docs:manual` writes
 | `filegroup`, multi-output `genrule`, `tools`, `cmd_bash`, `$(location)`, `$(execpath)`, `$(rootpath)`, `$(rlocationpath)` | Windows command variants |
 | Shell rules, `test_suite`, `package_group` package patterns, cross-package `config_setting`, `select` and the default Linux exec transition | Nested package groups and other language rulesets |
 
+`test` runs independent tests concurrently up to `--jobs`. Each test has
+its own runfiles and temporary directory. For multiple tests, Fazel buffers
+logs on disk and prints them in target order, including failures.
+
 `run` and `test` start programs in the workspace directory of a temporary
 runfiles tree. Pass absolute paths for files outside the tree. External sources and
 generated files appear next to the main repository under their canonical

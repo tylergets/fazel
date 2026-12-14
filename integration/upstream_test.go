@@ -620,6 +620,18 @@ func TestVitest(t *testing.T) {
 		}
 	}
 	t.Logf("8 Vitest targets passed; executed=%d restored=%d", cold.Executed, warm.Restored)
+	// A failure must neither suppress a sibling's results nor get lost
+	// when the other worker succeeds.
+	writeWorkspace(t, dir, map[string]string{
+		"case0.test.js": `test("regression", () => { throw Error("broken total") })`,
+	})
+	cmd := exec.CommandContext(t.Context(), s.binary, "test", "--jobs=2", "--cache-dir", local, p.targets[0], p.targets[1])
+	cmd.Dir = dir
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	if err := cmd.Run(); err == nil || !strings.Contains(stderr.String(), "broken total") || !strings.Contains(stdout.String(), "case1.test.js") {
+		t.Fatalf("expected one failure and one pass: %v\n%s%s", err, &stdout, &stderr)
+	}
 }
 
 // Compile and link across repository boundaries. Both worktrees contain
