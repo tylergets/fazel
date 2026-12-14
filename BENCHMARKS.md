@@ -1,5 +1,9 @@
 # Fazel vs. Bazel
 
+See [compiled package results](UPSTREAM_BENCHMARKS.md) for full RE2 and Brotli builds.
+
+The measurements below predate shared execution trees (commit `05921cf`).
+
 ## Compatibility suite
 
 Measured 2026-12-14 04:42 UTC. Wall-clock milliseconds, 20 runs per tool per scenario.

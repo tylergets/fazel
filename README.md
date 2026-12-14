@@ -66,9 +66,20 @@ explicitly. The tests run RE2's `re2_test` and compare Brotli compression output
 
 ## Performance
 
-[BENCHMARKS.md](BENCHMARKS.md) records the genrule suite and 100,001-target
-catalog. To compare just the two compiled packages, run
-`./scripts/benchmark.sh --upstream 3`. This writes `UPSTREAM_BENCHMARKS.md`.
+These are medians of three builds per compiler workload in fresh checkouts
+on a Ryzen 9 7940HS. Bazel starts a fresh JVM in batch mode; the warm numbers
+include startup, analysis and restoring the requested outputs.
+
+| Unmodified project | Cache | Fazel | Bazel 7.6.0 |
+| --- | --- | ---: | ---: |
+| RE2 | Cold | 4.181 s | 8.016 s |
+| RE2 | Warm disk | 0.035 s | 3.072 s |
+| Brotli | Cold | 1.300 s | 4.290 s |
+| Brotli | Warm disk | 0.049 s | 2.994 s |
+
+Run `./scripts/benchmark.sh --upstream 3` to regenerate the
+[compiled package report](UPSTREAM_BENCHMARKS.md). [BENCHMARKS.md](BENCHMARKS.md)
+records the genrule suite and 100,001-target catalog.
 
 On the catalog, a paired cold run with immediate cleanup took **132.599 s**
 with a private execution tree per action and **40.207 s** with a shared tree
