@@ -694,6 +694,29 @@ func BenchmarkUpstream(b *testing.B) {
 	benchmarkProjects(b, upstreamProjects, upstreamScope)
 }
 
+func BenchmarkVitest(b *testing.B) {
+	benchmarkProjects(b, []project{vitestProject}, `- Both tools build eight js_test targets with the upstream rules_js 3.6.1
+  rules, Nix Node.js and coreutils toolchains and lockfile-pinned Vitest.
+  The fixture patches launcher shebangs for the Nix sandbox. Bazel 9.3.3
+  runs in batch mode with local execution and a fresh output base. Bazel
+  itself is pre-extracted. All dependencies are available offline.
+- The products are eight launchers, eight test files, a shared entry point
+  and a shared js_library source. Runfiles trees and manifests are excluded.
+  Fazel restores 18 actions warm and 17 after one test file changes. Bazel
+  expands templates internally and can cache the ten file copies on disk.
+- Each round starts with empty action and repository caches. The warm and
+  edit builds reuse these caches. Tool order alternates across rounds.
+  Timings exclude workspace setup, output comparison and test execution.
+`)
+}
+
+func editVitest(t testing.TB, dir string) {
+	writeWorkspace(t, dir, map[string]string{
+		"case0.test.js": `const total = require("./src/total.js");
+test("negative values", () => expect(total([-1, 7])).toBe(6));`,
+	})
+}
+
 func BenchmarkRegistry(b *testing.B) {
 	benchmarkProjects(b, []project{registryProject, loggingProject}, registryScope+loggingScope)
 }
@@ -779,12 +802,17 @@ func BenchmarkExec(b *testing.B) {
 
 func benchmarkProjects(b *testing.B, projects []project, scope string) {
 	s := setup(b)
-	b.Setenv("USE_BAZEL_VERSION", "7.6.0")
+	bazel, version := "bazel", "7.6.0"
+	modern := len(projects) == 1 && projects[0].src == vitestProject.src
+	if modern {
+		bazel, version = os.Getenv("BAZEL_9"), "9.3.3"
+	}
+	b.Setenv("USE_BAZEL_VERSION", version)
 	b.Setenv("MY_SHELL_BIN_PATH", os.Getenv("BAZEL_SH"))
 	install := b.TempDir()
 	profile := filepath.Join(b.TempDir(), "profile.gz")
 	// Exclude one-time unpacking of Bazel itself from both cold and warm.
-	run(b, s.repo, "bazel", "--batch", "--nohome_rc", "--output_user_root="+install, "version")
+	run(b, s.repo, bazel, "--batch", "--nohome_rc", "--output_user_root="+install, "version")
 	type sample struct{ faz, baz, analysis, inputs, execution, init, build []time.Duration }
 	type buildTier struct {
 		name    string
@@ -795,6 +823,8 @@ func benchmarkProjects(b *testing.B, projects []project, scope string) {
 	tiers := []buildTier{{name: "Cold"}, {name: "Warm disk"}}
 	if len(projects) == 1 {
 		switch projects[0].src {
+		case vitestProject.src:
+			tiers = append(tiers, buildTier{"Test source edit", editVitest, 1, true})
 		case starlarkProject.src:
 			tiers = append(tiers, buildTier{"JUnit implementation edit", editJUnit, 1, false}, buildTier{"Processor edit", editJavaProcessor, 5, true})
 		case protoProject.src:
@@ -831,8 +861,13 @@ func benchmarkProjects(b *testing.B, projects []project, scope string) {
 					program := s.binary
 					args := append([]string{"build", "--stats", "--cache-dir=" + fazelCache}, p.buildArgs()...)
 					if tool == "bazel" {
-						program = "bazel"
-						args = append(bazelArgs(install, true, "--disk_cache="+bazelCache, "--profile="+profile), p.bazelTargets()...)
+						program = bazel
+						if modern {
+							args = append(bazel9Args(install, "build", "--disk_cache="+bazelCache+"/actions",
+								"--repository_cache="+bazelCache+"/repos", "--profile="+profile), p.targets...)
+						} else {
+							args = append(bazelArgs(install, true, "--disk_cache="+bazelCache, "--profile="+profile), p.bazelTargets()...)
+						}
 					}
 					cmd := exec.CommandContext(b.Context(), program, args...)
 					cmd.Dir = dir
@@ -889,6 +924,9 @@ func benchmarkProjects(b *testing.B, projects []project, scope string) {
 	}
 	var report strings.Builder
 	title, inputs := "Upstream Bazel target benchmarks", "Both tools use the upstream BUILD files and macros."
+	if modern {
+		title, inputs = "Vitest launcher builds with Bazel 9", "Both tools use the [same fixture](../integration/js.nix)."
+	}
 	if len(projects) == 1 && projects[0].src == "MODULE_FANOUT_SRC" {
 		title = "Generated header scaling benchmark"
 		inputs = "Both tools build the same synthetic library with the upstream enum generator."
@@ -943,7 +981,9 @@ Separate medians exclude some process overhead and need not sum to wall time.
 	}
 	report.WriteString("\n## Scope and method\n\n")
 	report.WriteString(scope)
-	report.WriteString(benchmarkMethod)
+	if !modern {
+		report.WriteString(benchmarkMethod)
+	}
 	saveReport(b, report.String())
 }
 

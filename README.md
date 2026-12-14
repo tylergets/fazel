@@ -90,6 +90,10 @@ fresh-workspace restore. That brings the two suites to **28 workloads and
 Set `USE_BAZEL_VERSION=9.3.3` to select Bazel 9 module names, built-in
 module dependencies and `TARGET_CPU` expansion. Fazel defaults to 7.6.0.
 
+The [Vitest build benchmark](benchmarks/VITEST_BENCHMARKS.md) times launcher
+generation and data copies separately from running tests. Changing one test
+file reuses 17 of 18 Fazel actions.
+
 ```sh
 nix develop -c go test -count=1 -v -run '^TestVitest$' ./integration
 ```
@@ -797,6 +801,7 @@ nix develop -c go test -count=1 -v ./...          # Run tests with verbose outpu
 ./scripts/benchmark.sh --proto 3                  # OR-Tools descriptors, C++ and GLPK schema edit
 ./scripts/benchmark.sh --glop 3                   # OR-Tools GLOP solver and objective edit
 ./scripts/benchmark.sh --cpsat 3                  # OR-Tools CP-SAT solver and runner edit
+./scripts/benchmark.sh --vitest 3                 # Eight js_test launchers and a test source edit
 ./scripts/benchmark.sh --transitions 3            # C++ variants, wrapped test and split transitions
 ./scripts/benchmark.sh --exec 3                   # Target and exec generators
 ./scripts/benchmark.sh --providers 3              # Provider examples and 2,048 libraries
