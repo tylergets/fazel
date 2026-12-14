@@ -21,8 +21,7 @@ func (r *resolver) register(prefix, name string, repo *repository) (starlark.Val
 	return starlark.None, nil
 }
 
-// Resolve the default http_file target from an offline distdir. The input
-// phase verifies the declared digest on every build, including graph hits.
+// The input phase verifies the declared digest on every build, including graph hits.
 func (r *resolver) httpFile(prefix string) builtinFunc {
 	return func(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 		var name, digest, single string
@@ -49,10 +48,10 @@ func (r *resolver) httpFile(prefix string) builtinFunc {
 		build := fmt.Sprintf(`package(default_visibility=["//visibility:public"])
 exports_files([%q])
 filegroup(name="file", srcs=[%q])`, filename, filename)
-		npm := npmURL(urls[0])
-		if executable || filename != "downloaded" || npm != "" {
+		npm, release := npmURL(urls[0]), releaseURL(urls[0])
+		if executable || filename != "downloaded" || npm != "" || release != "" {
 			// Keep unselected platforms lazy and never chmod the distdir.
-			file := repoFile{Download: &downloadedFile{File: path.Base(u.Path), SHA256: digest, NPM: npm}}
+			file := repoFile{Download: &downloadedFile{File: path.Base(u.Path), SHA256: digest, NPM: npm, Release: release}}
 			if executable {
 				file.Exec = 0111
 			}

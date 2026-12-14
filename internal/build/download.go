@@ -20,6 +20,7 @@ import (
 type downloadedFile struct {
 	File, SHA256   string
 	NPM, Integrity string `json:",omitempty"`
+	Release        string `json:",omitempty"`
 }
 
 func offlineAuth(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
@@ -117,11 +118,14 @@ func (w *repoWork) download(_ *starlark.Thread, fn *starlark.Builtin, args starl
 			return nil, err
 		}
 	}
-	pin := &downloadedFile{File: filename, NPM: npmURL(raw)}
-	if pin.NPM != "" {
+	pin := &downloadedFile{File: filename, SHA256: digest, NPM: npmURL(raw)}
+	if (auth == nil || auth.Len() == 0) && (headers == nil || headers.Len() == 0) {
+		pin.Release = releaseURL(raw)
+	}
+	if pin.NPM != "" || pin.Release != "" {
 		pin.Integrity = integrity
 	}
-	source, err := w.a.pinnedPath(filename, pin.NPM, digest, integrity)
+	source, err := w.a.downloadPath(pin)
 	if err != nil {
 		return nil, err
 	}

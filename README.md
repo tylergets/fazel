@@ -730,7 +730,7 @@ With this file in `docs/BUILD`, `fazel build //docs:manual` writes
 | Symbolic `macro()` with typed attributes, `configurable`, label defaults, visibility forwarding and selected `inherit_attrs` sources | Finalizers, full macro visibility and naming enforcement, and arbitrary native attribute inheritance |
 | `bazel_dep`, local registry selection with `max_compatibility_level`, `local_path_override`, `single_version_override`, `use_extension`, `use_repo`, `override_repo`, `use_repo_rule`, offline `http_file` and `http_archive` | Simultaneous versions of a module, root archive and Git overrides, network registries |
 | `tag_class`, label and label-list tags, `module_ctx.modules`, dev dependencies, `repository_rule` attributes, `path`, `workspace_root`, `which`, `execute`, `read`, `delete` and generated files | Arbitrary absolute host commands and generated symlinks |
-| `repository_ctx.download` from the distdir with a SHA-256 digest or SHA-256/384/512 integrity pin, including executable tools; automatic public npm and pinned registry archive downloads | Other network downloads and background fetches |
+| `repository_ctx.download` with a SHA-256 digest or SHA-256/384/512 integrity pin, including executable tools; automatic public npm, GitHub release asset and pinned registry archive downloads | Other network downloads and background fetches |
 | `repository_ctx.download_and_extract` with SHA-256/384/512 pins, `canonical_id`, `stripPrefix`, additional archives in separate new directories, reads, file writes and `repository_ctx.template` | Overlapping extractions, extraction after writes and running commands after extraction |
 | Root and dependency `register_toolchains` labels and `:all` patterns, toolchain type aliases, Linux x86-64 constraints, `ToolchainInfo` and `ctx.toolchains` | Recursive toolchain patterns and cross-compilation |
 | `toolchains` with `TemplateVariableInfo` in genrules and C++ `copts`, `ctx.var` for `COMPILATION_MODE`, `TARGET_CPU`, `BINDIR` and `GENDIR` | Full Make variable expansion |
@@ -786,9 +786,12 @@ label needs them.
 
 Fazel checks the read-only distdir and shared local cache first. It downloads
 missing pinned module archives from the HTTPS URLs in the local registry's
-`source.json` files and public npm tarballs from `https://registry.npmjs.org`.
-Fazel verifies each digest before publishing the archive under `registry/`
-or `npm/` in the cache. To require local repository inputs, use
+`source.json` files, public npm tarballs from `https://registry.npmjs.org`
+and pinned GitHub release assets used by `repository_ctx.download` or
+`http_file`. Two releases can share a filename such as `copy_directory-linux_amd64`.
+If the distdir has a different version, Fazel looks up the requested release
+by checksum and fetches it if needed. It verifies downloads before publishing
+them under `registry/`, `npm/` or `releases/`. To require local inputs, use
 `fazel build --repository_disable_download //:target`.
 
 With `bazel_dep(repo_name = None, ...)`, a version participates in selection

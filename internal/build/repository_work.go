@@ -634,7 +634,7 @@ func (r *repository) writeGenerated(dir, prefix string, c repositoryCache) error
 		}
 		mode := 0444 | file.Exec&0111
 		if pin := file.Download; pin != nil {
-			src, err := c.pinnedPath(pin.File, pin.NPM, pin.SHA256, pin.Integrity)
+			src, err := c.downloadPath(pin)
 			if err != nil {
 				return err
 			}

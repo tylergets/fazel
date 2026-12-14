@@ -20,12 +20,21 @@ import (
 	"fazel/internal/cache"
 )
 
-// Preserve only public npm tarball URLs in repository recipes. Never send
+// Preserve only public npm tarball and GitHub release URLs in recipes. Never send
 // repository headers, credentials or private registry URLs to another worker.
 var npmTarball = regexp.MustCompile(`^https://registry\.npmjs\.org/(@[a-zA-Z0-9._~-]+/)?[a-zA-Z0-9._~-]+/-/[a-zA-Z0-9._+~-]+\.tgz$`)
 
 func npmURL(raw string) string {
 	if npmTarball.MatchString(raw) {
+		return raw
+	}
+	return ""
+}
+
+var githubAsset = regexp.MustCompile(`^https://github\.com/[a-zA-Z0-9_-]+/[a-zA-Z0-9_.-]+/releases/download/[a-zA-Z0-9_.+-]+/[a-zA-Z0-9_.+-]+$`)
+
+func releaseURL(raw string) string {
+	if githubAsset.MatchString(raw) && validPath(strings.TrimPrefix(raw, "https://github.com/")) {
 		return raw
 	}
 	return ""
@@ -110,6 +119,52 @@ func (c repositoryCache) archivePath(src *archiveSource) (string, error) {
 	return c.fetch(&registryClient, "registry", key, src.File, meta.URL, algorithm, want)
 }
 
+// Different releases of a tool often have identical basenames. Treat a
+// distdir collision as a miss, never as permission to use the wrong bytes.
+func (c repositoryCache) downloadPath(pin *downloadedFile) (string, error) {
+	if pin.Release == "" {
+		return c.pinnedPath(pin.File, pin.NPM, pin.SHA256, pin.Integrity)
+	}
+	if releaseURL(pin.Release) == "" || path.Base(pin.Release) != pin.File {
+		return "", fmt.Errorf("invalid GitHub release URL for %s", pin.File)
+	}
+	algorithm := crypto.SHA256
+	want, err := hex.DecodeString(pin.SHA256)
+	if pin.Integrity != "" {
+		algorithm, want, err = parseIntegrity(pin.Integrity)
+	}
+	if err != nil || len(want) != algorithm.Size() {
+		return "", fmt.Errorf("invalid release checksum for %s", pin.File)
+	}
+	expected := hex.EncodeToString(want)
+	var actual string
+	if local, err := distPath(pin.File); err == nil {
+		if info, err := os.Stat(local); err == nil && info.Mode().IsRegular() {
+			if algorithm == crypto.SHA256 {
+				actual, err = fileDigest(local, info, c.cacheDir)
+			} else {
+				f, openErr := os.Open(local)
+				if openErr != nil {
+					return "", openErr
+				}
+				h := algorithm.New()
+				_, err = io.Copy(h, f)
+				f.Close()
+				actual = hex.EncodeToString(h.Sum(nil))
+			}
+			if err != nil || actual == expected {
+				return local, err
+			}
+		}
+	}
+	key := cache.Key("github-release", []string{algorithm.String(), expected})
+	source, err := c.fetch(&registryClient, "releases", key, pin.File, pin.Release, algorithm, want)
+	if err != nil && actual != "" {
+		return "", fmt.Errorf("download checksum mismatch for %s in BAZEL_DISTDIR (got %s, want %s); %w", pin.File, actual, expected, err)
+	}
+	return source, err
+}
+
 // The distdir may be a read-only Nix store path. Fall back to a verified
 // local download keyed by the pin, not just the (possibly shared) basename.
 func (c repositoryCache) pinnedPath(file, raw, digest, integrity string) (string, error) {
@@ -149,7 +204,7 @@ func (c repositoryCache) fetch(client *http.Client, namespace, key, file, raw st
 		return dest, err
 	}
 	if c.offline {
-		return "", fmt.Errorf("%s missing from BAZEL_DISTDIR and cache; repository downloads disabled", file)
+		return "", fmt.Errorf("no matching %s in BAZEL_DISTDIR or cache; repository downloads disabled", file)
 	}
 	if err := os.MkdirAll(dir, 0755); err != nil {
 		return "", err

@@ -424,6 +424,58 @@ alias(name = "format", actual = "@multitool//tools/buildifier:workspace_root")`,
 	}
 }
 
+// bazel_lib and its compatibility module publish distinct tools with the
+// same basename. The read-only Nix distdir can supply only one of them.
+func TestCopyDirectoryReleases(t *testing.T) {
+	s := setup(t)
+	module, err := os.ReadFile(filepath.Join(os.Getenv(vitestSDKProject.src), "MODULE.base"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkout := func() string {
+		dir := vitestSDKProject.checkout(t)
+		writeWorkspace(t, dir, map[string]string{
+			"MODULE.bazel": string(module) + `
+old = use_extension("@aspect_bazel_lib//lib:extensions.bzl", "toolchains")
+use_repo(old, old_tool = "copy_directory_linux_amd64")
+use_repo(tools, new_tool = "copy_directory_linux_amd64")`,
+			"BUILD": `exports_files(["bash.patch"])
+genrule(name = "both", srcs = ["@old_tool//:copy_directory", "@new_tool//:copy_directory"],
+    outs = ["pins"], cmd = "sha256sum $(SRCS) | cut -c1-64 > $@")`,
+		})
+		return dir
+	}
+	const old = "41ac42192b61bc4a4ee810117ab53639065ea7fb751579e2704a095171f18e9e"
+	const current = "aa715b8574d821cea6a83f866e33239a7a7d283db9d3bb141b7f9966d4a8dc67"
+	local := t.TempDir()
+	cmd := exec.CommandContext(t.Context(), s.binary, "build", "--cache-dir="+local, "--repository_disable_download", "//:both")
+	cmd.Dir = checkout()
+	if log, err := cmd.CombinedOutput(); err == nil || !bytes.Contains(log, []byte(old)) || !bytes.Contains(log, []byte(current)) || !bytes.Contains(log, []byte("downloads disabled")) {
+		t.Fatalf("expected offline release collision: %v %s", err, log)
+	}
+	if os.Getenv("FAZEL_TEST_NETWORK") != "1" {
+		return
+	}
+	for _, version := range []string{"", "9.3.3"} {
+		t.Setenv("USE_BAZEL_VERSION", version)
+		for _, warm := range []bool{false, true} {
+			args := []string{"//:both"}
+			if warm || version != "" {
+				if err := os.RemoveAll(filepath.Join(local, "repositories")); err != nil {
+					t.Fatal(err)
+				}
+				args = append([]string{"--repository_disable_download"}, args...)
+			}
+			dir := checkout()
+			st := s.build(t, dir, local, args...)
+			got, err := os.ReadFile(filepath.Join(dir, "fazel-bin/pins"))
+			if err != nil || string(got) != old+"\n"+current+"\n" || st.Hit != warm || warm && (st.Evaluations != 0 || st.Restored != 1) {
+				t.Fatalf("version=%q warm=%t: %q %+v: %v", version, warm, got, st, err)
+			}
+		}
+	}
+}
+
 // Load the actual Aspect extension before launching a workspace formatter.
 // Disable uploads independently of DO_NOT_TRACK, which the test toggles.
 func TestAspectTelemetry(t *testing.T) {
