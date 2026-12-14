@@ -23,7 +23,7 @@ func (e *executor) readSources(names []string, jobs int) error {
 	sources := make([]artifact, len(names))
 	var retained atomic.Int64
 	err := parallelInputs(len(names), min(jobs, 8), func(i int) error {
-		return e.repos.readSource(&sources[i], names[i], &retained)
+		return e.readSource(&sources[i], names[i], &retained)
 	})
 	if err != nil {
 		return err
@@ -62,30 +62,34 @@ func parallelInputs(count, jobs int, process func(int) error) error {
 	return firstErr
 }
 
-func (repos repositories) readSource(in *artifact, name string, retained *atomic.Int64) error {
-	src := repos.sourcePath(name)
+func (e *executor) readSource(in *artifact, name string, retained *atomic.Int64) error {
+	src := e.repos.sourcePath(name)
 	if src == "" {
 		return fmt.Errorf("cannot locate %s: http_file requires BAZEL_DISTDIR", name)
 	}
-	if err := in.readSource(src, retained); err != nil {
+	repo, _ := splitRepository(name)
+	r := e.repos[repo]
+	var memoDir string
+	if r != nil && r.Archive != nil {
+		memoDir = e.store.Dir
+	}
+	if err := in.readSource(src, retained, memoDir); err != nil {
 		return err
 	}
 	if name == javaBin {
 		// The Nix store path identifies the JDK libraries behind the launcher.
 		in.digest = cache.Key("java-runtime", []string{src, in.digest})
 	}
-	if repo, _ := splitRepository(name); repo != "" {
-		if r := repos[repo]; r != nil && r.SHA256 != "" {
-			if in.digest != r.SHA256 {
-				return fmt.Errorf("%s: SHA-256 mismatch for %s", name, r.Download)
-			}
-			in.mode = 0444
+	if r != nil && r.SHA256 != "" {
+		if in.digest != r.SHA256 {
+			return fmt.Errorf("%s: SHA-256 mismatch for %s", name, r.Download)
 		}
+		in.mode = 0444
 	}
 	return nil
 }
 
-func (in *artifact) readSource(name string, retained *atomic.Int64) error {
+func (in *artifact) readSource(name string, retained *atomic.Int64, memoDir string) error {
 	info, err := os.Stat(name)
 	if err != nil {
 		return err
@@ -114,7 +118,26 @@ func (in *artifact) readSource(name string, retained *atomic.Int64) error {
 		in.digest = cache.Digest(in.data)
 		return nil
 	}
+	// A published archive tree is immutable. Avoid streaming large SDK
+	// binaries on every action hit. Keep file identity local to this worker;
+	// only the content hash participates in shared action keys.
+	var key string
+	local := cache.Store{Dir: memoDir}
+	if memoDir != "" && info.Size() > 1<<20 {
+		key = archiveDigestKey(name, info)
+	}
+	if key != "" {
+		if data, ok := local.Get(key); ok && len(data) == 2*sha256.Size {
+			in.digest = string(data)
+			return nil
+		}
+	}
 	in.digest, err = streamDigest(name, nil)
+	if err == nil && key != "" {
+		if after, statErr := os.Stat(name); statErr == nil && archiveDigestKey(name, after) == key {
+			local.Put(key, []byte(in.digest))
+		}
+	}
 	return err
 }
 

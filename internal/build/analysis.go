@@ -432,6 +432,14 @@ func analyze(targets []string, store cache.Store, stats *Stats, opts Options) (g
 		return graph{}, err
 	}
 	keyParts := []string{"graph-v43", runtime.GOOS, runtime.GOARCH, version, opts.Mode, opts.Command, os.Getenv("FAZEL_SCRIPT_SHELL"), ignoreDigest}
+	// Worktrees often build identical labels with different SDK versions.
+	// Keep their analysis records side by side rather than overwriting the
+	// last graph whenever a checkout changes the root module.
+	if data, err := os.ReadFile("MODULE.bazel"); err == nil {
+		keyParts = append(keyParts, cache.Digest(data))
+	} else if !os.IsNotExist(err) {
+		return graph{}, err
+	}
 	if len(opts.Cxxopts) > 0 {
 		keyParts = append(keyParts, cache.Key("cxxopt", opts.Cxxopts))
 	}

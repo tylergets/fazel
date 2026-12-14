@@ -650,6 +650,17 @@ func TestVitest(t *testing.T) {
 	}
 	compareProducts(t, want, p.products(t, filepath.Join(dir, "fazel-bin")))
 	t.Logf("fresh HTTP worker restored %d actions with zero BUILD evaluations", st.Restored)
+	// Two worktrees can select different copy tools for the same labels.
+	// Switching back must reuse the first worktree's analysis and actions.
+	other := p.checkout(t)
+	editCoreutils(t, other)
+	if st := s.build(t, other, local, p.targets...); st.Hit || st.Executed != 10 || st.Restored != 8 {
+		t.Fatalf("changed coreutils: %+v", st)
+	}
+	compareProducts(t, want, p.products(t, filepath.Join(other, "fazel-bin")))
+	if st := s.build(t, dir, local, p.targets...); !st.Hit || st.Restored != p.actions() {
+		t.Fatalf("original coreutils: %+v", st)
+	}
 	log := run(t, dir, s.binary, append([]string{"test", "--jobs=8", "--cache-dir", local}, p.targets...)...)
 	for i := range p.targets {
 		if !bytes.Contains(log, fmt.Appendf(nil, "case%d.test.js", i)) {
@@ -729,14 +740,18 @@ func BenchmarkUpstream(b *testing.B) {
 func BenchmarkVitest(b *testing.B) {
 	benchmarkProjects(b, []project{vitestProject}, `- Both tools build eight js_test targets with the upstream rules_js 3.6.1
   rules and lockfile-pinned Vitest. The rules_nodejs and bazel_lib extensions
-  register toolchains; override_repo supplies their Linux binaries from Nix.
+  register toolchains. The root overrides Node.js with the Nix runtime.
+  bazel_lib extracts the official uutils coreutils 0.5.0 Linux x86-64 archive.
   The fixture patches launcher shebangs for the Nix sandbox. Bazel 9.3.3
   runs in batch mode with local execution and a fresh output base. Bazel
   itself is pre-extracted. All dependencies are available offline.
 - The products are eight launchers, eight test files, a shared entry point
   and a shared js_library source. Runfiles trees and manifests are excluded.
-  Fazel restores 18 actions warm and 17 after one test file changes. Bazel
-  expands templates internally and can cache the ten file copies on disk.
+  Fazel restores 18 actions warm and 17 after one test file changes. Switching
+  coreutils to 0.1.0 from the original sources invalidates analysis and all
+  ten copies, while the eight launchers still hit. Returning to 0.5.0 must
+  reuse the original analysis and all 18 actions. Bazel expands templates
+  internally and can cache the ten file copies on disk.
 - Each round starts with empty action and repository caches. The warm and
   edit builds reuse these caches. Tool order alternates across rounds.
   Timings exclude workspace setup, output comparison and test execution.
@@ -747,6 +762,16 @@ func editVitest(t testing.TB, dir string) {
 	writeWorkspace(t, dir, map[string]string{
 		"case0.test.js": `const total = require("./src/total.js");
 test("negative values", () => expect(total([-1, 7])).toBe(6));`,
+	})
+}
+
+func editCoreutils(t testing.TB, dir string) {
+	data, err := os.ReadFile(filepath.Join(dir, "MODULE.bazel"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeWorkspace(t, dir, map[string]string{
+		"MODULE.bazel": strings.Replace(string(data), `tools.coreutils(version = "0.5.0")`, `tools.coreutils(version = "0.1.0")`, 1),
 	})
 }
 
@@ -848,24 +873,28 @@ func benchmarkProjects(b *testing.B, projects []project, scope string) {
 	run(b, s.repo, bazel, "--batch", "--nohome_rc", "--output_user_root="+install, "version")
 	type sample struct{ faz, baz, analysis, inputs, execution, init, build []time.Duration }
 	type buildTier struct {
-		name    string
-		edit    func(testing.TB, string)
-		rerun   int
-		changed bool
+		name      string
+		edit      func(testing.TB, string)
+		rerun     int
+		changed   bool
+		reanalyze bool
 	}
-	tiers := []buildTier{{name: "Cold"}, {name: "Warm disk"}}
+	tiers := []buildTier{{name: "Cold", reanalyze: true}, {name: "Warm disk"}}
 	if len(projects) == 1 {
 		switch projects[0].src {
 		case vitestProject.src:
-			tiers = append(tiers, buildTier{"Test source edit", editVitest, 1, true})
+			tiers = append(tiers, buildTier{name: "Test source edit", edit: editVitest, rerun: 1, changed: true},
+				buildTier{name: "Coreutils version edit", edit: editCoreutils, rerun: 10, changed: true, reanalyze: true},
+				buildTier{name: "Original toolchain"})
 		case starlarkProject.src:
-			tiers = append(tiers, buildTier{"JUnit implementation edit", editJUnit, 1, false}, buildTier{"Processor edit", editJavaProcessor, 5, true})
+			tiers = append(tiers, buildTier{name: "JUnit implementation edit", edit: editJUnit, rerun: 1},
+				buildTier{name: "Processor edit", edit: editJavaProcessor, rerun: 5, changed: true})
 		case protoProject.src:
-			tiers = append(tiers, buildTier{"GLPK schema edit", editProto, 13, true})
+			tiers = append(tiers, buildTier{name: "GLPK schema edit", edit: editProto, rerun: 13, changed: true})
 		case glopProject.src:
-			tiers = append(tiers, buildTier{"Objective edit", editGlop, 2, true})
+			tiers = append(tiers, buildTier{name: "Objective edit", edit: editGlop, rerun: 2, changed: true})
 		case cpsatProject.src:
-			tiers = append(tiers, buildTier{"Runner edit", editCPSAT, 2, true})
+			tiers = append(tiers, buildTier{name: "Runner edit", edit: editCPSAT, rerun: 2, changed: true})
 		}
 	}
 	results := make([][]sample, len(projects))
@@ -918,7 +947,9 @@ func benchmarkProjects(b *testing.B, projects []project, scope string) {
 						local := bytes.Contains(log, []byte(" local."))
 						// Bazel runs FileWrite internally, outside its disk action cache.
 						cacheable := p.src != "MODULE_SHELL_SRC"
-						if disk != (cacheable && tier != 0) || local != (cacheable && hits < p.actions()) {
+						// All ten cacheable Vitest actions depend on coreutils.
+						expectDisk := cacheable && tier != 0 && !(modern && state.reanalyze)
+						if disk != expectDisk || local != (cacheable && hits < p.actions()) {
 							b.Fatalf("unexpected Bazel action summary: %s", log)
 						}
 						row.baz = append(row.baz, elapsed)
@@ -927,7 +958,7 @@ func benchmarkProjects(b *testing.B, projects []project, scope string) {
 						row.build = append(row.build, build)
 					} else {
 						var st stats
-						if json.Unmarshal(log, &st) != nil || st.Hit != (tier != 0) || st.Restored != hits {
+						if json.Unmarshal(log, &st) != nil || st.Hit == state.reanalyze || st.Restored != hits {
 							b.Fatalf("unexpected Fazel action summary: %s", log)
 						}
 						if st.Restored+st.Executed != p.actions() {
