@@ -68,7 +68,7 @@ head "$demo/flatbuffers/fazel-bin/monster_test_generated.h"
 The [upstream tests](integration/upstream_test.go) check paths, file types,
 SHA-256, executable bits and symlink destinations against Bazel 7.6.0 with
 `--dynamic_mode=off`, both cold and after restoring from a shared disk cache.
-The 20 workloads cover 506 products per cache state, including compiler objects.
+The 21 workloads cover 517 products per cache state, including compiler objects.
 They compare all 29 root products and 53 objects of
 RE2 2022-06-01, plus seven products and 32 objects of Brotli 1.1.0.
 Brotli's unrelated `dictionary`
@@ -114,6 +114,18 @@ headers with `awk`. Both libraries expose headers through virtual include paths.
 cp -R "$MODULE_LOGGING_SRC" "$demo/logging"
 chmod u+w "$demo/logging"
 (cd "$demo/logging" && "$fazel" run //:main)
+```
+
+The [configuration examples](https://github.com/bazelbuild/examples/tree/b3cd1925b9623075a53a45cb82fc4df045d64275/configurations)
+build the same C++ library twice. Each wrapper changes a Skylib string flag,
+and `select()` chooses the compiler define for that variant. A test wrapper
+adds `new arg` as a single argument after `x`, `y` and `z`.
+
+```sh
+cp -R "$MODULE_TRANSITIONS_SRC" "$demo/configurations"
+chmod u+w "$demo/configurations"
+(cd "$demo/configurations" && "$fazel" build --stats //cc_binary_selectable_copts:app_with_feature1 //cc_binary_selectable_copts:app_with_feature2)
+(cd "$demo/configurations" && "$fazel" test //cc_test:my-test)
 ```
 
 The [enum generator](https://github.com/bazelbuild/examples/tree/b3cd1925b9623075a53a45cb82fc4df045d64275/rules/generating_code)
@@ -234,6 +246,22 @@ Skylib disables caching for six hard copies, so its warm builds repeat those act
 | Make variables | 268 ms | 3.349 s | 4 ms | 3.120 s |
 | Shell generators | 13 ms | 3.353 s | 5 ms | 3.311 s |
 | Skylib native wrappers and copies | 754 ms | 3.903 s | 12 ms | 3.122 s |
+
+The [configuration benchmark](TRANSITIONS_BENCHMARKS.md) builds ten targets
+from six packages. All 11 products matched across four output trees, including
+the configuration hashes in the paths. Three-run medians at `00bfa43` were
+**271 ms cold and 6 ms warm**, versus **3.734 s and 3.422 s** for Bazel in
+batch mode. Fazel restored all 11 actions in each fresh warm checkout.
+
+The [split benchmark](integration/transitions_test.go) evaluates 512 targets
+under 16 settings. One file records the selected attributes, provider values
+and output paths of all 8,192 variants for comparison with Bazel. Sharing
+BUILD bytecode and releasing resolved inputs reduced median cold analysis
+from **148.7 to 92.23 ms**, peak RSS from **56.74 to 40.62 MiB** and cold
+wall time from **159.4 to 101.1 ms**. Fresh warm builds took about 8 ms
+in both versions. To reproduce the nine alternating rounds, set
+`FAZEL_BENCHMARK_BASELINE` to the absolute path of a `211d0ee` binary and
+run `BenchmarkSplitAnalysis` below.
 
 The [module extension benchmarks](EXTENSIONS_BENCHMARKS.md) include
 running the upstream Python package manager. Across three rounds at
@@ -405,15 +433,16 @@ With this file in `docs/BUILD`, `fazel build //docs:manual` writes
 | `bazel_dep`, local registry version selection, `local_path_override`, `use_extension`, `use_repo` and offline `http_file` | Multiple compatibility levels and root version overrides |
 | `tag_class`, `module_ctx.modules`, dev dependencies, `repository_rule` attributes, `path(Label(...))`, `execute`, `read` and generated files | Label-valued tags, arbitrary host commands and generated symlinks |
 | Explicit `register_toolchains` labels, Linux x86-64 constraints, `ToolchainInfo` and `ctx.toolchains` | Toolchain patterns and cross-compilation |
-| `toolchains` with `TemplateVariableInfo` in genrules and C++ `copts`, `$(COMPILATION_MODE)` and `$(TARGET_CPU)` | Full Make variable expansion and `ctx.var` |
-| Computed private label and label-list defaults, `values` constraints for strings and integers, forward references in `select` | General custom configuration transitions |
+| `toolchains` with `TemplateVariableInfo` in genrules and C++ `copts`, `ctx.var` for `COMPILATION_MODE`, `TARGET_CPU`, `BINDIR` and `GENDIR` | Full Make variable expansion |
+| Computed private label and label-list defaults, `values` constraints for strings and integers, forward references in `select` | Configurable attributes as inputs to rule transitions |
+| Starlark rule and attribute transitions, named splits, `ctx.split_attr`, `ctx.build_setting_value`, `flag_values`, native `cpu` and `test_arg` | Arbitrary native flags, command-line overrides for Starlark settings and transitions inside exec configurations |
 | Custom `rule` implementations with label, output, string, string list, boolean and integer attributes, custom `provider` fields, `DefaultInfo(files=…)` and transitive file depsets | Applying aspects, provider initializers, non-file depsets and orders other than default and postorder |
 | Starlark `executable` and `test` rules, `ctx.outputs.executable`, `args`, `DefaultInfo`, `ctx.runfiles`, `merge`, `merge_all` and `ctx.expand_location` with explicit targets | Runfiles symlink maps and full test attributes |
 | `ctx.actions.write`, `expand_template`, `declare_file`, `symlink(target_file=…)`, `run_shell`, `run`, `args().add` and `add_all` | Parameter files, tree artifacts, unresolved symlinks and full action APIs |
 | Native `py_binary`, `py_library` and `py_test` with local Python 3, Bazel 7's launcher and the `rules_python` 0.25.0 `py_binary` macro | Custom Python runtimes, zip launchers and full `rules_python` support |
 | `cc_library`, `cc_binary`, `cc_test` with Nix GCC; `include_prefix`, `strip_include_prefix`, `copts`, `--cxxopt`, `-c fastbuild`, `-c opt`, `-c dbg` | Custom C++ toolchains and full C++ rule attributes |
 | `filegroup`, multi-output `genrule`, `tools`, `cmd_bash`, `$(location)`, `$(execpath)`, `$(rootpath)`, `$(rlocationpath)` | Windows command variants |
-| Shell rules, `test_suite`, cross-package `config_setting`, `select` and the default Linux exec transition | Custom transitions, package groups and other language rulesets |
+| Shell rules, `test_suite`, cross-package `config_setting`, `select` and the default Linux exec transition | Package groups and other language rulesets |
 
 `run` and `test` start programs in the workspace directory of a temporary
 runfiles tree. Pass absolute paths for files outside the tree. External sources and
@@ -429,7 +458,10 @@ Fazel splits quoted arguments and passes them before any arguments after `--`.
 `genrule.tools` and Starlark labels with `cfg = "exec"` build under
 `fazel-out/k8-opt-exec-ST-…/bin/`. Their dependencies use `opt` and omit
 target `--cxxopt` flags. Changing the target mode can reuse these cached
-tools. Requested targets still go under `fazel-bin/`.
+tools. The default configuration goes under `fazel-bin/`. Transitioned
+outputs use `fazel-out/<configuration>/bin/` so different variants of the
+same library can coexist. CPU transitions affect analysis; the C++ toolchain
+only targets Linux x86-64.
 
 `ctx.actions.run` passes arguments directly to the executable. Tool runfiles
 participate in the action cache key and are staged on a cache miss. Both
@@ -533,6 +565,7 @@ nix develop -c go test -count=1 -v ./...          # Run tests with verbose outpu
 ./scripts/benchmark.sh --registry 3               # RE2 and glog with transitive dependencies
 ./scripts/benchmark.sh --logging 3                # glog and gflags only
 ./scripts/benchmark.sh --sqlite 3                 # SQLite shell and libraries from the registry
+./scripts/benchmark.sh --transitions 3            # C++ variants, wrapped test and split transitions
 ./scripts/benchmark.sh --exec 3                   # Target and exec generators
 ./scripts/benchmark.sh --providers 3              # Provider examples and 2,048 libraries
 ./scripts/benchmark.sh --runtime 3                # Executables, tests, generators and Skylib wrappers
@@ -541,6 +574,7 @@ nix develop -c go test -run '^$' -bench '^BenchmarkMemory$' -benchtime=5x ./inte
 nix develop -c go test -run '^$' -bench '^BenchmarkSources$' -benchtime=5x ./integration
 nix develop -c go test -run '^$' -bench '^BenchmarkDiscovery$' -benchtime=7x ./integration
 nix develop -c go test -run '^$' -bench '^BenchmarkHeaderClosure$' -benchtime=7x ./integration
+nix develop -c go test -run '^$' -bench '^BenchmarkSplitAnalysis$' -benchtime=9x ./integration
 ```
 
 The regular suite uses a two-department catalog with 201 rules. The benchmark
