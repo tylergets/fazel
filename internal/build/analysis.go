@@ -20,6 +20,7 @@ type action struct {
 	Inputs, Outputs []string
 	Command         string   `json:",omitempty"`
 	Args            []string `json:",omitempty"`
+	Depfile         string   `json:",omitempty"`
 }
 
 type graph struct {
@@ -162,7 +163,7 @@ func analyze(targets []string, store cache.Store, stats *Stats, opts Options) (g
 	if err != nil {
 		return graph{}, err
 	}
-	keyParts := []string{"graph-v4", opts.Mode, opts.Command}
+	keyParts := []string{"graph-v5", opts.Mode, opts.Command}
 	for _, l := range roots {
 		f, err := a.lookup(l.pkg)
 		if err != nil {

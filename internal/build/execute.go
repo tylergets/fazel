@@ -48,21 +48,30 @@ func decodeOutputs(buf []byte, n int) [][]byte {
 
 func (e *executor) execute(ctx context.Context, a *action) (bool, error) {
 	tools := os.Getenv("FAZEL_TOOL_PATH")
-	var key string
+	var key, manifest string
 	if tools != "" {
-		parts := []any{runtime.GOOS, runtime.GOARCH, tools, e.local, a}
-		for _, name := range a.Inputs {
-			in := e.files[name]
-			parts = append(parts, in.digest, in.mode)
+		if a.Depfile != "" {
+			manifest = cache.Key("includes", []any{runtime.GOOS, runtime.GOARCH, tools, e.local, a, e.files[a.Inputs[0]].digest})
+			if mask, ok := e.store.Get(manifest); ok && len(mask) == len(a.Inputs) && mask[0] == 1 {
+				key = e.objectKey(manifest, a.Inputs, mask)
+			}
+		} else {
+			parts := []any{runtime.GOOS, runtime.GOARCH, tools, e.local, a}
+			for _, name := range a.Inputs {
+				in := e.files[name]
+				parts = append(parts, in.digest, in.mode)
+			}
+			key = cache.Key("action", parts)
 		}
-		key = cache.Key("action", parts)
+	} else {
+		tools = os.Getenv("PATH")
+	}
+	if key != "" {
 		if data, ok := e.store.Get(key); ok {
 			if files := decodeOutputs(data, len(a.Outputs)); files != nil {
 				return true, e.publish(a, files, "")
 			}
 		}
-	} else {
-		tools = os.Getenv("PATH")
 	}
 	var dir string
 	if e.local {
@@ -146,6 +155,14 @@ func (e *executor) execute(ctx context.Context, a *action) (bool, error) {
 		if err != nil {
 			return false, err
 		}
+	}
+	if manifest != "" {
+		mask, err := a.dependencies(dir)
+		if err != nil {
+			return false, err
+		}
+		key = e.objectKey(manifest, a.Inputs, mask)
+		e.store.Put(manifest, mask)
 	}
 	if key != "" {
 		e.store.Put(key, encodeOutputs(files))

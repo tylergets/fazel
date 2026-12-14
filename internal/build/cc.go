@@ -128,8 +128,14 @@ func (a *analyzer) compile(l label, r *rule, srcs, hdrs []string) (target, error
 			args = append(args, "-D"+d)
 		}
 		args = append(args, opts.copts...)
+		var depfile string
+		if len(info.headers) > 0 && path.Ext(src) != ".s" && path.Ext(src) != ".S" {
+			depfile = strings.TrimSuffix(obj, ".o") + ".d"
+			// -MD includes project headers under -isystem, unlike -MMD.
+			args = append(args, "-MD", "-MF", depfile)
+		}
 		args = append(args, "-fno-canonical-system-headers", "-Wno-builtin-macro-redefined", `-D__DATE__="redacted"`, `-D__TIMESTAMP__="redacted"`, `-D__TIME__="redacted"`, "-c", src, "-o", obj)
-		a.graph.Actions = append(a.graph.Actions, action{Inputs: append([]string{src}, info.headers...), Outputs: []string{obj}, Args: args})
+		a.graph.Actions = append(a.graph.Actions, action{Inputs: append([]string{src}, info.headers...), Outputs: []string{obj}, Args: args, Depfile: depfile})
 		info.objects = append(info.objects, obj)
 	}
 	if r.kind == "cc_library" {
