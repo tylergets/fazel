@@ -1,0 +1,6 @@
+[
+  {"category": "Travel", "cents": 250},
+  {"category": "Food", "cents": 1249},
+  {"category": "Travel", "cents": 525},
+  {"category": "Food", "cents": -100}
+]

@@ -1,0 +1,8 @@
+filegroup(name = "languages", srcs = ["de.json", "fr.json"])
+
+genrule(
+    name = "build",
+    srcs = ["compile.py", "en.json", ":languages"],
+    outs = ["dist/messages.json"],
+    cmd = "python3 $(SRCS) > $@",
+)

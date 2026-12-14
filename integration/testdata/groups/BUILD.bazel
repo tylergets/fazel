@@ -1,0 +1,9 @@
+filegroup(name = "leaf", srcs = ["red", "blue"])
+filegroup(name = "outer", srcs = [":leaf", "green"])
+
+genrule(
+    name = "build",
+    srcs = [":outer", ":leaf"],
+    outs = ["colors"],
+    cmd = "cat $(SRCS) > $@",
+)

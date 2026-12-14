@@ -1,0 +1,5 @@
+genrule(
+    name = "build",
+    outs = ["bytes.bin"],
+    cmd = "printf '\\000\\001\\377\\200\\r\\n\\000' > $@",
+)

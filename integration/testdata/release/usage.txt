@@ -1,0 +1,2 @@
+
+Use "add" to create a task. Mark a task complete with "done".

@@ -1,0 +1,60 @@
+# Fazel vs. Bazel
+
+## Compatibility suite
+
+Measured 2026-12-14 04:42 UTC. Wall-clock milliseconds, 20 runs per tool per scenario.
+The ratio is Bazel's median divided by Fazel's median.
+
+| Scenario | Fazel p50 | Fazel p95 | Bazel p50 | Bazel p95 | Median ratio |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Fresh worktree, cold | 322.54 | 340.38 | 2220.01 | 2260.26 | 6.9× |
+| Fresh worktree, warm disk | 14.19 | 16.45 | 1879.66 | 1930.29 | 132.5× |
+| Fresh worktree, warm HTTP | 33.27 | 40.59 | 2045.10 | 2109.58 | 61.5× |
+| Same worktree, no changes | 17.31 | 19.03 | 81.53 | 122.80 | 4.7× |
+
+Both tools build the same 20 targets across 16 fixtures, including the Python todo CLI,
+JavaScript expense reporter, Ruby site generator, translation compiler, ZIP packager
+and a two-department catalog. Every timed build must match
+the reference Bazel build's 225 regular files by path, executable bits and exact bytes.
+The harness also checks the reported execution or cache hits for each scenario.
+
+## Method
+
+- Fresh worktrees use separate Git checkouts at one commit. Bazel runs in batch
+  mode with a new JVM and output base. The small suite reuses an extracted
+  installation. The large cold run includes extraction. JVM startup and analysis
+  can dominate the small suite.
+- Cold starts with empty build caches. Warm disk reuses Bazel's disk action cache
+  and Fazel's local analysis and action caches, primed in other worktrees.
+- Warm HTTP starts with empty local caches. Each tool uses its own protocol over
+  loopback with disk-backed storage. All outputs are downloaded. This measures
+  local HTTP overhead, not a network deployment.
+- The unchanged rebuild reuses the same checkout and existing outputs.
+  Bazel keeps its server running; Fazel starts a fresh process.
+- Timing spans CLI launch to exit. Tool order alternates each round in the small suite.
+  The large catalog runs Bazel first and reuses each cold build's cache once. Compilation
+  of Fazel, Git setup, cache priming and artifact checks are excluded. OS page
+  caches are not flushed. p95 uses the nearest rank.
+
+## Environment
+
+- AMD Ryzen 9 7940HS w/ Radeon 780M Graphics (linux/amd64, 16 logical CPUs)
+- bazel 7.6.0- (@non-git); Fazel built with go1.27.4. Toolchains pinned by [flake.lock](flake.lock).
+- Local genrule execution with the same Nix tool path, Bzlmod disabled.
+
+Regenerate from the repository root:
+
+    ./scripts/benchmark.sh 20
+
+## Large project: 100,001 targets
+
+One sample per cell, in seconds. The [catalog generator](scripts/generate_catalog.py)
+creates 1,000 packages with 99 product CSV rules and one bundle rule each.
+The final `//catalog:build` rule combines all 1,000 bundles. All 100,001
+genrules are reachable and each produces one file. Every build is checked
+against the cold Bazel output, including all intermediate files.
+
+| Fresh worktree | Fazel (s) | Bazel (s) | Bazel / Fazel |
+| --- | ---: | ---: | ---: |
+| Cold | 109.993 | 89.240 | 0.81× |
+| Warm disk | 6.186 | 13.561 | 2.19× |
