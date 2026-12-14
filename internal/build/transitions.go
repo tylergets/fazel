@@ -20,6 +20,21 @@ const (
 
 var noneTransition = &transition{Struct: record("none_transition", nil)}
 
+// Skylib defines analysis tests alongside ordinary toolchains. These
+// transitions belong to analysis tests only, never to a build action.
+func analysisTestTransition(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+	var settings *starlark.Dict
+	if err := starlark.UnpackArgs(fn.Name(), args, kwargs, "settings", &settings); err != nil {
+		return nil, err
+	}
+	for _, key := range settings.Keys() {
+		if _, ok := starlark.AsString(key); !ok {
+			return nil, fmt.Errorf("expected string analysis test setting, got %s", key.Type())
+		}
+	}
+	return &transition{Struct: record(fn.Name(), starlark.StringDict{"settings": settings})}, nil
+}
+
 var config = func() starlark.Value {
 	fields := starlark.StringDict{}
 	fields["none"] = constantBuiltin("none", noneTransition)

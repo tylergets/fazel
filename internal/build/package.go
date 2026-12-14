@@ -274,7 +274,7 @@ func (a *analyzer) newLoader(pkg string) *loader {
 	env["coverage_common"] = coverageCommon
 	env["InstrumentedFilesInfo"] = instrumentedFilesInfo
 	env["RunEnvironmentInfo"] = &provider{key: "RunEnvironmentInfo"}
-	for _, name := range []string{"PyInfo", "PyRuntimeInfo", "PyCcLinkParamsProvider", "JavaInfo", "JavaPluginInfo", "ProtoInfo", "OutputGroupInfo", "CcInfo", "CcToolchainConfigInfo", "CcSharedLibraryInfo", "CcSharedLibraryHintInfo", "PackageSpecificationInfo", "DebugPackageInfo"} {
+	for _, name := range []string{"AnalysisFailureInfo", "AnalysisTestResultInfo", "PyInfo", "PyRuntimeInfo", "PyCcLinkParamsProvider", "JavaInfo", "JavaPluginInfo", "ProtoInfo", "OutputGroupInfo", "CcInfo", "CcToolchainConfigInfo", "CcSharedLibraryInfo", "CcSharedLibraryHintInfo", "PackageSpecificationInfo", "DebugPackageInfo"} {
 		env[name] = &provider{key: name}
 	}
 	// Bazel 7 feature detection re-exports these globals without using them.
@@ -300,6 +300,7 @@ func (a *analyzer) newLoader(pkg string) *loader {
 	env["visibility"] = starlark.NewBuiltin("visibility", p.loadVisibility)
 	env["repository_rule"] = starlark.NewBuiltin("repository_rule", (*resolver)(nil).repositoryRule("", p))
 	env["transition"] = starlark.NewBuiltin("transition", defineTransition)
+	env["analysis_test_transition"] = starlark.NewBuiltin("analysis_test_transition", analysisTestTransition)
 	env["config"] = config
 	env["configuration_field"] = starlark.NewBuiltin("configuration_field", func(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 		var fragment, name string

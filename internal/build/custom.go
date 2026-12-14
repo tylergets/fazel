@@ -334,7 +334,7 @@ func (p *loader) defineRule(thread *starlark.Thread, _ *starlark.Builtin, args s
 	var impl starlark.Callable
 	var attrs *starlark.Dict
 	var doc string
-	var genfiles, executable, test bool
+	var genfiles, executable, test, analysisTest bool
 	var provides *starlark.List
 	var toolchains toolchainRequirements
 	var fragments stringList
@@ -349,12 +349,15 @@ func (p *loader) defineRule(thread *starlark.Thread, _ *starlark.Builtin, args s
 		"initializer?", &initializer, "exec_groups?", &groups, "exec_compatible_with?", &execConstraints, "outputs?", &outputs, "subrules?", &subrules,
 		"cfg??", &cfg, "build_setting?", &setting,
 		"output_to_genfiles?", &genfiles, "toolchains?", &toolchains, "fragments?", &fragments,
-		"executable?", &executable, "test?", &test, "provides?", &provides); err != nil {
+		"executable?", &executable, "test?", &test, "analysis_test?", &analysisTest, "provides?", &provides); err != nil {
 		return nil, err
+	}
+	if analysisTest {
+		return starlark.NewBuiltin("analysis_test", p.unsupportedRule), nil
 	}
 	// Language rule sets export toolchain helpers alongside rules with
 	// initializers, implicit outputs and extra execution groups.
-	if initializer != nil || groups != nil || outputs != nil || subrules != nil || cfg == noneTransition {
+	if initializer != nil || groups != nil || outputs != nil || subrules != nil || cfg != nil && cfg.impl == nil {
 		return starlark.NewBuiltin(impl.Name(), p.unsupportedRule), nil
 	}
 	if attrs == nil {
@@ -383,6 +386,8 @@ func (p *loader) defineRule(thread *starlark.Thread, _ *starlark.Builtin, args s
 		if tr, _ := attr.Attr("transition"); tr != nil {
 			if tr == noneTransition {
 				f.unsupported = "config.none() transition"
+			} else if tr.(*transition).impl == nil {
+				f.unsupported = "analysis_test_transition outside an analysis test"
 			}
 			if f.kind == "label_keyed_string_dict" || f.kind == "string_keyed_label_dict" {
 				f.unsupported = "transition on " + f.kind

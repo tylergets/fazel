@@ -673,6 +673,8 @@ func TestPatchedVite(t *testing.T) {
 	// rules_ts extension watches the version file and templates a BUILD
 	// over the SHA-512-pinned TypeScript archive and its native packages.
 	const ts = `
+bazel_dep(name = "bazel_skylib", version = "1.9.2")
+register_toolchains("@bazel_skylib//toolchains/unittest:all")
 bazel_dep(name = "rules_venv", version = "0.40.0")
 bazel_dep(name = "llvm", version = "0.8.27")
 bazel_dep(name = "rules_cc", version = "0.2.30")
@@ -712,7 +714,13 @@ toolchain_type(name = "pytest_type")
 toolchain(name = "pytest_toolchain", toolchain_type = ":pytest_type", toolchain = ":runner")
 py_binary(name = "runner", srcs = ["runner.py"])`,
 			"tools/python/runner.py": `print("unused")`,
+			"tools/arduino/analysis.bzl": `load("@bazel_skylib//lib:unittest.bzl", "analysistest")
+def _failure_impl(ctx):
+    return analysistest.end(analysistest.begin(ctx))
+failure_test = analysistest.make(_failure_impl, expect_failure = True)`,
 			"tools/arduino/BUILD.bazel": `load("@rules_python//python:defs.bzl", "py_binary")
+load(":analysis.bzl", "failure_test")
+failure_test(name = "unused_test", target_under_test = ":builder")
 toolchain_type(name = "arduino_type")
 toolchain(name = "toolchain", toolchain_type = ":arduino_type", toolchain = ":builder")
 py_binary(name = "builder", srcs = ["builder.py"])`,
