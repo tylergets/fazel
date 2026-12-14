@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"fazel/internal/cache"
@@ -343,6 +344,67 @@ diff --git a/tf/toolchains/tofu/toolchain.bzl b/tf/toolchains/tofu/toolchain.bzl
      )
 `})
 	return offline
+}
+
+// OpenTofu only invokes getent when it downloads a provider. rules_tf
+// ignores the mirror command's exit code, so check its products directly.
+func TestTofuMirror(t *testing.T) {
+	if os.Getenv("FAZEL_TEST_NETWORK") != "1" {
+		t.Skip("requires access to the OpenTofu provider registry")
+	}
+	s := setup(t)
+	t.Setenv("USE_BAZEL_VERSION", "9.3.3")
+	fixture := formatterFixture(t)
+	checkout := func() string {
+		dir := fixture()
+		module, err := os.ReadFile(filepath.Join(dir, "MODULE.bazel"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		writeWorkspace(t, dir, map[string]string{
+			"MODULE.bazel": strings.Replace(string(module), `mirror = {}`, `mirror = {"null": "hashicorp/null:3.2.4"}`, 1),
+		})
+		return dir
+	}
+	mirror := func(repos string) map[string]fingerprint {
+		t.Helper()
+		dirs, err := filepath.Glob(filepath.Join(repos, "*", "mirror", "registry.opentofu.org", "hashicorp", "null"))
+		if err != nil || len(dirs) != 1 {
+			t.Fatalf("expected one null provider mirror in %s, got %v: %v", repos, dirs, err)
+		}
+		files := project{}.scan(t, dirs[0], dirs[0])
+		for _, name := range []string{"index.json", "3.2.4.json", "terraform-provider-null_3.2.4_linux_amd64.zip"} {
+			if _, ok := files[name]; !ok {
+				t.Fatalf("missing %s in %v", name, files)
+			}
+		}
+		return files
+	}
+	ref, root := checkout(), t.TempDir()
+	offline := pinBazelTofu(t, ref)
+	run(t, ref, os.Getenv("BAZEL_9"), bazel9Args(root, "run", "--distdir="+offline, "//:format")...)
+	want := mirror(filepath.Join(root, "*", "external"))
+	local := t.TempDir()
+	remote := httptest.NewServer(cache.Store{Dir: t.TempDir()}.Handler())
+	defer remote.Close()
+	for _, worker := range []string{local, t.TempDir()} {
+		dir := checkout()
+		args := []string{"run", "--stats", "--cache-dir=" + worker, "--remote-cache=" + remote.URL}
+		if worker == local {
+			args = append(args, "--remote-upload")
+		} else {
+			args = append(args, "--repository_disable_download")
+		}
+		log := run(t, dir, s.binary, append(args, "//:format")...)
+		var st stats
+		if err := json.Unmarshal(log, &st); err != nil || st.Hit != (worker != local) || st.Hit && (st.Evaluations != 0 || st.Restored != 3) {
+			t.Fatalf("unexpected build: %s: %v", log, err)
+		}
+		got := mirror(filepath.Join(worker, "repositories"))
+		compareProducts(t, want, got)
+		compareProducts(t, got, want)
+		t.Logf("%d provider files match Bazel: %s", len(want), log)
+	}
 }
 
 func TestGofumpt(t *testing.T) {

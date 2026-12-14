@@ -231,6 +231,14 @@ evaluates the adjacent `ts_project`'s version select only when compiling it.
 The [formatter benchmark](benchmarks/FORMAT_BENCHMARKS.md) times `run //:format`
 through the last file rewrite, including a fresh checkout with warm disk caches.
 
+`TestTofuMirror` downloads `hashicorp/null` 3.2.4 with OpenTofu, compares
+the signed provider ZIP and both JSON indexes against Bazel 9, then restores
+the mirror on a fresh HTTP worker with repository downloads disabled.
+
+```sh
+nix develop -c env FAZEL_TEST_NETWORK=1 go test -count=1 -v -run '^TestTofuMirror$' ./integration
+```
+
 Set `USE_BAZEL_VERSION=9.3.3` to select Bazel 9 module names, built-in
 module dependencies, `k8-opt-exec` paths and `TARGET_CPU` expansion.
 Fazel defaults to 7.6.0.
