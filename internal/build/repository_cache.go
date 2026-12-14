@@ -44,7 +44,7 @@ func (p *loader) repositoryKey(impl starlark.Callable, attrs starlark.StringDict
 		env[name] = environmentKey(name)
 	}
 	repositoryToolPath(env)
-	return cache.Key("repo-call-v2", []any{p.repoCode, fn.Position().String(), attrs.String(), environ, env})
+	return cache.Key("repo-call-v3", []any{p.repoCode, fn.Position().String(), attrs.String(), environ, env})
 }
 
 func repositoryToolPath(env map[string]string) string {

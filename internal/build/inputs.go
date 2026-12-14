@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strings"
 	"sync"
 	"sync/atomic"
 
@@ -69,6 +70,29 @@ func (e *executor) readSource(in *artifact, name string, retained *atomic.Int64)
 	}
 	repo, rel := splitRepository(name)
 	r := e.repos[repo]
+	if r != nil && r.Generated != nil {
+		if _, file := r.Generated[rel]; !file {
+			// Patched npm imports expose the expanded package directory as
+			// one source. Key only its members, not unrelated repo metadata.
+			members := make(map[string]string)
+			for path, file := range r.Generated {
+				if child, ok := strings.CutPrefix(path, rel+"/"); ok {
+					var digest string
+					if file.Download != nil {
+						digest = file.Download.SHA256
+					} else {
+						digest = cache.Digest(file.Data)
+					}
+					members[child] = file.Exec.String() + digest
+				}
+			}
+			if len(members) != 0 {
+				in.digest = cache.Key("generated-directory", members)
+				in.mode = os.ModeDir | 0555
+				return nil
+			}
+		}
+	}
 	var memoDir string
 	if r != nil && (r.Archive != nil || r.Generated != nil) {
 		memoDir = e.store.Dir

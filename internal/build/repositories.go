@@ -240,6 +240,9 @@ func (a *analyzer) parseLabelMode(pkg, text string, lazy bool) (label, error) {
 		return parseLabel(pkg, text)
 	}
 	repo, _ := splitRepository(pkg)
+	if text == "//visibility" || text == "//conditions" || strings.HasPrefix(text, "//visibility:") || strings.HasPrefix(text, "//conditions:") {
+		repo = ""
+	}
 	if raw, ok := strings.CutPrefix(text, "@"); ok {
 		name, rest, ok := strings.Cut(raw, "//")
 		if !ok && name != "" {

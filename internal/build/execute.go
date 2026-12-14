@@ -356,6 +356,10 @@ func (e *executor) stageInput(dir, name string, seen map[string]bool) error {
 			}
 			return os.Symlink(target, p)
 		}
+		if in.producer == nil && in.mode.IsDir() {
+			repo, rel := splitRepository(name)
+			return e.repos[repo].writeGenerated(p, rel+"/")
+		}
 		if in.producer != nil && in.producer.a.Directory {
 			if err := os.Mkdir(p, 0755); err != nil {
 				return err

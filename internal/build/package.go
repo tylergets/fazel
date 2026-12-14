@@ -418,11 +418,19 @@ func compileStarlark(name string, data []byte, has func(string) bool) (*starlark
 	return starlark.FileProgram(file, has)
 }
 
+func (a *analyzer) thread(name string) *starlark.Thread {
+	thread := &starlark.Thread{Name: name}
+	thread.SetLocal("analyzer", a)
+	return thread
+}
+
 func (p *loader) thread(filename, pkg string) *starlark.Thread {
 	// A module under //pkg:sub/file.bzl still resolves :other.bzl in //pkg.
-	thread := &starlark.Thread{Name: filename, Load: func(_ *starlark.Thread, text string) (starlark.StringDict, error) {
+	thread := p.a.thread(filename)
+	thread.Load = func(_ *starlark.Thread, text string) (starlark.StringDict, error) {
 		return p.load(pkg, text)
-	}}
+	}
+	thread.SetLocal("loader", p)
 	thread.SetLocal("package", pkg)
 	return thread
 }

@@ -661,6 +661,81 @@ func TestVitest(t *testing.T) {
 	checkRulesJS(t, vitestProject, "test")
 }
 
+// A patched dependency takes a different rules_js path: npm translates
+// labels relative to the lockfile, patches the expanded repository and
+// uses the copy_directory toolchain instead of extracting a tarball.
+func TestPatchedVite(t *testing.T) {
+	s := setup(t)
+	p := vitestProject
+	const patch = `--- a/package.json
++++ b/package.json
+@@ -3,7 +3,7 @@
+   "version": "7.3.8",
+   "type": "module",
+   "license": "MIT",
+-  "author": "Evan You",
++  "author": "Patched Vite",
+   "description": "Native-ESM powered web dev build tool",
+   "bin": {
+     "vite": "bin/vite.js"
+`
+	checkout := func() string {
+		dir := p.checkout(t)
+		read := func(name string) string {
+			data, err := os.ReadFile(filepath.Join(dir, name))
+			if err != nil {
+				t.Fatal(err)
+			}
+			return string(data)
+		}
+		writeWorkspace(t, dir, map[string]string{
+			"vite.patch": patch,
+			"MODULE.bazel": strings.Replace(read("MODULE.bazel"), `pnpm_lock = "//:pnpm-lock.yaml"`,
+				`pnpm_lock = "//:pnpm-lock.yaml", patches = {"vite": ["//:vite.patch"]}, patch_args = {"vite": ["-p1"]}`, 1),
+			"pnpm-lock.yaml": strings.Replace(read("pnpm-lock.yaml"), "      vitest:", "      vite:\n        specifier: 7.3.8\n        version: 7.3.8\n      vitest:", 1),
+			"BUILD": `load("@npm//:vite/package_json.bzl", vite_bin = "bin")
+` + read("BUILD") + `exports_files(["vite.patch"])
+`,
+		})
+		return dir
+	}
+	oracle := checkout()
+	run(t, oracle, os.Getenv("BAZEL_9"), bazel9Args(t.TempDir(), "test", append([]string{"--jobs=8"}, p.targets...)...)...)
+	want := p.scan(t, filepath.Join(oracle, "bazel-bin"), oracle)
+	local := t.TempDir()
+	for _, version := range []string{"", "9.3.3"} {
+		t.Setenv("USE_BAZEL_VERSION", version)
+		dir := checkout()
+		log := run(t, dir, s.binary, append([]string{"test", "--cache-dir=" + local, "--jobs=8"}, p.targets...)...)
+		for i := range p.targets {
+			if !bytes.Contains(log, fmt.Appendf(nil, "case%d.test.js", i)) {
+				t.Fatalf("missing Vitest case %d", i)
+			}
+		}
+		if version != "" {
+			compareProducts(t, want, p.scan(t, filepath.Join(dir, "fazel-bin"), dir))
+		}
+	}
+	dir := checkout()
+	if st := s.build(t, dir, local, p.targets...); st.Executed != 0 {
+		t.Fatalf("build after test: %+v", st)
+	}
+	remote := httptest.NewServer(cache.Store{Dir: local}.Handler())
+	defer remote.Close()
+	dir, local = checkout(), t.TempDir()
+	if st := s.build(t, dir, local, append([]string{"--remote-cache=" + remote.URL}, p.targets...)...); !st.Hit || st.Executed != 0 {
+		t.Fatalf("fresh worker: %+v", st)
+	}
+	compareProducts(t, want, p.scan(t, filepath.Join(dir, "fazel-bin"), dir))
+	writeWorkspace(t, dir, map[string]string{"vite.patch": strings.Replace(patch, "Patched Vite", "Edited Vite", 1)})
+	st := s.build(t, dir, local, p.targets...)
+	got, err := os.ReadFile(filepath.Join(dir, "fazel-bin/node_modules/.aspect_rules_js/vite@7.3.8/node_modules/vite/package.json"))
+	if err != nil || !bytes.Contains(got, []byte("Edited Vite")) || st.Hit || st.Executed != 1 {
+		t.Fatalf("edited Vite patch: %+v: %v", st, err)
+	}
+	t.Logf("8 tests passed in both loader modes; %d Bazel products matched; patch edit: %+v", len(want), st)
+}
+
 func TestVitestSDK(t *testing.T) {
 	// The upstream ELF interpreter is absent inside the Nix build sandbox.
 	checkRulesJS(t, vitestSDKProject, "build")

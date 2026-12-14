@@ -138,6 +138,7 @@ var noToolchains = func() *starlark.Dict {
 // Defer loading its toolchain repositories until the rule indexes the map.
 type toolchainContext struct {
 	a     *analyzer
+	pkg   string
 	types *starlark.Dict
 }
 
@@ -150,6 +151,15 @@ func (*toolchainContext) Hash() (uint32, error) {
 }
 func (c *toolchainContext) Get(key starlark.Value) (starlark.Value, bool, error) {
 	v, ok, err := c.types.Get(key)
+	// A rule can declare a Label but index ctx.toolchains by the apparent
+	// string spelling in its own repository (e.g. rules_js package stores).
+	if text, isString := starlark.AsString(key); !ok && err == nil && isString {
+		l, parseErr := c.a.parseLabelMode(c.pkg, text, true)
+		if parseErr != nil {
+			return nil, false, parseErr
+		}
+		v, ok, err = c.types.Get(labelValue{l})
+	}
 	if !ok || err != nil {
 		return nil, ok, err
 	}
@@ -196,7 +206,7 @@ func (a *analyzer) resolveToolchains(pkg string, types toolchainRequirements) (s
 		}
 	}
 	result.Freeze()
-	return &toolchainContext{a, result}, nil
+	return &toolchainContext{a, pkg, result}, nil
 }
 
 // Registration order breaks ties among toolchains compatible with the

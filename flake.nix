@@ -17,8 +17,8 @@
     let
       system = "x86_64-linux";
       pkgs = import nixpkgs { inherit system; };
-      tools = with pkgs; [ bash coreutils python3 nodejs ruby stdenv.cc binutils gnused gnugrep gawk findutils ];
-      testTools = with pkgs; [ bazel git patch xz ] ++ tools;
+      tools = with pkgs; [ bash coreutils python3 nodejs ruby stdenv.cc binutils gnused gnugrep gawk findutils patch ];
+      testTools = with pkgs; [ bazel git xz ] ++ tools;
       toolPath = pkgs.lib.makeBinPath tools;
       # Nixpkgs rewrites the shebang in Bazel-generated shell scripts to
       # this Bash wrapper. Depend on the wrapper, not the Bazel executable.

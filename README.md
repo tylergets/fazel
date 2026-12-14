@@ -100,6 +100,13 @@ and ten copied sources. A symbolic `macro()` in `//tools/test:defs.bzl`
 declares the eight `js_test` targets. The tests load Vitest through these
 links in runfiles.
 
+`TestPatchedVite` also loads `@npm//:vite/package_json.bzl` and patches
+Vite 7.3.8 through `npm_translate_lock`. It runs the eight tests with
+both bundled tool sets. Upstream `rules_js` resolves the patch label with
+`Label.relative()` and copies the expanded package with `bazel_lib`'s
+`copy_directory` toolchain. The test compares all 819 products with Bazel
+and on a fresh HTTP worker. Editing the patch reruns one action and reuses 148.
+
 The [npm benchmark](benchmarks/NPM_BENCHMARKS.md) uses upstream `npm_import`
 extension tags for all 51 distinct Linux x86-64 glibc packages in the npm
 lockfile. It compares 51 tarballs, 51 extracted manifests and the generated
@@ -746,7 +753,8 @@ affect dependency selection. Fazel applies the complete patches and any
 
 Archives support `.tar`, `.tar.gz`, `.tgz`, `.tar.xz`, `.txz` and `.zip` with regular files and
 directories and `strip_prefix`. Fazel verifies SHA-256, SHA-384 or SHA-512
-integrity pins while streaming the archive. Tar archives can also contain
+integrity pins while streaming the archive. Fazel skips global PAX metadata
+such as the commit ID written by `git archive`. Tar archives can also contain
 relative file symlinks and directory links to subtrees without symlinks
 inside the stripped repository. Fazel verifies registry overlays
 and applies them before the ordered, checksummed patches. It publishes

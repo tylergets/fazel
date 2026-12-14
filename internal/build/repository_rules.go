@@ -61,7 +61,7 @@ func (r *resolver) repositoryRule(prefix string, p *loader) builtinFunc {
 		var environ stringList
 		var local, configure bool
 		schema := starlark.NewDict(0)
-		pkg := thread.Local("package")
+		pkg, _ := thread.Local("package").(string)
 		if err := starlark.UnpackArgs("repository_rule", args, kwargs, "implementation", &impl, "environ?", &environ, "local?", &local, "configure?", &configure, "attrs?", &schema, "doc?", &doc); err != nil {
 			return nil, err
 		}
@@ -85,8 +85,7 @@ func (r *resolver) repositoryRule(prefix string, p *loader) builtinFunc {
 				r.pending = map[string]func() error{}
 			}
 			r.pending[full] = func() error {
-				thread := &starlark.Thread{Name: full}
-				thread.SetLocal("package", pkg)
+				thread := p.thread(full, pkg)
 				work := repoWork{resolver: r, environ: environ}
 				thread.SetLocal("repository", &work)
 				defer work.close()

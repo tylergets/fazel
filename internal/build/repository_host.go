@@ -54,6 +54,11 @@ func (p repoExecutable) Attr(name string) (starlark.Value, error) {
 // Re-run the actual search on graph hits: a new executable in a directory
 // earlier on PATH changes the result without changing PATH itself.
 func findRepoTool(search, name, cacheDir string) (string, string, error) {
+	// bazel_lib uses BAZEL_SH for patch commands when the caller supplies
+	// it. Track that executable just as we track a shell found on PATH.
+	if filepath.IsAbs(name) && name == os.Getenv("BAZEL_SH") {
+		search, name = filepath.Dir(name), filepath.Base(name)
+	}
 	if name == "" || name == "." || name == ".." || strings.ContainsAny(name, "/\\\x00") {
 		return "", "", fmt.Errorf("expected a program name, got %q", name)
 	}

@@ -51,10 +51,12 @@ func (labelValue) Freeze()                 {}
 func (labelValue) Truth() starlark.Bool    { return true }
 func (v labelValue) Hash() (uint32, error) { return starlark.String(v.String()).Hash() }
 func (labelValue) AttrNames() []string {
-	return []string{"name", "package", "repo_name", "same_package_label", "workspace_name", "workspace_root"}
+	return []string{"name", "package", "relative", "repo_name", "same_package_label", "workspace_name", "workspace_root"}
 }
 func (v labelValue) Attr(name string) (starlark.Value, error) {
 	switch name {
+	case "relative":
+		return starlark.NewBuiltin(name, v.relative), nil
 	case "same_package_label":
 		return starlark.NewBuiltin(name, func(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 			var target string
@@ -84,6 +86,28 @@ func (v labelValue) Attr(name string) (starlark.Value, error) {
 	return nil, nil
 }
 
+func (v labelValue) relative(thread *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+	var text string
+	if err := starlark.UnpackArgs(fn.Name(), args, kwargs, "relName", &text); err != nil {
+		return nil, err
+	}
+	// Package-relative and // labels inherit the receiver's repository.
+	// Explicit @ names instead use the calling .bzl's repository mapping.
+	pkg := v.pkg
+	if strings.HasPrefix(text, "@") && thread.CallStackDepth() > 1 {
+		pkg = path.Dir(thread.CallFrame(1).Pos.Filename())
+		if pkg == "." {
+			pkg = ""
+		}
+	}
+	a := thread.Local("analyzer").(*analyzer)
+	l, err := a.parseLabelMode(pkg, text, true)
+	if p, ok := thread.Local("loader").(*loader); ok && err == nil {
+		p.trackLabel(thread, pkg, text, l)
+	}
+	return labelValue{l}, err
+}
+
 func (p *loader) labelValue(thread *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 	var text string
 	if err := starlark.UnpackArgs("Label", args, kwargs, "label_string", &text); err != nil {
@@ -98,14 +122,20 @@ func (p *loader) labelValue(thread *starlark.Thread, _ *starlark.Builtin, args s
 		}
 	}
 	l, err := p.a.parseLabel(pkg, text)
-	if err == nil && p.httpRules != nil {
+	if err == nil {
+		p.trackLabel(thread, pkg, text, l)
+	}
+	return labelValue{l}, err
+}
+
+func (p *loader) trackLabel(thread *starlark.Thread, pkg, text string, l label) {
+	if p.httpRules != nil {
 		if work, ok := thread.Local("repository").(*repoWork); ok {
 			work.inputs.Labels = append(work.inputs.Labels, repoLabel{pkg, text, l.String()})
 		} else if p.repoCode == "" {
 			p.repoLabels = append(p.repoLabels, l.String())
 		}
 	}
-	return labelValue{l}, err
 }
 
 func record(kind string, fields starlark.StringDict) *starlarkstruct.Struct {
@@ -871,7 +901,7 @@ func (a *analyzer) resolveCustom(l label, r *rule) (target, error) {
 			ctx.setting = c.setting
 		}
 	}
-	result, err := starlark.Call(&starlark.Thread{Name: l.String()}, c.impl, starlark.Tuple{ctx}, nil)
+	result, err := starlark.Call(a.thread(l.String()), c.impl, starlark.Tuple{ctx}, nil)
 	if err != nil {
 		return target{}, err
 	}

@@ -41,7 +41,12 @@ genrule(name="bundle", srcs=["//app:bundle"], outs=["combined"], cmd="cat $(SRCS
 		"tools/browser_module/defs.bzl": `def _impl(name, visibility, header, srcs, **kwargs):
     if type(srcs) != "select" or type(header) != "Label" or kwargs["data"] != None:
         fail("incorrect symbolic arguments")
-    native.filegroup(name=name, visibility=visibility, srcs=[header] + srcs, **kwargs)
+    external = Label("@bazel_tools//tools/sh:toolchain_type")
+    if external.relative("//tools/sh:toolchain_type") != external or external.relative("//visibility:public") != Label("//visibility:public"):
+        fail("wrong relative repository")
+    if external.relative("@rules_nodejs//nodejs:toolchain_type") != Label("@rules_nodejs//nodejs:toolchain_type"):
+        fail("wrong apparent repository mapping")
+    native.filegroup(name=name, visibility=visibility, srcs=[header.relative(":header")] + srcs, **kwargs)
 
 browser_module = macro(
     implementation = _impl,
@@ -62,7 +67,7 @@ browser_module(name="bundle", srcs=["source"], visibility=["//visibility:public"
 	want := p.products(t, filepath.Join(ref, "bazel-bin"))
 	for _, version := range []string{"", "9.3.3"} {
 		t.Setenv("USE_BAZEL_VERSION", version)
-		dir := t.TempDir()
+		dir := vitestSDKProject.checkout(t)
 		writeWorkspace(t, dir, files)
 		s.build(t, dir, t.TempDir(), "//:bundle")
 		compareProducts(t, want, p.products(t, filepath.Join(dir, "fazel-bin")))

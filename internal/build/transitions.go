@@ -176,7 +176,7 @@ func (a *analyzer) transition(t *transition, attrs starlark.StringDict, incoming
 	settings.Freeze()
 	attr := record("attr", attrs)
 	attr.Freeze()
-	result, err := starlark.Call(&starlark.Thread{Name: t.impl.Name()}, t.impl, starlark.Tuple{settings, attr}, nil)
+	result, err := starlark.Call(a.thread(t.impl.Name()), t.impl, starlark.Tuple{settings, attr}, nil)
 	if err != nil {
 		return nil, fmt.Errorf("transition %s: %w", t.impl.Name(), err)
 	}

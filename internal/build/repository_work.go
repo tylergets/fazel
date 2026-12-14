@@ -26,6 +26,7 @@ type repoWork struct {
 	files         map[string]repoFile
 	archive       *archiveSource
 	downloads     map[string]*downloadedFile
+	sources       map[string]repoSource
 	inputs        repoInputs
 	dynamicInputs bool
 }
@@ -280,7 +281,15 @@ func (w *repoWork) repoPath(_ *starlark.Thread, _ *starlark.Builtin, args starla
 		return nil, err
 	}
 	if l, ok := value.(labelValue); ok {
-		return w.source(l)
+		src, err := w.source(l)
+		if err != nil {
+			return nil, err
+		}
+		if w.sources == nil {
+			w.sources = make(map[string]repoSource)
+		}
+		w.sources[src.filename] = src
+		return src, nil
 	}
 	if text, ok := starlark.AsString(value); ok && filepath.IsAbs(text) {
 		root, err := os.Getwd()
@@ -331,8 +340,9 @@ func (w *repoWork) resolveTool(l labelValue) (string, error) {
 
 func (w *repoWork) execute(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 	var arguments *starlark.List
+	var dir string
 	timeout := 600
-	if err := starlark.UnpackArgs("execute", args, kwargs, "arguments", &arguments, "timeout?", &timeout); err != nil {
+	if err := starlark.UnpackArgs("execute", args, kwargs, "arguments", &arguments, "timeout?", &timeout, "working_directory??", &dir); err != nil {
 		return nil, err
 	}
 	if arguments.Len() == 0 || timeout <= 0 {
@@ -371,6 +381,15 @@ func (w *repoWork) execute(_ *starlark.Thread, _ *starlark.Builtin, args starlar
 		if !ok {
 			return nil, fmt.Errorf("execute argument %d must be a string", i)
 		}
+		// bazel_lib interpolates ctx.path(patch) into a shell command.
+		// Its contents must invalidate analysis just like a path argument.
+		for filename, src := range w.sources {
+			if strings.Contains(arg, filename) {
+				if _, err := src.observe(); err != nil {
+					return nil, err
+				}
+			}
+		}
 		argv = append(argv, arg)
 	}
 	if err := w.open(); err != nil {
@@ -380,6 +399,16 @@ func (w *repoWork) execute(_ *starlark.Thread, _ *starlark.Builtin, args starlar
 	defer cancel()
 	cmd := exec.CommandContext(ctx, tool, argv...)
 	cmd.Dir = w.root.Name()
+	if dir != "" && dir != "." {
+		name, err := w.relativePath(starlark.String(dir))
+		if err != nil {
+			return nil, err
+		}
+		if err := w.root.MkdirAll(name, 0755); err != nil {
+			return nil, err
+		}
+		cmd.Dir = filepath.Join(cmd.Dir, name)
+	}
 	cmd.Env = []string{"PATH=" + repositoryToolPath(w.a.graph.RepoEnv)}
 	w.inputs.Executed = true
 	for _, key := range w.environ {
@@ -474,11 +503,22 @@ func (r *repository) materializeGenerated(cacheDir string) error {
 		return err
 	}
 	defer os.RemoveAll(temp)
+	if err := r.writeGenerated(temp, ""); err != nil {
+		return err
+	}
+	return r.publish(temp)
+}
+
+func (r *repository) writeGenerated(dir, prefix string) error {
 	for name, file := range r.Generated {
+		name, ok := strings.CutPrefix(name, prefix)
+		if !ok {
+			continue
+		}
 		if !validPath(name) {
 			return fmt.Errorf("invalid generated repository path %q", name)
 		}
-		dest := path.Join(temp, name)
+		dest := path.Join(dir, name)
 		if err := os.MkdirAll(path.Dir(dest), 0755); err != nil {
 			return err
 		}
@@ -496,5 +536,5 @@ func (r *repository) materializeGenerated(cacheDir string) error {
 			return err
 		}
 	}
-	return r.publish(temp)
+	return nil
 }
