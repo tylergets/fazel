@@ -207,17 +207,34 @@ func (r *resolver) moduleSource(name, version string) (*archiveSource, error) {
 // extract independently, but the first rename wins and future hits need
 // neither the distdir nor another decompression pass.
 func (r *repository) materializeArchive(cacheDir string, jobs int) error {
-	src := r.Archive
-	base := path.Join(cacheDir, "repositories")
-	r.localRoot = path.Join(base, cache.Key("archive-v1", src))
-	if info, err := os.Stat(r.localRoot); err == nil && info.IsDir() {
+	if r.archiveReady(cacheDir) {
 		return nil
 	}
+	return r.extractArchive(jobs)
+}
+
+func (r *repository) archiveReady(cacheDir string) bool {
+	r.localRoot = path.Join(cacheDir, "repositories", cache.Key("archive-v1", r.Archive))
+	info, err := os.Stat(r.localRoot)
+	return err == nil && info.IsDir()
+}
+
+func (src *archiveSource) distFile() (string, error) {
 	dist := os.Getenv("BAZEL_DISTDIR")
 	if dist == "" || !validPath(src.File) || path.Base(src.File) != src.File {
-		return fmt.Errorf("expected %q in BAZEL_DISTDIR", src.File)
+		return "", fmt.Errorf("expected %q in BAZEL_DISTDIR", src.File)
 	}
-	f, err := os.Open(path.Join(dist, src.File))
+	return path.Join(dist, src.File), nil
+}
+
+func (r *repository) extractArchive(jobs int) error {
+	src := r.Archive
+	base := path.Dir(r.localRoot)
+	file, err := src.distFile()
+	if err != nil {
+		return err
+	}
+	f, err := os.Open(file)
 	if err != nil {
 		return err
 	}

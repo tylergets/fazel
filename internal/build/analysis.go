@@ -327,16 +327,8 @@ func (a *analyzer) matches(g graph) bool {
 		if !a.matchDigests(g.Registry, registryFile, false) {
 			return false
 		}
-		for _, repo := range g.Repositories {
-			if repo.Archive != nil {
-				if err := repo.materializeArchive(a.cacheDir, a.opts.Jobs); err != nil {
-					return false
-				}
-			} else if repo.Generated != nil {
-				if err := repo.materializeGenerated(a.cacheDir); err != nil {
-					return false
-				}
-			}
+		if err := g.Repositories.restore(a.cacheDir, a.opts.Jobs); err != nil {
+			return false
 		}
 		for name, digest := range g.RepoTools {
 			if got, err := repoToolDigest(g.Repositories.sourcePath(name)); err != nil || got != digest {

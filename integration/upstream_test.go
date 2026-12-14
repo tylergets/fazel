@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -15,6 +16,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"fazel/internal/cache"
 )
 
 type project struct {
@@ -636,6 +639,17 @@ func TestVitest(t *testing.T) {
 		compareProducts(t, want, p.products(t, filepath.Join(dir, "fazel-bin")))
 		t.Logf("%d artifacts match Bazel; executed=%d restored=%d", len(want), st.Executed, st.Restored)
 	}
+	// An empty worker must reconstruct the patched archives and generated
+	// toolchain repositories from the shared graph and offline distdir.
+	remote := httptest.NewServer(cache.Store{Dir: local}.Handler())
+	defer remote.Close()
+	dir, local = p.checkout(t), t.TempDir()
+	st := s.build(t, dir, local, append([]string{"--jobs=8", "--remote-cache=" + remote.URL}, p.targets...)...)
+	if !st.Hit || st.Evaluations != 0 || st.Executed != 0 || st.Restored != p.actions() {
+		t.Fatalf("fresh HTTP worker: %+v", st)
+	}
+	compareProducts(t, want, p.products(t, filepath.Join(dir, "fazel-bin")))
+	t.Logf("fresh HTTP worker restored %d actions with zero BUILD evaluations", st.Restored)
 	log := run(t, dir, s.binary, append([]string{"test", "--jobs=8", "--cache-dir", local}, p.targets...)...)
 	for i := range p.targets {
 		if !bytes.Contains(log, fmt.Appendf(nil, "case%d.test.js", i)) {

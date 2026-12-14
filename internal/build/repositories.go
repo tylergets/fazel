@@ -1,10 +1,12 @@
 package build
 
 import (
+	"cmp"
 	"fmt"
 	"maps"
 	"os"
 	"path"
+	"slices"
 	"strings"
 
 	"fazel/internal/cache"
@@ -86,6 +88,44 @@ func (r *repository) publish(temp string) error {
 		}
 	}
 	return nil
+}
+
+// A restored graph already describes all repositories. On a fresh worker
+// their verified trees can be reconstructed independently. Reserve a second
+// job per archive worker for pipelined gzip decompression.
+func (repos repositories) restore(cacheDir string, jobs int) error {
+	type extraction struct {
+		repo *repository
+		size int64
+	}
+	var pending []extraction
+	for _, repo := range repos {
+		if src := repo.Archive; src != nil && !repo.archiveReady(cacheDir) {
+			// Start the largest archives first so other workers can finish
+			// the smaller ones while a large dependency is unpacking.
+			file, err := src.distFile()
+			if err != nil {
+				return err
+			}
+			info, err := os.Stat(file)
+			if err != nil {
+				return err
+			}
+			pending = append(pending, extraction{repo, info.Size()})
+		} else if repo.Generated != nil {
+			if err := repo.materializeGenerated(cacheDir); err != nil {
+				return err
+			}
+		}
+	}
+	if len(pending) == 0 {
+		return nil
+	}
+	slices.SortFunc(pending, func(x, y extraction) int { return cmp.Compare(y.size, x.size) })
+	workers := max(1, min(jobs/2, 4, len(pending)))
+	return parallelInputs(len(pending), workers, func(i int) error {
+		return pending[i].repo.extractArchive(jobs / workers)
+	})
 }
 
 func (repos repositories) readFile(name string) ([]byte, error) {
