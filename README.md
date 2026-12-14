@@ -68,7 +68,7 @@ head "$demo/flatbuffers/fazel-bin/monster_test_generated.h"
 The [upstream tests](integration/upstream_test.go) check paths, file types,
 SHA-256, executable bits and symlink destinations against Bazel 7.6.0 with
 `--dynamic_mode=off`, both cold and after restoring from a shared disk cache.
-The 24 workloads cover 941 products per cache state, including compiler objects.
+The 25 workloads cover 1,168 products per cache state, including compiler objects.
 They compare all 29 root products and 53 objects of
 RE2 2022-06-01, plus seven products and 32 objects of Brotli 1.1.0.
 Brotli's unrelated `dictionary`
@@ -135,6 +135,19 @@ cp -R "$MODULE_ORTOOLS_SRC" "$demo/ortools"
 chmod u+w "$demo/ortools"
 (cd "$demo/ortools" && "$fazel" build --stats //ortools/math_opt:rpc_cc_proto)
 (cd "$demo/ortools" && "$fazel" run //:roundtrip)
+```
+
+The [GLOP example](https://github.com/google/or-tools/blob/v9.11/ortools/glop/samples/simple_glop_program.cc)
+builds the OR-Tools linear programming solver, including its presolver and
+revised simplex implementation. Both tools compile Abseil and zlib from source.
+GLOP uses Nix protobuf 27.5 for the newer text-format error API. The sample
+maximizes `3x + y` and finds an optimum of 4 at `x = y = 1`.
+
+```sh
+cp -R "$MODULE_GLOP_SRC" "$demo/glop"
+chmod u+w "$demo/glop"
+(cd "$demo/glop" && "$fazel" run --cxxopt=-std=c++17 --cxxopt=-Wno-sign-compare \
+  //ortools/glop/samples:simple_glop_program_cc)
 ```
 
 For SQLite 3.49.1, a one-line consumer `MODULE.bazel` pulls in the official
@@ -348,6 +361,23 @@ Storing repeated `protoc` arguments once reduced the cached graph from
 176,764 to 133,209 bytes. Warm wall time changed little over 15 alternating
 rounds against `271a0ae` (49.68 to 49.53 ms).
 
+The [GLOP solver benchmark](GLOP_BENCHMARKS.md) compares 209 objects,
+11 copied zlib headers, three generated C++ pairs and the executable. Changing
+the objective to `5x + y` recompiles the example and relinks. Both executables
+then report an optimum of 6. Three-run medians at `ffaca12`:
+
+| GLOP build | Fazel | Batch Bazel 7.6.0 | Fazel actions restored |
+| --- | ---: | ---: | ---: |
+| Cold | 20.239 s | 26.081 s | 0 of 214 |
+| Warm disk | 59 ms | 4.154 s | 214 of 214 |
+| Objective edit | 2.732 s | 6.752 s | 212 of 214 |
+
+Fazel now prioritizes work released by generators over queued independent
+compiles and stores header path digests in the analysis cache. Against
+`ded4333`, median warm analysis fell from 24.33 to 19.35 ms over 15
+alternating pairs. Cold wall time varied more: the median fell from
+22.29 to 21.75 s, with two of three pairs faster.
+
 The [configuration benchmark](TRANSITIONS_BENCHMARKS.md) builds ten targets
 from six packages. All 11 products matched across four output trees, including
 the configuration hashes in the paths. Three-run medians at `00bfa43` were
@@ -539,20 +569,20 @@ With this file in `docs/BUILD`, `fazel build //docs:manual` writes
 | --- | --- |
 | `build`, `run`, `test`, `//:all`, `//...`, `--jobs` | Query commands, test sharding and runfiles manifests |
 | `.bzl` macros, `native`, `glob`, `package`, `exports_files`, `alias`, `local_repository`, offline WORKSPACE `http_archive` | General WORKSPACE macros and network fetches |
-| `bazel_dep`, local registry version selection, `local_path_override`, `use_extension`, `use_repo` and offline `http_file` | Multiple compatibility levels and root version overrides |
+| `bazel_dep`, local registry version selection, `local_path_override`, `use_extension`, `use_repo`, `use_repo_rule`, offline `http_file` and `http_archive` | Multiple compatibility levels and root version overrides |
 | `tag_class`, `module_ctx.modules`, dev dependencies, `repository_rule` attributes, `path(Label(...))`, `execute`, `read` and generated files | Label-valued tags, arbitrary host commands and generated symlinks |
 | Explicit `register_toolchains` labels, Linux x86-64 constraints, `ToolchainInfo` and `ctx.toolchains` | Toolchain patterns and cross-compilation |
 | `toolchains` with `TemplateVariableInfo` in genrules and C++ `copts`, `ctx.var` for `COMPILATION_MODE`, `TARGET_CPU`, `BINDIR` and `GENDIR` | Full Make variable expansion |
 | Computed private label and label-list defaults, `values` constraints for strings and integers, forward references in `select` | Configurable attributes as inputs to rule transitions |
 | Starlark rule and attribute transitions, named splits, `ctx.split_attr`, `ctx.build_setting_value`, `flag_values`, native `cpu` and `test_arg` | Arbitrary native flags, command-line overrides for Starlark settings and transitions inside exec configurations |
-| Custom `rule` implementations with label, output, string, string list, boolean and integer attributes, custom `provider` fields, `DefaultInfo(files=…)` and transitive file depsets | Applying aspects, provider initializers, non-file depsets and orders other than default and postorder |
+| Custom `rule` implementations with label, output, string, string list, boolean and integer attributes, `provider` fields and initializers, `DefaultInfo(files=…)` and transitive file depsets | Applying aspects, non-file depsets and orders other than default and postorder |
 | Starlark `executable` and `test` rules, `ctx.outputs.executable`, `args`, `DefaultInfo`, `ctx.runfiles`, `merge`, `merge_all` and `ctx.expand_location` with explicit targets | Runfiles symlink maps and full test attributes |
 | `ctx.actions.write`, `expand_template`, `declare_file`, `symlink(target_file=…)`, `run_shell`, `run`, `args().add` and `add_all` | Parameter files, tree artifacts, unresolved symlinks and full action APIs |
 | Native `py_binary`, `py_library` and `py_test` with local Python 3, Bazel 7's launcher and the `rules_python` 0.25.0 `py_binary` macro | Custom Python runtimes, zip launchers and full `rules_python` support |
 | Bzlmod `rules_java` 7.11.1 binaries, libraries and tests with `.java` sources, `deps`, `runtime_deps`, `exports`, `javacopts`, `jvm_flags`, JUnit or a test main, and Java binaries as genrule tools | Other Java toolchains, resources and deploy JARs |
 | `java_import` with upstream `ijar` for compilation and full runtime JARs, `java_plugin` with a processor class, `plugins` and `exported_plugins` | `generates_api` processors and full Starlark `JavaInfo` APIs |
 | `cc_library`, `cc_binary`, `cc_test` with Nix GCC; `include_prefix`, `strip_include_prefix`, `copts`, `--cxxopt`, `-c fastbuild`, `-c opt`, `-c dbg` | Custom C++ toolchains and full C++ rule attributes |
-| `proto_library` descriptor sets, direct import checks, `import_prefix`, `strip_import_prefix` and `cc_proto_library` with Nix protobuf 21.12 | Other proto toolchains, Java/Python proto generation and Starlark `ProtoInfo` APIs |
+| `proto_library` descriptor sets, direct import checks, `import_prefix`, `strip_import_prefix` and `cc_proto_library` with Nix protobuf 21.12 or 27.5 | Other proto toolchains, Java/Python proto generation and Starlark `ProtoInfo` APIs |
 | `filegroup`, multi-output `genrule`, `tools`, `cmd_bash`, `$(location)`, `$(execpath)`, `$(rootpath)`, `$(rlocationpath)` | Windows command variants |
 | Shell rules, `test_suite`, `package_group` package patterns, cross-package `config_setting`, `select` and the default Linux exec transition | Nested package groups and other language rulesets |
 
@@ -688,6 +718,7 @@ nix develop -c go test -count=1 -v ./...          # Run tests with verbose outpu
 ./scripts/benchmark.sh --java 3                   # Java tutorial, toolchain and launcher
 ./scripts/benchmark.sh --starlark 3               # Bazel interpreter, JUnit and processor edits
 ./scripts/benchmark.sh --proto 3                  # OR-Tools descriptors, C++ and GLPK schema edit
+./scripts/benchmark.sh --glop 3                   # OR-Tools GLOP solver and objective edit
 ./scripts/benchmark.sh --transitions 3            # C++ variants, wrapped test and split transitions
 ./scripts/benchmark.sh --exec 3                   # Target and exec generators
 ./scripts/benchmark.sh --providers 3              # Provider examples and 2,048 libraries
