@@ -20,7 +20,7 @@ import (
 	"fazel/internal/cache"
 )
 
-// Bazel speaks the HTTP action-cache/CAS protocol, Fazel speaks /v1.
+// Bazel speaks the HTTP action-cache/CAS protocol, Fazel uses keyed records.
 // Use the same loopback transport and disk storage for both.
 func bazelHTTP(store cache.Store) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

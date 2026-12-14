@@ -41,22 +41,18 @@ func (s Store) local(key string, dest *Output) ([]byte, bool) {
 // digest in a single streaming pass. No output-sized allocations.
 func transfer(src *os.File, dst io.Writer, key string, digest *string) ([]byte, error) {
 	h := sha256.New()
-	io.WriteString(h, key)
-	writers := []io.Writer{h}
-	if dst != nil {
-		writers = append(writers, dst)
+	if dst == nil {
+		dst = h
+	} else {
+		dst = io.MultiWriter(h, dst)
 	}
-	content := sha256.New()
-	if digest != nil {
-		writers = append(writers, content)
-	}
-	if _, err := io.Copy(io.MultiWriter(writers...), src); err != nil {
+	if _, err := io.Copy(dst, src); err != nil {
 		return nil, err
 	}
 	if digest != nil {
-		*digest = hex.EncodeToString(content.Sum(nil))
+		*digest = hex.EncodeToString(h.Sum(nil))
 	}
-	return h.Sum(nil), nil
+	return bindKey(h, key), nil
 }
 
 func (out Output) restore(f *os.File, key string, size int64) bool {

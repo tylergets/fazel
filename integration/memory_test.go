@@ -109,11 +109,14 @@ func BenchmarkSources(b *testing.B) {
 }
 
 func benchmarkFootprint(b *testing.B, label string, count int, populate func(string)) {
+	benchmarkBuild(b, project{name: b.Name(), targets: []string{label}, count: count}, populate)
+}
+
+func benchmarkBuild(b *testing.B, p project, populate func(string)) {
 	s := setup(b)
 	ref := b.TempDir()
 	populate(ref)
-	run(b, ref, "bazel", bazelArgs(b.TempDir(), true, "--jobs=8", label)...)
-	p := project{name: b.Name(), count: count}
+	run(b, ref, "bazel", bazelArgs(b.TempDir(), true, append([]string{"--jobs=8"}, p.bazelTargets()...)...)...)
 	want := p.products(b, filepath.Join(ref, "bazel-bin"))
 	samples := map[string][]int64{}
 	type tool struct{ binary, prefix string }
@@ -131,13 +134,15 @@ func benchmarkFootprint(b *testing.B, label string, count int, populate func(str
 				workspace = b.TempDir()
 				populate(workspace)
 			}
-			cmd := exec.CommandContext(b.Context(), tool.binary, "build", "--stats", "--cache-dir="+disk, "--jobs=8", label)
+			args := append([]string{"build", "--stats", "--cache-dir=" + disk, "--jobs=8"}, p.buildArgs()...)
+			cmd := exec.CommandContext(b.Context(), tool.binary, args...)
 			cmd.Dir = workspace
 			start := time.Now()
 			log, err := cmd.CombinedOutput()
 			elapsed := time.Since(start)
 			var st stats
-			if err != nil || json.Unmarshal(log, &st) != nil || (tier == "cold" && (st.Hit || st.Executed != count || st.Restored != 0)) || (tier != "cold" && (!st.Hit || st.Restored != count || st.Executed != 0)) {
+			warm := tier != "cold"
+			if err != nil || json.Unmarshal(log, &st) != nil || st.Hit != warm || st.Restored != p.expectedHits(warm) || st.Executed+st.Restored != p.actions() {
 				b.Fatalf("%s: %v: %s", tier, err, log)
 			}
 			tier = tool.prefix + tier

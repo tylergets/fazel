@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash"
 	"io"
 	"net"
 	"net/http"
@@ -18,7 +19,7 @@ import (
 )
 
 // Bump when analysis semantics, the execution environment or the wire format changes.
-const version = "v2"
+const version = "v3"
 
 type Store struct {
 	Dir, Remote string
@@ -46,12 +47,17 @@ func (s Store) url(key string) string {
 	return strings.TrimRight(s.Remote, "/") + "/" + version + "/" + key
 }
 
-// Bind the checksum to the lookup key so a misplaced record is a miss too.
+// Append the fixed-width key last. Streaming intermediates can snapshot
+// the content digest before binding the same hash state to the cache key.
+func bindKey(h hash.Hash, key string) []byte {
+	io.WriteString(h, key)
+	return h.Sum(nil)
+}
+
 func checksum(key string, data []byte) []byte {
 	h := sha256.New()
-	io.WriteString(h, key)
 	h.Write(data)
-	return h.Sum(nil)
+	return bindKey(h, key)
 }
 
 func valid(key string, entry []byte) bool {
@@ -196,9 +202,8 @@ func (s Store) receive(key string, body io.Reader) error {
 			return err
 		}
 		h := sha256.New()
-		io.WriteString(h, key)
 		n, err := io.Copy(io.MultiWriter(f, h), io.LimitReader(body, maxRecordSize-sha256.Size+1))
-		if err != nil || n > maxRecordSize-sha256.Size || !bytes.Equal(sum[:], h.Sum(nil)) {
+		if err != nil || n > maxRecordSize-sha256.Size || !bytes.Equal(sum[:], bindKey(h, key)) {
 			return errInvalidRecord
 		}
 		return nil

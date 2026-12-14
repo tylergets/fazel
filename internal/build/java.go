@@ -11,6 +11,8 @@ const (
 	javaRuntime = "rules_java~~toolchains~local_jdk"
 	javaBin     = "external/" + javaRuntime + "/bin/java"
 	javaStub    = "external/bazel_tools/tools/jdk/java_stub_template.txt"
+	// One-shot compiler processes finish before the optimizing JIT pays off.
+	javaStartup = "-XX:TieredStopAtLevel=1"
 )
 
 type javaToolchain struct {
@@ -122,10 +124,10 @@ func (a *analyzer) javaToolchain() (*javaToolchain, error) {
 	a.graph.Sources = append(a.graph.Sources, src, javaStub, javaBin)
 	a.graph.Actions = append(a.graph.Actions,
 		action{Inputs: []string{src}, Outputs: classes, Args: []string{
-			tc.home + "/bin/javac", "-source", "8", "-target", "8", "-Xlint:-options", "-J-XX:-UsePerfData", "-d", dir, src,
+			tc.home + "/bin/javac", "-J" + javaStartup, "-source", "8", "-target", "8", "-Xlint:-options", "-J-XX:-UsePerfData", "-d", dir, src,
 		}},
 		action{Inputs: classes, Outputs: []string{tc.boot}, Args: []string{
-			tc.home + "/bin/java", "-XX:+IgnoreUnrecognizedVMOptions", "-XX:-UsePerfData",
+			tc.home + "/bin/java", javaStartup, "-XX:+IgnoreUnrecognizedVMOptions", "-XX:-UsePerfData",
 			"--add-exports=jdk.compiler/com.sun.tools.javac.api=ALL-UNNAMED",
 			"--add-exports=jdk.compiler/com.sun.tools.javac.platform=ALL-UNNAMED",
 			"--add-exports=jdk.compiler/com.sun.tools.javac.util=ALL-UNNAMED",
@@ -206,8 +208,13 @@ func (a *analyzer) compileJava(l label, r *rule, srcs, runtime []string) (target
 	sources = append(sources, "--", "--target_label", l.String())
 	inputs := append([]string{tc.boot}, srcs...)
 	outputs := []string{jar, base + "-native-header.jar", jar + "_manifest_proto", base + ".jdeps"}
-	args := append([]string{tc.home + "/bin/java"}, tc.jvm...)
-	args = append(args, "-jar", tc.tools+"/JavaBuilder_deploy.jar",
+	jvm := []string{tc.home + "/bin/java"}
+	if len(srcs) <= 16 {
+		jvm = append(jvm, javaStartup)
+	}
+	jvm = append(jvm, tc.jvm...)
+	args := append(jvm[:len(jvm):len(jvm)], "-jar", tc.tools+"/JavaBuilder_deploy.jar")
+	args = append(args,
 		"--output", jar, "--native_header_output", outputs[1], "--output_manifest_proto", outputs[2],
 		"--compress_jar", "--output_deps_proto", outputs[3], "--bootclasspath", tc.boot, "--system", tc.home)
 	args = append(args, sources...)
@@ -227,8 +234,7 @@ func (a *analyzer) compileJava(l label, r *rule, srcs, runtime []string) (target
 	a.graph.Actions = append(a.graph.Actions, action{Inputs: append(full, manifests...), Outputs: outputs, Args: args})
 	if r.kind == "java_library" {
 		info := &javaInfo{jar: jar, hjar: base + "-hjar.jar", jdeps: base + "-hjar.jdeps", deps: deps, runtime: extra, data: runtime}
-		header := append([]string{tc.home + "/bin/java"}, tc.jvm...)
-		header = append(header, "-Dturbine.ctSymPath="+tc.home+"/lib/ct.sym", "-jar", tc.tools+"/turbine_direct_binary_deploy.jar",
+		header := append(jvm, "-Dturbine.ctSymPath="+tc.home+"/lib/ct.sym", "-jar", tc.tools+"/turbine_direct_binary_deploy.jar",
 			"--output", info.hjar, "--output_deps", info.jdeps, "--bootclasspath", tc.boot)
 		header = append(header, sources...)
 		if len(direct) > 0 {

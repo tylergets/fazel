@@ -2,9 +2,18 @@ package integration_test
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
 	"testing"
 )
+
+func BenchmarkJavaFootprint(b *testing.B) {
+	benchmarkBuild(b, javaProject, func(dir string) {
+		if err := os.CopyFS(dir, os.DirFS(os.Getenv(javaProject.src))); err != nil {
+			b.Fatal(err)
+		}
+	})
+}
 
 // A generated implementation can change without changing its interface.
 // Compare both versions with Bazel, including Turbine header JARs, jdeps
