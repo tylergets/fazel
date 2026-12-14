@@ -134,21 +134,14 @@ func (e *executor) execute(ctx context.Context, a *action) (bool, error) {
 			if err := os.MkdirAll(filepath.Dir(p), 0755); err != nil {
 				return err
 			}
-			data := in.data
-			if e.local && in.producer != nil {
-				// Only a downstream miss needs to restage a cached artifact.
-				// Recheck the published copy in case the checkout was edited.
-				var err error
-				data, err = os.ReadFile(outputPath(name))
-				if err != nil {
-					return err
-				}
-				if cache.Digest(data) != in.digest {
-					return fmt.Errorf("%s changed during the build", name)
-				}
-			}
 			e.staged.Add(1)
-			return os.WriteFile(p, data, in.mode)
+			if e.local && in.producer != nil {
+				return in.stageVerified(outputPath(name), p)
+			}
+			if in.producer == nil && in.data == nil {
+				return in.stageVerified(name, p)
+			}
+			return os.WriteFile(p, in.data, in.mode)
 		}
 		if e.local {
 			in.stage.Do(func() {

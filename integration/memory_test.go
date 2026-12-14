@@ -3,6 +3,7 @@ package integration_test
 import (
 	"encoding/json"
 	"fmt"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
@@ -16,7 +17,6 @@ import (
 // All intermediates are consumed by the last action, so retaining their bytes
 // in the scheduler would require at least 256 MiB even on a disk cache hit.
 func BenchmarkMemory(b *testing.B) {
-	s := setup(b)
 	const chunks = 128
 	var rules strings.Builder
 	var deps []string
@@ -26,38 +26,70 @@ func BenchmarkMemory(b *testing.B) {
 	}
 	fmt.Fprintf(&rules, "genrule(name=\"index\", srcs=[%s], outs=[\"sizes\"], cmd=\"wc -c $(SRCS) > $@\")\n", strings.Join(deps, ","))
 	files := map[string]string{"BUILD": rules.String(), "WORKSPACE": ""}
+	benchmarkFootprint(b, "//:index", chunks+1, func(dir string) {
+		writeWorkspace(b, dir, files)
+	})
+}
+
+// Invert the fan-in benchmark: 256 MiB of distinct workspace inputs, with
+// small outputs. A warm action hit still requires checking all source bytes.
+func BenchmarkSources(b *testing.B) {
+	const chunks = 128
+	var rules strings.Builder
+	for i := range chunks {
+		fmt.Fprintf(&rules, "genrule(name=\"b%d\", srcs=[\"%d.dat\"], outs=[\"%d.sha256\"], cmd=\"sha256sum $< > $@\")\n", i, i, i)
+	}
+	data := make([]byte, 2<<20)
+	benchmarkFootprint(b, "//:all", chunks, func(dir string) {
+		writeWorkspace(b, dir, map[string]string{"BUILD": rules.String(), "WORKSPACE": ""})
+		for i := range chunks {
+			data[0] = byte(i)
+			if err := os.WriteFile(filepath.Join(dir, fmt.Sprintf("%d.dat", i)), data, 0644); err != nil {
+				b.Fatal(err)
+			}
+		}
+	})
+}
+
+func benchmarkFootprint(b *testing.B, label string, count int, populate func(string)) {
+	s := setup(b)
 	ref := b.TempDir()
-	writeWorkspace(b, ref, files)
-	run(b, ref, "bazel", bazelArgs(b.TempDir(), true, "--jobs=8", "//:index")...)
-	p := project{name: "256 MiB fan-in", count: chunks + 1}
+	populate(ref)
+	run(b, ref, "bazel", bazelArgs(b.TempDir(), true, "--jobs=8", label)...)
+	p := project{name: b.Name(), count: count}
 	want := p.products(b, filepath.Join(ref, "bazel-bin"))
-	var cold, warm []int64
+	samples := map[string][]int64{}
 	for b.Loop() {
 		dir, disk := b.TempDir(), b.TempDir()
-		writeWorkspace(b, dir, files)
+		populate(dir)
 		for _, tier := range []string{"cold", "warm"} {
-			cmd := exec.CommandContext(b.Context(), s.binary, "build", "--stats", "--cache-dir="+disk, "-j", "8", "//:index")
+			cmd := exec.CommandContext(b.Context(), s.binary, "build", "--stats", "--cache-dir="+disk, "--jobs=8", label)
 			cmd.Dir = dir
 			start := time.Now()
 			log, err := cmd.CombinedOutput()
 			elapsed := time.Since(start)
-			var st stats
-			if err != nil || json.Unmarshal(log, &st) != nil || (tier == "cold" && st.Executed != chunks+1) || (tier == "warm" && st.Restored != chunks+1) {
+			var st struct {
+				stats
+				Inputs int64 `json:"inputs_us"`
+			}
+			if err != nil || json.Unmarshal(log, &st) != nil || (tier == "cold" && (st.Hit || st.Executed != count || st.Restored != 0)) || (tier == "warm" && (!st.Hit || st.Restored != count || st.Executed != 0)) {
 				b.Fatalf("%s: %v: %s", tier, err, log)
 			}
 			rss := cmd.ProcessState.SysUsage().(*syscall.Rusage).Maxrss
-			if tier == "cold" {
-				cold = append(cold, rss)
-			} else {
-				warm = append(warm, rss)
-			}
+			samples[tier+"-MiB"] = append(samples[tier+"-MiB"], rss)
+			samples[tier+"-input-ms"] = append(samples[tier+"-input-ms"], st.Inputs)
+			samples[tier+"-wall-ms"] = append(samples[tier+"-wall-ms"], elapsed.Microseconds())
 			compareProducts(b, want, p.products(b, filepath.Join(dir, "fazel-bin")))
 			b.Logf("%s: %.1f MiB peak RSS in %s", tier, float64(rss)/1024, elapsed)
 		}
 	}
-	for tier, values := range map[string][]int64{"cold": cold, "warm": warm} {
+	for metric, values := range samples {
 		slices.Sort(values)
 		mid := float64(values[(len(values)-1)/2]+values[len(values)/2]) / 2
-		b.ReportMetric(mid/1024, tier+"-MiB")
+		if strings.HasSuffix(metric, "-MiB") {
+			b.ReportMetric(mid/1024, metric)
+		} else {
+			b.ReportMetric(mid/1000, metric)
+		}
 	}
 }

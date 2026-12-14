@@ -152,6 +152,18 @@ func TestUpstream(t *testing.T) {
 					continue
 				}
 				switch p.src {
+				case "EXAMPLES_SRC":
+					// Request one non-default output and one already built by
+					// the full rule. Neither should pull in sibling actions.
+					p.targets = []string{"//implicit_output:build_hash.md5", "//predeclared_outputs:dog.md5"}
+					p.count = 2
+					selected := p.checkout(t)
+					ref := s.bazel(t, p.checkout(t), p.bazelTargets()...)
+					st := s.build(t, selected, cacheDir, p.targets...)
+					if st.Restored != 1 || st.Executed != 1 {
+						t.Fatalf("selecting custom rule outputs: %+v", st)
+					}
+					compareProducts(t, p.products(t, ref), p.products(t, filepath.Join(selected, "fazel-bin")))
 				case "SKYLIB_SRC":
 					run(t, dir, s.binary, "test", "--cache-dir", cacheDir, "//tests/expand_template:test")
 				case "RE2_SRC":

@@ -101,19 +101,8 @@ func Run(targets []string, store cache.Store, opts Options) (Stats, error) {
 			lease.Close()
 		}
 	}()
-	for _, name := range g.Sources {
-		info, err := os.Stat(name)
-		if err != nil {
-			return stats, err
-		}
-		if !info.Mode().IsRegular() {
-			return stats, fmt.Errorf("%s is not a regular file", name)
-		}
-		data, err := os.ReadFile(name)
-		if err != nil {
-			return stats, err
-		}
-		e.files[name] = &artifact{data: data, digest: cache.Digest(data), mode: 0444 | info.Mode()&0111}
+	if err := e.readSources(g.Sources, opts.Jobs); err != nil {
+		return stats, err
 	}
 	stats.InputsUS = time.Since(start).Microseconds()
 	start = time.Now()
