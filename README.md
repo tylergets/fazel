@@ -98,24 +98,26 @@ genrule. The fixture measures startup and caching, not a Node.js build.
 
 ## Performance
 
-These are medians of three builds per compiler workload in fresh workspaces
-on a Ryzen 9 7940HS. Bazel starts a fresh JVM in batch mode; the warm numbers
+These are medians of three builds per compiler workload at `8d6c646` in fresh
+workspaces on a Ryzen 9 7940HS. Bazel starts a fresh JVM in batch mode; the warm numbers
 include startup, analysis and restoring the requested outputs.
 
 | Upstream targets | Cache | Fazel | Bazel 7.6.0 |
 | --- | --- | ---: | ---: |
-| RE2 | Cold | 4.066 s | 7.980 s |
-| RE2 | Warm disk | 0.043 s | 3.074 s |
-| Brotli | Cold | 1.263 s | 4.280 s |
-| Brotli | Warm disk | 0.034 s | 3.019 s |
-| FlatBuffers compiler + headers | Cold | 5.364 s | 20.388 s |
-| FlatBuffers compiler + headers | Warm disk | 0.041 s | 3.171 s |
+| RE2 | Cold | 4.087 s | 7.256 s |
+| RE2 | Warm disk | 0.019 s | 3.001 s |
+| Brotli | Cold | 1.225 s | 4.192 s |
+| Brotli | Warm disk | 0.017 s | 3.003 s |
+| FlatBuffers compiler + headers | Cold | 5.067 s | 17.911 s |
+| FlatBuffers compiler + headers | Warm disk | 0.018 s | 3.012 s |
 
 For FlatBuffers, Bazel builds separate host and target compilers. Fazel
 reuses the same local `flatc` for generation and as a requested output.
 
-Run `./scripts/benchmark.sh --upstream 3` to regenerate the
-[upstream target report](UPSTREAM_BENCHMARKS.md). [BENCHMARKS.md](BENCHMARKS.md)
+The [upstream report](UPSTREAM_BENCHMARKS.md) covers nine workloads and
+58 products, with [stage timings](UPSTREAM_BENCHMARKS.md#stage-medians-ms)
+from Fazel’s `--stats` and Bazel’s JSON profiles. Regenerate it with
+`./scripts/benchmark.sh --upstream 3`. [BENCHMARKS.md](BENCHMARKS.md)
 records the genrule suite and 100,001-target catalog.
 
 On that catalog, a single fresh-worktree run at `8783cee` took **26.143 s**
