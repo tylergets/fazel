@@ -68,7 +68,7 @@ head "$demo/flatbuffers/fazel-bin/monster_test_generated.h"
 The [upstream tests](integration/upstream_test.go) check paths, file types,
 SHA-256, executable bits and symlink destinations against Bazel 7.6.0 with
 `--dynamic_mode=off`, both cold and after restoring from a shared disk cache.
-The 23 workloads cover 649 products per cache state, including compiler objects.
+The 24 workloads cover 941 products per cache state, including compiler objects.
 They compare all 29 root products and 53 objects of
 RE2 2022-06-01, plus seven products and 32 objects of Brotli 1.1.0.
 Brotli's unrelated `dictionary`
@@ -121,6 +121,20 @@ chmod u+w "$demo/starlark"
   //src/test/java/net/starlark/java/syntax:SyntaxTests \
   //src/test/java/net/starlark/java/eval:EvalTests \
   //src/test/java/net/starlark/java/eval:ScriptTest)
+```
+
+The [OR-Tools protobuf workload](integration/proto.nix) builds all 48
+`proto_library` targets and their 48 `cc_proto_library` wrappers across
+17 packages in Google OR-Tools 9.11. It uses the original BUILD files and
+schemas with a root module that binds `@com_google_protobuf` to the pinned
+Nix compiler and runtime. To build the MathOpt RPC library and run a C++
+consumer that serializes and parses a `SolveRequest`:
+
+```sh
+cp -R "$MODULE_ORTOOLS_SRC" "$demo/ortools"
+chmod u+w "$demo/ortools"
+(cd "$demo/ortools" && "$fazel" build --stats //ortools/math_opt:rpc_cc_proto)
+(cd "$demo/ortools" && "$fazel" run //:roundtrip)
 ```
 
 For SQLite 3.49.1, a one-line consumer `MODULE.bazel` pulls in the official
@@ -317,6 +331,22 @@ compiler arguments once reduced local cache records from 280,040,721 to
 shrank from 130,365 to 50,077 bytes. Over five alternating rounds against
 `623d48a`, cold wall time changed little (6.742 to 6.708 s). The two copies
 of the generator previously ran in parallel.
+
+The [OR-Tools protobuf benchmark](PROTO_BENCHMARKS.md) compares 292 products:
+50 descriptor sets, 48 generated header/source pairs, 49 objects, 96 libraries
+and a linked executable. These are three-run medians at `e3636ef` in fresh
+checkouts. The benchmark covers the schema targets and their C++ consumer,
+excluding solver implementations.
+
+| OR-Tools build | Fazel | Batch Bazel 7.6.0 | Fazel actions restored |
+| --- | ---: | ---: | ---: |
+| Cold | 8.450 s | 12.794 s | 0 of 244 |
+| Warm disk | 49 ms | 3.522 s | 244 of 244 |
+| Add a field to `GlpkParametersProto` | 1.833 s | 5.377 s | 231 of 244 |
+
+Storing repeated `protoc` arguments once reduced the cached graph from
+176,764 to 133,209 bytes. Warm wall time changed little over 15 alternating
+rounds against `271a0ae` (49.68 to 49.53 ms).
 
 The [configuration benchmark](TRANSITIONS_BENCHMARKS.md) builds ten targets
 from six packages. All 11 products matched across four output trees, including
@@ -522,6 +552,7 @@ With this file in `docs/BUILD`, `fazel build //docs:manual` writes
 | Bzlmod `rules_java` 7.11.1 binaries, libraries and tests with `.java` sources, `deps`, `runtime_deps`, `exports`, `javacopts`, `jvm_flags`, JUnit or a test main, and Java binaries as genrule tools | Other Java toolchains, resources and deploy JARs |
 | `java_import` with upstream `ijar` for compilation and full runtime JARs, `java_plugin` with a processor class, `plugins` and `exported_plugins` | `generates_api` processors and full Starlark `JavaInfo` APIs |
 | `cc_library`, `cc_binary`, `cc_test` with Nix GCC; `include_prefix`, `strip_include_prefix`, `copts`, `--cxxopt`, `-c fastbuild`, `-c opt`, `-c dbg` | Custom C++ toolchains and full C++ rule attributes |
+| `proto_library` descriptor sets, direct import checks, `import_prefix`, `strip_import_prefix` and `cc_proto_library` with Nix protobuf 21.12 | Other proto toolchains, Java/Python proto generation and Starlark `ProtoInfo` APIs |
 | `filegroup`, multi-output `genrule`, `tools`, `cmd_bash`, `$(location)`, `$(execpath)`, `$(rootpath)`, `$(rlocationpath)` | Windows command variants |
 | Shell rules, `test_suite`, `package_group` package patterns, cross-package `config_setting`, `select` and the default Linux exec transition | Nested package groups and other language rulesets |
 
@@ -656,6 +687,7 @@ nix develop -c go test -count=1 -v ./...          # Run tests with verbose outpu
 ./scripts/benchmark.sh --sqlite 3                 # SQLite shell and libraries from the registry
 ./scripts/benchmark.sh --java 3                   # Java tutorial, toolchain and launcher
 ./scripts/benchmark.sh --starlark 3               # Bazel interpreter, JUnit and processor edits
+./scripts/benchmark.sh --proto 3                  # OR-Tools descriptors, C++ and GLPK schema edit
 ./scripts/benchmark.sh --transitions 3            # C++ variants, wrapped test and split transitions
 ./scripts/benchmark.sh --exec 3                   # Target and exec generators
 ./scripts/benchmark.sh --providers 3              # Provider examples and 2,048 libraries
