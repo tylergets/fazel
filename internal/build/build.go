@@ -115,6 +115,16 @@ func Run(targets []string, store cache.Store, opts Options) (Stats, error) {
 	if err := e.schedule(g.Actions, opts.Jobs, &stats); err != nil {
 		return stats, err
 	}
+	for dest, src := range g.Mirrors {
+		in := e.files[src]
+		rel, ok := relativeFile(dest, e.binPrefix)
+		if in == nil || in.producer == nil || e.files[dest] != nil || !ok || !filepath.IsLocal(rel) {
+			return stats, fmt.Errorf("invalid output mirror %s from %s", dest, src)
+		}
+		if err := cache.PublishFile(outputPath(src), outputPath(dest), in.mode); err != nil {
+			return stats, err
+		}
+	}
 	stats.ExecutionUS = time.Since(start).Microseconds()
 	stats.StagedInputs = e.staged.Load()
 	if opts.Command != "build" {

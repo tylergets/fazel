@@ -74,6 +74,7 @@ type action struct {
 }
 
 type graph struct {
+	Mirrors      map[string]string `json:",omitempty"` // additional published paths for shared outputs
 	ExecPrefix   string            `json:",omitempty"`
 	Workspace    string            `json:",omitempty"`
 	Repositories repositories      `json:",omitempty"`
@@ -145,6 +146,7 @@ func (a *analyzer) materializeFiles(files []string) {
 // All configurations write to one topologically ordered graph and share
 // unconfigured repository, directory and compiled Starlark state.
 type analysisState struct {
+	platformJava      *javaToolchain
 	pythonInterpreter string
 	cacheDir          string
 	repos             *resolver
@@ -378,7 +380,7 @@ func analyze(targets []string, store cache.Store, stats *Stats, opts Options) (g
 	if err != nil {
 		return graph{}, err
 	}
-	keyParts := []string{"graph-v31", opts.Mode, opts.Command, os.Getenv("FAZEL_SCRIPT_SHELL"), ignoreDigest}
+	keyParts := []string{"graph-v32", opts.Mode, opts.Command, os.Getenv("FAZEL_SCRIPT_SHELL"), ignoreDigest}
 	if len(opts.Cxxopts) > 0 {
 		keyParts = append(keyParts, cache.Key("cxxopt", opts.Cxxopts))
 	}

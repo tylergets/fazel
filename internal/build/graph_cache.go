@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"slices"
+	"strings"
 )
 
 // Store each shared header set once. Compiler and linker command lines
@@ -49,7 +50,7 @@ func encodeGraph(g graph) ([]byte, error) {
 	}
 	for i := range g.Actions {
 		a := &g.Actions[i]
-		compile := len(a.Args) > 0 && a.Run == nil && (a.Args[0] == "gcc" || a.Args[0] == "ar")
+		compile := len(a.Args) > 0 && a.Run == nil && (a.Args[0] == "gcc" || a.Args[0] == "ar" || strings.HasSuffix(a.Args[0], "/bin/java"))
 		literal := a.Text != nil && len(a.Text.Content) >= largeLiteral
 		if (compile || literal) && record.Commands == nil && record.Literals == nil {
 			record.Actions = slices.Clone(g.Actions)

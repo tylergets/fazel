@@ -20,6 +20,7 @@ const (
 type javaToolchain struct {
 	home, tools, boot string
 	jvm, javac        stringList
+	classes           []string
 }
 
 type javaAttrs struct {
@@ -109,7 +110,7 @@ func javaClasspath(deps []*javaInfo, mode javaPath) []*javaInfo {
 }
 
 // Match the Nix Bazel toolchain: local JDK 21 targeting Java 17. Load the
-// compiler options from the selected rules_java module, once per configuration.
+// compiler options from the selected rules_java module once per build.
 func (a *analyzer) javaToolchain() (*javaToolchain, error) {
 	if a.java != nil {
 		return a.java, nil
@@ -121,6 +122,24 @@ func (a *analyzer) javaToolchain() (*javaToolchain, error) {
 	const repo = "rules_java~"
 	if r.versions[repo] != "7.11.1" || a.cpu() != "k8" {
 		return nil, fmt.Errorf("Java requires rules_java 7.11.1 and the k8 toolchain")
+	}
+	const pkg = "external/" + repo + "/toolchains"
+	base := a.binPrefix() + pkg + "/platformclasspath"
+	dir := base + "_classes"
+	classes := []string{dir + "/DumpPlatformClassPath.class", dir + "/DumpPlatformClassPath$1.class"}
+	// The pinned generator only reads the JDK, independent of compilation
+	// mode or configuration. Share its producers, including the large JAR,
+	// but publish every configuration's files at Bazel's original paths.
+	if tc := a.platformJava; tc != nil {
+		if a.graph.Mirrors == nil {
+			a.graph.Mirrors = make(map[string]string)
+		}
+		for i, class := range classes {
+			a.graph.Mirrors[class] = tc.classes[i]
+		}
+		a.graph.Mirrors[base+".jar"] = tc.boot
+		a.java = tc
+		return tc, nil
 	}
 	if _, err := r.resolve(repo, "rules_java"); err != nil {
 		return nil, err
@@ -137,7 +156,6 @@ func (a *analyzer) javaToolchain() (*javaToolchain, error) {
 	r.imports[repo]["remote_java_tools"] = repoImport{name: javaTools}
 	a.graph.Repositories[javaTools] = &repository{Root: path.Dir(tc.tools)}
 	a.graph.Repositories[javaRuntime] = &repository{Root: tc.home}
-	const pkg = "external/" + repo + "/toolchains"
 	defs, err := a.newLoader(pkg).load(pkg, ":default_java_toolchain.bzl")
 	if err != nil {
 		return nil, err
@@ -151,9 +169,7 @@ func (a *analyzer) javaToolchain() (*javaToolchain, error) {
 	// The bootclasspath is a real upstream generator. Its two class files
 	// and JAR are independently reusable across packages and worktrees.
 	const src = pkg + "/DumpPlatformClassPath.java"
-	base := a.binPrefix() + pkg + "/platformclasspath"
-	dir := base + "_classes"
-	classes := []string{dir + "/DumpPlatformClassPath.class", dir + "/DumpPlatformClassPath$1.class"}
+	tc.classes = classes
 	tc.boot = base + ".jar"
 	a.graph.Sources = append(a.graph.Sources, src, javaStub, javaBin)
 	a.graph.Actions = append(a.graph.Actions,
@@ -168,7 +184,7 @@ func (a *analyzer) javaToolchain() (*javaToolchain, error) {
 			"-cp", dir, "DumpPlatformClassPath", tc.boot, tc.home,
 		}},
 	)
-	a.java = tc
+	a.java, a.platformJava = tc, tc
 	return tc, nil
 }
 

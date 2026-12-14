@@ -19,7 +19,7 @@ func BenchmarkStarlark(b *testing.B) {
   compile 124 distinct Java sources. Test execution is outside the timer.
 - Each edit changes a diagnostic in StarlarkMethodProcessor in a fresh
   checkout with warm disk caches. Its compiler and four consumers must
-  rerun, with 20 other Fazel actions restored. Check all outputs against
+  rerun, with 18 other Fazel actions restored. Check all outputs against
   the edited Bazel build, including the processor implementation JAR.
 `)
 }

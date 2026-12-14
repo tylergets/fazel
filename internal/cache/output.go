@@ -121,8 +121,15 @@ func PublishFile(source, dest string, mode os.FileMode) error {
 	if err := os.MkdirAll(filepath.Dir(dest), 0755); err != nil {
 		return err
 	}
-	if os.Link(source, dest) == nil {
+	if err := os.Link(source, dest); err == nil {
 		return nil
+	} else if os.IsExist(err) {
+		// A configuration mirror may already point at the verified source.
+		if dst, err := os.Lstat(dest); err == nil && dst.Mode() == mode {
+			if src, err := os.Lstat(source); err == nil && os.SameFile(src, dst) {
+				return nil
+			}
+		}
 	}
 	return writeAtomic(dest, mode, func(dst *os.File) error {
 		src, err := os.Open(source)

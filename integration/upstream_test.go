@@ -110,7 +110,7 @@ func (p project) usesJava() bool {
 
 func (p project) actions() int {
 	if p.src == starlarkProject.src {
-		return 25 // 11 compiles, six headers, four launchers, two toolchain pairs
+		return 23 // 11 compiles, six headers, four launchers, one shared toolchain pair
 	}
 	if p.src == javaProject.src {
 		return 4 // compile and run DumpPlatformClassPath, JavaBuilder, launcher
