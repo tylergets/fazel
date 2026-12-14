@@ -21,37 +21,45 @@ func (e *executor) readSources(names []string, jobs int) error {
 		return nil
 	}
 	sources := make([]artifact, len(names))
-	var next, retained atomic.Int64
+	var retained atomic.Int64
+	err := parallelInputs(len(names), min(jobs, 8), func(i int) error {
+		return e.repos.readSource(&sources[i], names[i], &retained)
+	})
+	if err != nil {
+		return err
+	}
+	for i, name := range names {
+		e.files[name] = &sources[i]
+	}
+	return nil
+}
+
+func parallelInputs(count, jobs int, process func(int) error) error {
+	var next atomic.Int64
 	var firstErr error
 	var once sync.Once
 	read := func() {
 		for {
 			i := int(next.Add(1) - 1)
-			if i >= len(names) {
+			if i >= count {
 				return
 			}
-			if err := e.repos.readSource(&sources[i], names[i], &retained); err != nil {
+			if err := process(i); err != nil {
 				once.Do(func() {
 					firstErr = err
-					next.Store(int64(len(names)))
+					next.Store(int64(count))
 				})
 				return
 			}
 		}
 	}
 	var wg sync.WaitGroup
-	for i := 1; i < min(len(names), jobs, 8); i++ {
+	for i := 1; i < min(count, jobs); i++ {
 		wg.Go(read)
 	}
 	read()
 	wg.Wait()
-	if firstErr != nil {
-		return firstErr
-	}
-	for i, name := range names {
-		e.files[name] = &sources[i]
-	}
-	return nil
+	return firstErr
 }
 
 func (repos repositories) readSource(in *artifact, name string, retained *atomic.Int64) error {

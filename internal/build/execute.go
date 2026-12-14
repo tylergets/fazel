@@ -129,34 +129,11 @@ func (e *executor) execute(ctx context.Context, a *action) (bool, error) {
 		}
 		defer os.RemoveAll(dir)
 	}
-	for _, name := range a.inputs {
-		in := e.files[name]
-		if e.local && in.producer != nil && !in.producer.hit {
-			continue // the prerequisite already wrote its output in this tree
-		}
-		write := func() error {
-			p := filepath.Join(dir, name)
-			if err := os.MkdirAll(filepath.Dir(p), 0755); err != nil {
-				return err
-			}
-			e.staged.Add(1)
-			if e.local && in.producer != nil {
-				return in.stageVerified(outputPath(name), p)
-			}
-			if in.producer == nil && in.data == nil {
-				return in.stageVerified(e.repos.sourcePath(name), p)
-			}
-			return os.WriteFile(p, in.data, in.mode)
-		}
-		if e.local {
-			in.stage.Do(func() {
-				in.stageErr = write()
-				in.data = nil // all other consumers use this staged copy
-			})
-			if in.stageErr != nil {
-				return false, in.stageErr
-			}
-		} else if err := write(); err != nil {
+	if err := e.stageInputs(dir, a.Inputs); err != nil {
+		return false, err
+	}
+	if a.headers != nil {
+		if err := e.stageInputs(dir, a.headers.names); err != nil {
 			return false, err
 		}
 	}
@@ -198,6 +175,49 @@ func (e *executor) execute(ctx context.Context, a *action) (bool, error) {
 		e.store.Put(key, encodeOutputs(files))
 	}
 	return false, e.publish(a, files, dir)
+}
+
+func (e *executor) stageInputs(dir string, names []string) error {
+	if e.local && e.stageJobs > 1 && len(names) >= 128 {
+		return parallelInputs(len(names), e.stageJobs, func(i int) error {
+			return e.stageInput(dir, names[i])
+		})
+	}
+	for _, name := range names {
+		if err := e.stageInput(dir, name); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (e *executor) stageInput(dir, name string) error {
+	in := e.files[name]
+	if e.local && in.producer != nil && !in.producer.hit {
+		return nil // the prerequisite already wrote its output in this tree
+	}
+	write := func() error {
+		p := filepath.Join(dir, name)
+		if err := os.MkdirAll(filepath.Dir(p), 0755); err != nil {
+			return err
+		}
+		e.staged.Add(1)
+		if e.local && in.producer != nil {
+			return in.stageVerified(outputPath(name), p)
+		}
+		if in.producer == nil && in.data == nil {
+			return in.stageVerified(e.repos.sourcePath(name), p)
+		}
+		return os.WriteFile(p, in.data, in.mode)
+	}
+	if !e.local {
+		return write()
+	}
+	in.stage.Do(func() {
+		in.stageErr = write()
+		in.data = nil // all other consumers use this staged copy
+	})
+	return in.stageErr
 }
 
 const genruleSetup = "external/bazel_tools/tools/genrule/genrule-setup.sh"

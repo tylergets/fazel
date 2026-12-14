@@ -60,6 +60,7 @@ type executor struct {
 	existing  bool
 	openRoot  func() (*os.File, error)
 	staged    atomic.Int64
+	stageJobs int
 }
 
 // Run builds targets relative to the current workspace.
@@ -88,6 +89,8 @@ func Run(targets []string, store cache.Store, opts Options) (Stats, error) {
 	start = time.Now()
 	e := executor{store: store, local: opts.Strategy == "local", binPrefix: opts.binPrefix(), files: make(map[string]*artifact, len(g.Sources)+len(g.Actions))}
 	e.prepareExecution()
+	// Share spare workers among wide actions without exceeding --jobs.
+	e.stageJobs = min(8, opts.Jobs/max(1, len(g.Actions)))
 	e.repos = g.Repositories
 	// Don't allocate an execution tree at all for a fully warm build.
 	var lease *os.File
