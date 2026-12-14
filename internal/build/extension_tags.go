@@ -36,7 +36,7 @@ func (m *module) usesFile(repo, file string, want label) bool {
 	return err == nil && l == want
 }
 
-func (r *resolver) extensionModules(file label, symbol string, classes *starlark.Dict) (*starlark.List, error) {
+func (r *resolver) extensionModules(file label, symbol string, classes *starlark.Dict) (starlark.StringDict, error) {
 	schemas := map[string]*starlark.Dict{}
 	for _, pair := range classes.Items() {
 		name, ok := starlark.AsString(pair[0])
@@ -48,6 +48,10 @@ func (r *resolver) extensionModules(file label, symbol string, classes *starlark
 		schemas[name] = attrs.(*starlark.Dict)
 	}
 	var modules []starlark.Value
+	// Equal tags can be supplied by different use_extension calls. Keep
+	// provenance by identity, outside the attributes visible to Starlark.
+	dev := make(map[*starlarkstruct.Struct]bool)
+	rootNonDev := false
 	for i, m := range r.modules {
 		repo := ""
 		if i != 0 {
@@ -57,6 +61,9 @@ func (r *resolver) extensionModules(file label, symbol string, classes *starlark
 		for _, use := range m.uses {
 			if use.symbol != symbol || !m.usesFile(repo, use.file, file) {
 				continue
+			}
+			if i == 0 && !use.dev {
+				rootNonDev = true
 			}
 			if tags == nil {
 				tags = starlark.StringDict{}
@@ -76,7 +83,9 @@ func (r *resolver) extensionModules(file label, symbol string, classes *starlark
 				if err != nil {
 					return nil, fmt.Errorf("%s: %w", m.name, err)
 				}
-				if err := tags[tag.name].(*starlark.List).Append(record(tag.name, values)); err != nil {
+				value := record(tag.name, values)
+				dev[value] = use.dev
+				if err := tags[tag.name].(*starlark.List).Append(value); err != nil {
 					return nil, err
 				}
 			}
@@ -90,7 +99,21 @@ func (r *resolver) extensionModules(file label, symbol string, classes *starlark
 	}
 	list := starlark.NewList(modules)
 	list.Freeze()
-	return list, nil
+	return starlark.StringDict{
+		"modules":                            list,
+		"root_module_has_non_dev_dependency": starlark.Bool(rootNonDev),
+		"is_dev_dependency": starlark.NewBuiltin("is_dev_dependency", func(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+			var tag *starlarkstruct.Struct
+			if err := starlark.UnpackArgs(fn.Name(), args, kwargs, "tag", &tag); err != nil {
+				return nil, err
+			}
+			isDev, ok := dev[tag]
+			if !ok {
+				return nil, fmt.Errorf("is_dev_dependency: expected a module extension tag")
+			}
+			return starlark.Bool(isDev), nil
+		}),
+	}, nil
 }
 
 func (r *resolver) repoAttributes(pkg, fn string, schema *starlark.Dict, args starlark.Tuple, kwargs []starlark.Tuple, repository bool) (starlark.StringDict, error) {

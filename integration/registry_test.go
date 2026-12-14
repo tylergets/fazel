@@ -502,6 +502,48 @@ bazel_dep(name="bridge", version="1")`,
 	}
 }
 
+// Identical tags from different use_extension calls retain their dev status.
+func TestExtensionDevDependency(t *testing.T) {
+	s := setup(t)
+	checkout := func(regular bool) string {
+		dir := t.TempDir()
+		module := `module(name = "demo")
+dev = use_extension("//:ext.bzl", "ext", dev_dependency = True)
+dev.tool()
+use_repo(dev, "report")
+`
+		if regular {
+			module += `normal = use_extension("//:ext.bzl", "ext")
+normal.tool()
+`
+		}
+		writeWorkspace(t, dir, map[string]string{
+			"MODULE.bazel": module,
+			"BUILD":        `genrule(name="report", srcs=["@report//:tags"], outs=["out"], cmd="cat $< > $@")`,
+			"ext.bzl": `def _repo(ctx):
+    ctx.file("BUILD", 'exports_files(["tags"])')
+    ctx.file("tags", ctx.attr.value)
+
+_report = repository_rule(implementation=_repo, attrs={"value": attr.string()})
+
+def _impl(ctx):
+    flags = [ctx.is_dev_dependency(tag) for m in ctx.modules for tag in m.tags.tool]
+    _report(name="report", value=str([ctx.root_module_has_non_dev_dependency, flags]))
+
+ext = module_extension(implementation=_impl, tag_classes={"tool": tag_class()})`,
+		})
+		return dir
+	}
+	local := t.TempDir()
+	p := project{name: "extension tags", count: 1}
+	for _, regular := range []bool{true, false} {
+		ref := s.bazel(t, checkout(regular), append(moduleFlags(), "//:report")...)
+		dir := checkout(regular)
+		s.build(t, dir, local, "//:report")
+		compareProducts(t, p.products(t, ref), p.products(t, filepath.Join(dir, "fazel-bin")))
+	}
+}
+
 // A remote graph hit must reconstruct the generated sources for hashing.
 // Both transitive module tags and the generator are analysis inputs.
 func TestExtensionCache(t *testing.T) {
