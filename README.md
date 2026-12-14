@@ -84,12 +84,15 @@ A separate run exercises eight Vitest 3.2.6 targets with `aspect_rules_js`
 installs Vitest from the [npm lockfile](integration/vitest/package-lock.json).
 The `rules_nodejs` and `bazel_lib` extensions generate the toolchain
 registrations. `bazel_lib` 3.7.0 extracts the official Linux x86-64 uutils
-coreutils 0.5.0 release from the offline distdir. The root uses `override_repo`
-for the Nix Node.js runtime.
-This graph needs `flag_alias`, so the test uses Bazel 9.3.3. It runs all
-eight targets with both tools and compares 18 outputs cold and after a
-fresh-workspace restore. That brings the two suites to **28 workloads and
-1,526 products per cache state**.
+coreutils 0.5.0 release from the offline distdir. The SDK build uses the
+official Node.js 22.23.4 archive, including npm, without toolchain overrides.
+The test run uses `override_repo` for a Nix-linked Node.js executable because
+the upstream binary's ELF interpreter is absent in the Nix sandbox.
+
+This graph needs `flag_alias`, so the oracle is Bazel 9.3.3. Both variants
+compare 18 outputs cold, in a fresh workspace and on an empty HTTP cache
+worker. Together with the Bazel 7 suite, that covers **29 workloads and
+1,544 products per cache state**.
 
 Set `USE_BAZEL_VERSION=9.3.3` to select Bazel 9 module names, built-in
 module dependencies and `TARGET_CPU` expansion. Fazel defaults to 7.6.0.
@@ -100,7 +103,7 @@ file reuses 17 of 18 Fazel actions. Switching coreutils versions reruns
 the ten copy actions. Switching back reuses the original analysis and all 18 actions.
 
 ```sh
-nix develop -c go test -count=1 -v -run '^TestVitest$' ./integration
+nix develop -c go test -count=1 -v -run '^TestVitest(SDK)?$' ./integration
 ```
 
 Another test links a consumer against an external RE2 checkout through
@@ -703,7 +706,7 @@ root patch labels with `patch_strip`. Changes to `MODULE.bazel` in those patches
 affect dependency selection. Fazel applies the complete patches and any
 `patch_cmds` after the registry's own patches.
 
-Archives support `.tar`, `.tar.gz`, `.tgz` and `.zip` with regular files and
+Archives support `.tar`, `.tar.gz`, `.tgz`, `.tar.xz`, `.txz` and `.zip` with regular files and
 directories, `strip_prefix` and SHA-256. Tar archives can also contain
 relative file symlinks and directory links to subtrees without symlinks
 inside the stripped repository. Fazel verifies registry overlays
@@ -749,6 +752,9 @@ Up to eight workers hash sources, respecting `--jobs`. Fazel retains up to
 checked again when an action needs a staged copy. On Linux, Fazel caches
 digests of files over 1 MiB in extracted archives locally, checking device,
 inode, size, modification time and change time before reuse.
+Toolchains can expose thousands of optional files. For SDKs extracted by
+repository rules, Fazel hashes just the files needed by requested outputs,
+actions and runtime trees.
 
 Single-output actions stream local cache hits of 64 KiB or more through
 reusable buffers. Cache writes and HTTP transfers use a 1 MiB streaming

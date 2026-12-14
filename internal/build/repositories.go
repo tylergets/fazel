@@ -143,7 +143,7 @@ func (repos repositories) readFile(name string) ([]byte, error) {
 }
 
 func validRepo(name string) bool {
-	return validPath(name) && !strings.ContainsAny(name, "/~")
+	return validPath(name) && !strings.ContainsAny(name, "/~@")
 }
 
 func (g *graph) workspace() (string, error) {

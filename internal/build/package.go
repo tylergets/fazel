@@ -22,9 +22,12 @@ type label struct{ pkg, name string }
 func (l label) String() string { return "//" + l.pkg + ":" + l.name }
 
 var simpleName = regexp.MustCompile(`^[a-zA-Z0-9_./+~-]+$`)
+var scopedPath = regexp.MustCompile(`^[a-zA-Z0-9_./+~@-]+$`)
 
 func validPath(name string) bool {
-	return fs.ValidPath(name) && name != "." && simpleName.MatchString(name)
+	// Scoped npm packages use @ inside a path, after the repository
+	// qualifier (if any) has already been separated from a label.
+	return fs.ValidPath(name) && name != "." && scopedPath.MatchString(name)
 }
 
 func parseLabel(pkg, text string) (label, error) {

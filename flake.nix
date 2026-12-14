@@ -18,7 +18,7 @@
       system = "x86_64-linux";
       pkgs = import nixpkgs { inherit system; };
       tools = with pkgs; [ bash coreutils python3 nodejs ruby stdenv.cc binutils gnused gnugrep gawk findutils ];
-      testTools = with pkgs; [ bazel git patch ] ++ tools;
+      testTools = with pkgs; [ bazel git patch xz ] ++ tools;
       toolPath = pkgs.lib.makeBinPath tools;
       # Nixpkgs rewrites the shebang in Bazel-generated shell scripts to
       # this Bash wrapper. Depend on the wrapper, not the Bazel executable.
@@ -60,6 +60,9 @@
       launcherRelease = "https://github.com/hermeticbuild/hermetic-launcher/releases/download/binaries-20261025";
       distdir = pkgs.linkFarm "bazel-distdir" ([
         javaArchive
+        # Default Linux SDK selected by rules_nodejs 6.7.7.
+        (download "https://nodejs.org/dist/v22.23.4/node-v22.23.4-linux-x64.tar.xz"
+          "sha256-GAW8015oFVWb0uuX20ONP9sOs6XmqXe3wbrcp2M36c4=")
         # bazel_lib 3.7.0's default Linux toolchain and the benchmark edit.
         (download "https://github.com/uutils/coreutils/releases/download/0.5.0/coreutils-0.5.0-x86_64-unknown-linux-musl.tar.gz"
           "sha256-3Dztb6jqY/IGQLTLYQAXxK+o/a9jGMmYFhu69ee/yDA=")
@@ -157,6 +160,7 @@
         MODULE_CPSAT_SRC = proto.cpsat;
         MODULE_JS_SRC = import ./integration/js.nix { inherit pkgs; };
         MODULE_VITEST_SRC = import ./integration/js.nix { inherit pkgs; vitest = true; };
+        MODULE_VITEST_SDK_SRC = import ./integration/js.nix { inherit pkgs; vitest = true; upstreamNode = true; };
         MODULE_DATA_SRC = "${examples}/bzlmod/03-introduce_dependencies_with_module_extension";
         MODULE_SHELL_SRC = "${examples}/bzlmod/04-local_config_and_register_toolchains";
         FAZEL_TOOL_PATH = toolPath;
@@ -216,7 +220,7 @@
         '';
         postInstall = ''
           wrapProgram "$out/bin/fazel" --set FAZEL_TOOL_PATH "${toolPath}" \
-            --prefix PATH : "${pkgs.lib.makeBinPath [ pkgs.patch pkgs.gitMinimal pkgs.bash ]}" \
+            --prefix PATH : "${pkgs.lib.makeBinPath [ pkgs.patch pkgs.gitMinimal pkgs.bash pkgs.xz ]}" \
             --set FAZEL_SCRIPT_SHELL "${env.FAZEL_SCRIPT_SHELL}" \
             --set FAZEL_PYTHON "${env.FAZEL_PYTHON}" \
             --set FAZEL_JAVA_HOME "${env.FAZEL_JAVA_HOME}" \

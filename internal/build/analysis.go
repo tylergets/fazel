@@ -353,6 +353,7 @@ func (a *analyzer) matches(g graph) bool {
 			return false
 		}
 	}
+	a.prefetchGlobDirs(g)
 	for pkg, digest := range g.Packages {
 		f, err := a.lookup(pkg)
 		if err != nil || f.digest != digest {
@@ -431,7 +432,7 @@ func analyze(targets []string, store cache.Store, stats *Stats, opts Options) (g
 	if err != nil {
 		return graph{}, err
 	}
-	keyParts := []string{"graph-v43", runtime.GOOS, runtime.GOARCH, version, opts.Mode, opts.Command, os.Getenv("FAZEL_SCRIPT_SHELL"), ignoreDigest}
+	keyParts := []string{"graph-v44", runtime.GOOS, runtime.GOARCH, version, opts.Mode, opts.Command, os.Getenv("FAZEL_SCRIPT_SHELL"), ignoreDigest}
 	// Worktrees often build identical labels with different SDK versions.
 	// Keep their analysis records side by side rather than overwriting the
 	// last graph whenever a checkout changes the root module.
@@ -457,6 +458,7 @@ func analyze(targets []string, store cache.Store, stats *Stats, opts Options) (g
 			return hit, nil
 		}
 	}
+	var requested []string
 	for _, root := range roots {
 		f, err := a.load(root.pkg)
 		if err != nil {
@@ -482,7 +484,10 @@ func analyze(targets []string, store cache.Store, stats *Stats, opts Options) (g
 			if err != nil {
 				return graph{}, fmt.Errorf("%s: %w", l, err)
 			}
-			a.materialize(t)
+			files := a.materialize(t)
+			if len(a.graph.Repositories) != 0 {
+				requested = append(requested, files...)
+			}
 			if opts.Command == "test" && (f.rules[name] == nil || !f.rules[name].isTest()) {
 				continue
 			}
@@ -496,6 +501,7 @@ func analyze(targets []string, store cache.Store, stats *Stats, opts Options) (g
 	if a.exec != nil || len(a.configs) > 1 {
 		a.graph.Sources = unique(a.graph.Sources)
 	}
+	a.graph.trimSDKInputs(requested)
 	stats.BuildEvaluations = a.evaluations
 	data, err := encodeGraph(a.graph)
 	if err != nil {
@@ -503,6 +509,48 @@ func analyze(targets []string, store cache.Store, stats *Stats, opts Options) (g
 	}
 	store.Put(key, data)
 	return a.graph, nil
+}
+
+// An SDK provider can advertise an entire package manager, even if a
+// consumer only asks for the runtime. The repository is already verified;
+// hash only members needed by a requested target, action or runfiles tree.
+func (g *graph) trimSDKInputs(requested []string) {
+	if len(g.Repositories) == 0 {
+		return
+	}
+	var unused map[string]bool
+	for _, name := range g.Sources {
+		repo, _ := splitRepository(name)
+		if r := g.Repositories[repo]; r != nil && r.Archive != nil && len(r.Archive.Files) != 0 {
+			if unused == nil {
+				unused = make(map[string]bool)
+			}
+			unused[name] = true
+		}
+	}
+	if len(unused) == 0 {
+		return
+	}
+	keep := func(names []string) {
+		for _, name := range names {
+			delete(unused, name)
+		}
+	}
+	keep(requested)
+	keep(g.Programs)
+	for _, files := range g.Runfiles {
+		keep(files)
+	}
+	headers := make(map[*compileHeaders]bool)
+	for i := range g.Actions {
+		act := &g.Actions[i]
+		keep(act.Inputs)
+		if act.headers != nil && !headers[act.headers] {
+			keep(act.headers.names)
+			headers[act.headers] = true
+		}
+	}
+	g.Sources = slices.DeleteFunc(g.Sources, func(name string) bool { return unused[name] })
 }
 
 func (a *analyzer) load(pkg string) (*packageFile, error) {

@@ -1,4 +1,4 @@
-{ pkgs, vitest ? false }:
+{ pkgs, vitest ? false, upstreamNode ? false }:
 
 let
   runner = pkgs.importNpmLock.buildNodeModules {
@@ -9,8 +9,8 @@ let
   tools = if vitest then "nix_tools" else ".";
 in
 
-# Register Nix tools with the upstream rules rather than downloading a
-# second Node.js SDK. The Nix build sandbox has no /usr/bin/env.
+# Test execution inside the Nix sandbox needs a Nix-linked Node binary.
+# The SDK build variant leaves both upstream toolchains intact.
 pkgs.runCommand "fazel-rules-js" {} (''
   mkdir -p "$out/src"
   cd "$out"
@@ -23,11 +23,12 @@ pkgs.runCommand "fazel-rules-js" {} (''
   bazel_dep(name = "aspect_bazel_lib", version = "2.22.5")
   bazel_dep(name = "protobuf", version = "36.2")
   bazel_dep(name = "rules_python", version = "2.5.2")
+  ${pkgs.lib.optionalString (!upstreamNode) ''
   bazel_dep(name = "nix_tools")
   local_path_override(module_name = "nix_tools", path = "nix_tools")
-  # Use the Nix Node runtime and bazel_lib's published coreutils release.
   node = use_extension("@rules_nodejs//nodejs:extensions.bzl", "node")
   override_repo(node, nodejs_linux_amd64 = "nix_tools")
+  ''}
   tools = use_extension("@libtools//lib:extensions.bzl", "toolchains")
   tools.coreutils(version = "0.5.0")
   '' else ''
@@ -60,6 +61,7 @@ pkgs.runCommand "fazel-rules-js" {} (''
   cat > BUILD <<'EOF'
   load("@aspect_rules_js//js:defs.bzl", "js_library", "js_test")
   EOF
+  ${pkgs.lib.optionalString (!upstreamNode) ''
   ${pkgs.lib.optionalString vitest ''
   mkdir nix_tools
   cat > nix_tools/MODULE.bazel <<'EOF'
@@ -89,6 +91,7 @@ pkgs.runCommand "fazel-rules-js" {} (''
   exec ${pkgs.nodejs}/bin/npm "$@"
   EOF
   chmod +x ${tools}/npm
+  ''}
   cat >> BUILD <<'EOF'
   exports_files(["bash.patch"])
   js_library(name = "lib", srcs = ["src/total.js"])

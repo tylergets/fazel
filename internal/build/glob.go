@@ -16,6 +16,67 @@ type globRecord struct {
 	Directories      bool `json:",omitempty"`
 }
 
+// A recursive SDK glob can visit thousands of non-packages. Read their
+// directories concurrently on a graph hit, using each listing for both
+// package boundary checks and glob validation. The normal walk still
+// discovers new directories and checks any newly added BUILD files.
+func (a *analyzer) prefetchGlobDirs(g graph) {
+	if len(g.Packages) < 64 || len(g.Globs) == 0 || a.opts.Jobs < 2 {
+		return
+	}
+	recursive := make(map[string]bool)
+	for _, pattern := range g.Globs {
+		repo, _ := splitRepository(pattern.Pkg)
+		if r := g.Repositories[repo]; r == nil || r.Archive == nil {
+			continue
+		}
+		for _, include := range pattern.Include {
+			if strings.Contains(include, "**") {
+				recursive[pattern.Pkg] = true
+				break
+			}
+		}
+	}
+	if len(recursive) == 0 {
+		return
+	}
+	var dirs []string
+	for pkg, digest := range g.Packages {
+		if digest != "" || a.files[pkg] != nil || !strings.HasPrefix(pkg, "external/") {
+			continue
+		}
+		for parent := path.Dir(pkg); parent != "."; parent = path.Dir(parent) {
+			if recursive[parent] {
+				dirs = append(dirs, pkg)
+				break
+			}
+		}
+	}
+	if len(dirs) < 32 {
+		return
+	}
+	listings := make([][]fs.DirEntry, len(dirs))
+	parallelInputs(len(dirs), min(a.opts.Jobs, 8), func(i int) error {
+		entries, err := os.ReadDir(g.Repositories.sourcePath(dirs[i]))
+		if err == nil {
+			listings[i] = entries
+		}
+		return nil
+	})
+	if a.listings == nil {
+		a.listings = make(map[string][]fs.DirEntry, len(dirs))
+	}
+	for i, entries := range listings {
+		if entries == nil {
+			continue
+		}
+		a.listings[dirs[i]] = entries
+		if !slices.ContainsFunc(entries, func(e fs.DirEntry) bool { return e.Name() == "BUILD" || e.Name() == "BUILD.bazel" }) {
+			a.files[dirs[i]] = &packageFile{}
+		}
+	}
+}
+
 // Match ** as whole path segments, including zero directories.
 func match(pattern, name string) bool {
 	part, rest, more := strings.Cut(pattern, "/")

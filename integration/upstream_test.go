@@ -608,6 +608,8 @@ var vitestProject = func() project {
 	return p
 }()
 
+var vitestSDKProject = project{"rules_js 3.6.1 + Vitest 3.2.6 + Node SDK", "MODULE_VITEST_SDK_SRC", vitestProject.targets, 18}
+
 // rules_python's flag_alias and Protobuf 36.2 require a newer oracle.
 func bazel9Args(root, command string, flags ...string) []string {
 	args := append(bazelStartup(root), "--batch", command, "--spawn_strategy=local",
@@ -621,11 +623,19 @@ func bazel9Args(root, command string, flags ...string) []string {
 }
 
 func TestVitest(t *testing.T) {
+	checkVitest(t, vitestProject, "test")
+}
+
+func TestVitestSDK(t *testing.T) {
+	// The upstream ELF interpreter is absent inside the Nix build sandbox.
+	checkVitest(t, vitestSDKProject, "build")
+}
+
+func checkVitest(t *testing.T, p project, command string) {
 	s := setup(t)
 	t.Setenv("USE_BAZEL_VERSION", "9.3.3")
-	p := vitestProject
 	oracle := p.checkout(t)
-	args := bazel9Args(t.TempDir(), "test", "--test_output=errors", "--nocache_test_results", "--jobs=8")
+	args := bazel9Args(t.TempDir(), command, "--test_output=errors", "--nocache_test_results", "--jobs=8")
 	run(t, oracle, os.Getenv("BAZEL_9"), append(args, p.targets...)...)
 	want := p.products(t, filepath.Join(oracle, "bazel-bin"))
 	local := t.TempDir()
@@ -660,6 +670,9 @@ func TestVitest(t *testing.T) {
 	compareProducts(t, want, p.products(t, filepath.Join(other, "fazel-bin")))
 	if st := s.build(t, dir, local, p.targets...); !st.Hit || st.Restored != p.actions() {
 		t.Fatalf("original coreutils: %+v", st)
+	}
+	if command == "build" {
+		return
 	}
 	log := run(t, dir, s.binary, append([]string{"test", "--jobs=8", "--cache-dir", local}, p.targets...)...)
 	for i := range p.targets {
@@ -738,9 +751,11 @@ func BenchmarkUpstream(b *testing.B) {
 }
 
 func BenchmarkVitest(b *testing.B) {
-	benchmarkProjects(b, []project{vitestProject}, `- Both tools build eight js_test targets with the upstream rules_js 3.6.1
+	benchmarkProjects(b, []project{vitestProject, vitestSDKProject}, `- Both tools build eight js_test targets with the upstream rules_js 3.6.1
   rules and lockfile-pinned Vitest. The rules_nodejs and bazel_lib extensions
-  register toolchains. The root overrides Node.js with the Nix runtime.
+  register toolchains. The first fixture uses the Nix Node.js runtime.
+  The Node SDK variant uses the official Node.js 22.23.4 Linux archive,
+  including npm and headers, without any toolchain repository overrides.
   bazel_lib extracts the official uutils coreutils 0.5.0 Linux x86-64 archive.
   The fixture patches launcher shebangs for the Nix sandbox. Bazel 9.3.3
   runs in batch mode with local execution and a fresh output base. Bazel
@@ -861,7 +876,7 @@ func BenchmarkExec(b *testing.B) {
 func benchmarkProjects(b *testing.B, projects []project, scope string) {
 	s := setup(b)
 	bazel, version := "bazel", "7.6.0"
-	modern := len(projects) == 1 && projects[0].src == vitestProject.src
+	modern := projects[0].src == vitestProject.src
 	if modern {
 		bazel, version = os.Getenv("BAZEL_9"), "9.3.3"
 	}
@@ -880,7 +895,7 @@ func benchmarkProjects(b *testing.B, projects []project, scope string) {
 		reanalyze bool
 	}
 	tiers := []buildTier{{name: "Cold", reanalyze: true}, {name: "Warm disk"}}
-	if len(projects) == 1 {
+	if len(projects) == 1 || modern {
 		switch projects[0].src {
 		case vitestProject.src:
 			tiers = append(tiers, buildTier{name: "Test source edit", edit: editVitest, rerun: 1, changed: true},

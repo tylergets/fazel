@@ -25,7 +25,7 @@ import (
 
 type archiveSource struct {
 	File, SHA256, Prefix string
-	Zip                  bool `json:",omitempty"`
+	Format               string `json:",omitempty"`
 	PatchStrip           int
 	Patches              [][]byte            `json:",omitempty"`
 	Overlay              map[string][]byte   `json:",omitempty"`
@@ -70,9 +70,8 @@ func pinnedArchive(raw, digest, integrity, prefix, format string) (*archiveSourc
 		return nil, err
 	}
 	switch format {
-	case "zip":
-		source.Zip = true
-	case "", "tar.gz", "tgz":
+	case "", "zip", "tar", "tar.gz", "tgz", "tar.xz", "txz":
+		source.Format = format
 	default:
 		return nil, fmt.Errorf("unsupported archive type %q", format)
 	}
@@ -270,7 +269,7 @@ func (r *repository) extractArchive(jobs int) error {
 	sum := sha256.New()
 	stream := io.TeeReader(f, sum)
 	var extractErr error
-	if src.Zip || strings.HasSuffix(src.File, ".zip") {
+	if src.Format == "zip" || src.Format == "" && strings.HasSuffix(src.File, ".zip") {
 		extractErr = src.extractZip(stream, dest)
 	} else {
 		info, err := f.Stat()
@@ -446,8 +445,36 @@ func writeMember(parent *os.Root, name string, mode os.FileMode, src io.Reader, 
 }
 
 func (s *archiveSource) extract(stream io.Reader, dir string, pipeline bool) error {
+	name := s.File
+	if s.Format != "" {
+		name = "." + s.Format
+	}
 	switch {
-	case strings.HasSuffix(s.File, ".tar.gz"), strings.HasSuffix(s.File, ".tgz"):
+	case strings.HasSuffix(name, ".tar.xz"), strings.HasSuffix(name, ".txz"):
+		// Feed decompressed bytes through the same confined tar reader.
+		// Wait for the XZ checksum and for the stdin copier to finish
+		// hashing compressed input, including on early tar errors.
+		cmd := exec.Command("xz", "--decompress", "--stdout", "--format=xz", "--memlimit-decompress=256MiB")
+		var stderr bytes.Buffer
+		cmd.Env, cmd.Stdin, cmd.Stderr = []string{}, stream, &stderr
+		out, err := cmd.StdoutPipe()
+		if err != nil {
+			return err
+		}
+		if err := cmd.Start(); err != nil {
+			return err
+		}
+		extractErr := s.extractTar(bufio.NewReaderSize(out, 64<<10), dir)
+		out.Close()
+		err = cmd.Wait()
+		if extractErr != nil {
+			return extractErr
+		}
+		if err != nil {
+			return fmt.Errorf("xz %s: %w: %s", s.File, err, &stderr)
+		}
+		return nil
+	case strings.HasSuffix(name, ".tar.gz"), strings.HasSuffix(name, ".tgz"):
 		gz, err := gzip.NewReader(stream)
 		if err != nil {
 			return err
@@ -475,10 +502,14 @@ func (s *archiveSource) extract(stream io.Reader, dir string, pipeline bool) err
 			}()
 			stream = bufio.NewReaderSize(r, block)
 		}
-	case strings.HasSuffix(s.File, ".tar"):
+	case strings.HasSuffix(name, ".tar"):
 	default:
 		return fmt.Errorf("unsupported archive type: %s", s.File)
 	}
+	return s.extractTar(stream, dir)
+}
+
+func (s *archiveSource) extractTar(stream io.Reader, dir string) error {
 	root, err := os.OpenRoot(dir)
 	if err != nil {
 		return err
