@@ -67,12 +67,14 @@ head "$demo/flatbuffers/fazel-bin/monster_test_generated.h"
 
 The [upstream tests](integration/upstream_test.go) check SHA-256 and executable
 bits against Bazel 7.6.0 with `--dynamic_mode=off`, both cold and after restoring
-from a shared disk cache. They compare all 29 root products of RE2 2022-06-01
-and all seven compiled products of Brotli 1.1.0. Brotli's unrelated `dictionary`
+from a shared disk cache. They compare all 29 root products and 53 objects of
+RE2 2022-06-01, plus seven products and 32 objects of Brotli 1.1.0.
+Brotli's unrelated `dictionary`
 filegroup references an absent file, so both tools build the five C targets
 explicitly. The tests run RE2's `re2_test` and compare Brotli compression output.
 Another test links a consumer against an external RE2 checkout through
-`local_repository`, compares the executable with Bazel and runs it.
+`local_repository`, compares the executable and all 23 objects with Bazel
+and runs the program.
 
 RE2 2023-09-01 adds [registry dependencies](REGISTRY_BENCHMARKS.md). The
 original `MODULE.bazel` requests Abseil and GoogleTest. Fazel resolves their
@@ -123,6 +125,18 @@ dependencies using mandatory and optional providers.
 cat "$demo/generator/fazel-bin/depsets/d.out"
 ```
 
+In the same workspace, `rules_cc` 0.0.9 builds a program from a generated
+C++ source. The other commands run a random haiku generator, two programs
+that read runfiles and a custom line-length test:
+
+```sh
+(cd "$demo/generator" && "$fazel" run //expand_template:hello)
+(cd "$demo/generator" && "$fazel" run //executable:bazel_haikus)
+(cd "$demo/generator" && "$fazel" run //runfiles:e)
+(cd "$demo/generator" && "$fazel" run //runfiles:bin)
+(cd "$demo/generator" && "$fazel" test //test_rule:80columns)
+```
+
 Two unmodified [Bzlmod examples](https://github.com/bazelbuild/examples/tree/c511c5d8659148c4d6ef715f24864c90cc25a6ab/bzlmod)
 use their own `MODULE.bazel` files. One imports two checksummed CSV files
 through module extensions, a local module and a repository alias. The other
@@ -157,6 +171,12 @@ These are three-run medians at `2824988` in fresh workspaces, with Bazel
 | --- | ---: | ---: | ---: | ---: |
 | FlatBuffers | 14.893 s | 18.496 s | 26 ms | 3.353 s |
 | Python enum generator and consumers | 331 ms | 3.870 s | 5 ms | 3.613 s |
+
+The [executable and test rules benchmark](RUNTIME_BENCHMARKS.md) builds
+the five targets above in one invocation. Across three rounds at `895c50b`,
+all nine artifacts matched. Median build time was **263 ms cold and 6 ms
+warm** with Fazel, versus **3.655 s and 3.446 s** with Bazel in batch mode.
+These timings exclude running the programs.
 
 The [provider benchmarks](PROVIDERS_BENCHMARKS.md) took **127 ms cold and
 6 ms warm** for the three upstream examples. A separate synthetic graph
@@ -272,16 +292,18 @@ With this file in `docs/BUILD`, `fazel build //docs:manual` writes
 | `bazel_dep`, local registry version selection, `local_path_override`, `use_extension`, `use_repo` and offline `http_file` | Multiple compatibility levels, version overrides and extension tags |
 | Explicit `register_toolchains` labels, Linux x86-64 constraints, `ToolchainInfo` and `ctx.toolchains` | Toolchain patterns and cross-compilation |
 | Custom `rule` implementations with label, output, string and integer attributes, custom `provider` fields, `DefaultInfo(files=…)` and transitive file depsets | Applying aspects, provider initializers, non-file depsets and orders other than default and postorder |
+| Starlark `executable` and `test` rules, `ctx.outputs.executable`, `DefaultInfo(executable=…, runfiles=…)`, `ctx.runfiles(files=…, transitive_files=…)` and `ctx.expand_location` with explicit targets | Runfiles symlink maps, `runfiles.merge` and full test attributes |
 | `ctx.actions.write`, `expand_template`, `declare_file`, `run_shell`, `run`, `args().add` and `add_all` | Parameter files, tree artifacts and full action APIs |
 | Native `py_binary`, `py_library` and `py_test` with local Python 3, Bazel 7's launcher and the `rules_python` 0.25.0 `py_binary` macro | Custom Python runtimes, zip launchers and full `rules_python` support |
 | `cc_library`, `cc_binary`, `cc_test` with Nix GCC; `include_prefix`, `strip_include_prefix`, `copts`, `--cxxopt`, `-c fastbuild`, `-c opt`, `-c dbg` | Custom C++ toolchains and full C++ rule attributes |
 | `filegroup`, multi-output `genrule`, `tools`, `cmd_bash`, `$(location)`, `$(execpath)`, `$(rootpath)`, `$(rlocationpath)` | Complete Make variable expansion |
 | Shell rules, `test_suite`, cross-package `config_setting`, `select` and the default Linux exec transition | Custom transitions, package groups and other language rulesets |
 
-`run` and `test` create a temporary runfiles tree. External sources and
+`run` and `test` start programs in the workspace directory of a temporary
+runfiles tree. Pass absolute paths for files outside the tree. External sources and
 generated files appear next to the main repository under their canonical
 repository names. Use `$(rlocationpath …)` for paths relative to `RUNFILES_DIR`.
-Tests start in its workspace directory with `TEST_SRCDIR`, `TEST_WORKSPACE`
+Tests have `TEST_SRCDIR`, `TEST_WORKSPACE`
 and `TEST_TMPDIR` set. Declare runtime files with `data` and shell libraries
 with `deps`. Fazel uses `_main` for projects with `MODULE.bazel` and reads
 literal `workspace(name = "...")` declarations in legacy projects.
@@ -381,6 +403,7 @@ nix develop -c go test -count=1 -v ./...          # Run tests with verbose outpu
 ./scripts/benchmark.sh --logging 3                # glog and gflags only
 ./scripts/benchmark.sh --exec 3                   # Target and exec generators
 ./scripts/benchmark.sh --providers 3              # Provider examples and 2,048 libraries
+./scripts/benchmark.sh --runtime 3                # Custom executables, tests and rules_cc
 nix develop -c go test -run '^$' -bench '^BenchmarkMemory$' -benchtime=3x ./integration
 nix develop -c go test -run '^$' -bench '^BenchmarkSources$' -benchtime=5x ./integration
 ```
