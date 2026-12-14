@@ -12,9 +12,10 @@ import (
 // Keep rule implementation functions in analysis only. The reusable graph
 // contains ordinary actions with fully resolved, workspace-relative paths.
 type customRule struct {
-	impl            starlark.Callable
-	values          starlark.StringDict
-	inputs, outputs map[string]string
+	impl    starlark.Callable
+	values  starlark.StringDict
+	inputs  map[string]string
+	outputs map[string][]string
 }
 
 func record(kind string, fields starlark.StringDict) *starlarkstruct.Struct {
@@ -23,7 +24,7 @@ func record(kind string, fields starlark.StringDict) *starlarkstruct.Struct {
 
 var attributes = func() starlark.Value {
 	fields := starlark.StringDict{}
-	for _, kind := range []string{"label", "string", "string_dict", "output"} {
+	for _, kind := range []string{"label", "string", "string_dict", "output", "output_list"} {
 		fields[kind] = starlark.NewBuiltin(kind, func(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 			var doc string
 			var mandatory, single bool
@@ -32,7 +33,7 @@ var attributes = func() starlark.Value {
 			if kind == "label" {
 				params = append(params, "allow_single_file?", &single)
 			}
-			if kind != "output" {
+			if kind != "output" && kind != "output_list" {
 				params = append(params, "default?", &def)
 			}
 			if err := starlark.UnpackArgs("attr."+kind, args, kwargs, params...); err != nil {
@@ -47,6 +48,8 @@ var attributes = func() starlark.Value {
 					def = starlark.String("")
 				case "string_dict":
 					def = starlark.NewDict(0)
+				case "output_list":
+					def = starlark.NewList(nil)
 				default:
 					def = starlark.None
 				}
@@ -89,7 +92,7 @@ func (p *loader) defineRule(_ *starlark.Thread, _ *starlark.Builtin, args starla
 		if len(args) != 0 {
 			return nil, fmt.Errorf("rules require named arguments")
 		}
-		c := &customRule{impl: impl, values: starlark.StringDict{}, inputs: map[string]string{}, outputs: map[string]string{}}
+		c := &customRule{impl: impl, values: starlark.StringDict{}, inputs: map[string]string{}, outputs: map[string][]string{}}
 		r := &rule{kind: "custom", custom: c, visibility: p.visibility}
 		var testonly starlark.Value
 		params := []any{"name", &r.name, "visibility??", &r.visibility, "tags?", &r.tags, "testonly?", &testonly}
@@ -107,36 +110,50 @@ func (p *loader) defineRule(_ *starlark.Thread, _ *starlark.Builtin, args starla
 			if val == nil {
 				return nil, fmt.Errorf("missing attribute %s", name)
 			}
-			if val != starlark.None {
-				if f.kind == "string_dict" {
-					dict, ok := val.(*starlark.Dict)
-					if !ok {
-						return nil, fmt.Errorf("%s must be a dictionary", name)
-					}
-					for _, item := range dict.Items() {
-						if item[0].Type() != "string" || item[1].Type() != "string" {
-							return nil, fmt.Errorf("%s must map strings to strings", name)
-						}
-					}
-				} else {
-					text, ok := starlark.AsString(val)
-					if !ok {
-						return nil, fmt.Errorf("%s must be a string", name)
-					}
-					switch f.kind {
-					case "label":
-						c.inputs[name] = text
-					case "output":
-						out, err := p.a.parseLabel(p.pkg, text)
-						if err != nil || out.pkg != p.pkg {
-							return nil, fmt.Errorf("invalid output label %q", text)
-						}
-						c.outputs[name] = out.name
-						r.outs = append(r.outs, out.name)
+			c.values[name] = val
+			if val == starlark.None {
+				continue
+			}
+			switch f.kind {
+			case "string_dict":
+				dict, ok := val.(*starlark.Dict)
+				if !ok {
+					return nil, fmt.Errorf("%s must be a dictionary", name)
+				}
+				for _, item := range dict.Items() {
+					if item[0].Type() != "string" || item[1].Type() != "string" {
+						return nil, fmt.Errorf("%s must map strings to strings", name)
 					}
 				}
+			case "string", "label":
+				text, ok := starlark.AsString(val)
+				if !ok {
+					return nil, fmt.Errorf("%s must be a string", name)
+				}
+				if f.kind == "label" {
+					c.inputs[name] = text
+				}
+			case "output", "output_list":
+				var names stringList
+				if f.kind == "output" {
+					text, ok := starlark.AsString(val)
+					if !ok {
+						return nil, fmt.Errorf("%s must be an output label", name)
+					}
+					names = stringList{text}
+				} else if err := names.Unpack(val); err != nil {
+					return nil, err
+				}
+				c.outputs[name] = make([]string, 0, len(names))
+				for _, text := range names {
+					out, err := p.a.parseLabel(p.pkg, text)
+					if err != nil || out.pkg != p.pkg {
+						return nil, fmt.Errorf("invalid output label %q", text)
+					}
+					c.outputs[name] = append(c.outputs[name], out.name)
+					r.outs = append(r.outs, out.name)
+				}
 			}
-			c.values[name] = val
 		}
 		if err := p.add(r.name, r); err != nil {
 			return nil, err
@@ -159,11 +176,8 @@ func (a *analyzer) resolveCustom(l label, r *rule) (target, error) {
 	c := r.custom
 	c.values.Freeze()
 	inputs, outputs := starlark.StringDict{}, starlark.StringDict{}
-	sourceFiles := map[*starlarkstruct.Struct]string{}
-	pending := map[*starlarkstruct.Struct]string{}
-	file := func(name string) *starlarkstruct.Struct {
-		return record("File", starlark.StringDict{"path": starlark.String(name), "short_path": starlark.String(strings.TrimPrefix(name, a.opts.binPrefix())), "basename": starlark.String(path.Base(name))})
-	}
+	actions := ruleActions{analyzer: a, owner: l, producers: map[string]*action{}, available: map[*ruleFile]bool{}}
+	t := target{producers: actions.producers}
 	for _, key := range c.values.Keys() {
 		if text, ok := c.inputs[key]; ok {
 			dep, err := a.parseLabel(l.pkg, text)
@@ -178,77 +192,90 @@ func (a *analyzer) resolveCustom(l label, r *rule) (target, error) {
 			if len(t.files) != 1 {
 				return target{}, fmt.Errorf("%s requires a single input", key)
 			}
-			f := file(t.files[0])
+			f := &ruleFile{t.files[0], strings.TrimPrefix(t.files[0], a.opts.binPrefix())}
 			inputs[key] = f
-			sourceFiles[f] = t.files[0]
+			actions.available[f] = true
 		}
-		if out, ok := c.outputs[key]; ok {
-			if err := a.checkBoundary(label{l.pkg, out}); err != nil {
-				return target{}, err
+		if names, ok := c.outputs[key]; ok {
+			var files []starlark.Value
+			for _, out := range names {
+				f, err := actions.declare(out)
+				if err != nil {
+					return target{}, err
+				}
+				files = append(files, f)
 			}
-			name := a.opts.binPrefix() + path.Join(l.pkg, out)
-			f := file(name)
-			outputs[key] = f
-			pending[f] = name
+			if _, list := c.values[key].(*starlark.List); list {
+				outputs[key] = starlark.NewList(files)
+			} else {
+				outputs[key] = files[0]
+			}
 		}
 	}
-	register := func(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
-		var output, template *starlarkstruct.Struct
-		var executable bool
-		var substitutions *starlark.Dict
-		act := action{Text: new(textAction)}
-		params := []any{}
-		if fn.Name() == "write" {
-			params = append(params, "output", &output, "content", &act.Text.Content)
-		} else {
-			params = append(params, "template", &template, "output", &output, "substitutions", &substitutions)
-		}
-		params = append(params, "is_executable?", &executable)
-		if err := starlark.UnpackArgs(fn.Name(), args, kwargs, params...); err != nil {
-			return nil, err
-		}
-		name, ok := pending[output]
-		if !ok {
-			return nil, fmt.Errorf("undeclared or duplicate output")
-		}
-		act.Outputs = []string{name}
-		if template != nil {
-			src, ok := sourceFiles[template]
-			if !ok {
-				return nil, fmt.Errorf("undeclared template")
-			}
-			act.Inputs = []string{src}
-			for _, pair := range substitutions.Items() {
-				k, keyOK := starlark.AsString(pair[0])
-				v, valOK := starlark.AsString(pair[1])
-				if !keyOK || !valOK {
-					return nil, fmt.Errorf("expected string substitutions")
-				}
-				act.Text.Substitutions = append(act.Text.Substitutions, [2]string{k, v})
-			}
-		}
-		delete(pending, output)
-		a.graph.Actions = append(a.graph.Actions, act)
-		return starlark.None, nil
+	for _, name := range r.outs {
+		t.files = append(t.files, a.opts.binPrefix()+path.Join(l.pkg, name))
 	}
 	c.values["name"] = starlark.String(l.name)
+	outputs.Freeze()
 	ctx := record("ctx", starlark.StringDict{
 		"attr": record("attr", c.values), "file": record("file", inputs), "outputs": record("outputs", outputs),
-		"actions": record("actions", starlark.StringDict{"write": starlark.NewBuiltin("write", register), "expand_template": starlark.NewBuiltin("expand_template", register)}),
+		"label":   record("Label", starlark.StringDict{"name": starlark.String(l.name), "package": starlark.String(l.pkg)}),
+		"actions": actions.builtins(),
 	})
 	result, err := starlark.Call(&starlark.Thread{Name: l.String()}, c.impl, starlark.Tuple{ctx}, nil)
 	if err != nil {
 		return target{}, err
 	}
+	for name, producer := range t.producers {
+		if producer == nil {
+			return target{}, fmt.Errorf("no action produces %s", name)
+		}
+	}
 	if result != starlark.None {
-		return target{}, fmt.Errorf("custom providers are unsupported")
-	}
-	if len(pending) > 0 {
-		return target{}, fmt.Errorf("unproduced output in %s", l)
-	}
-	var t target
-	for _, name := range r.outs {
-		t.files = append(t.files, a.opts.binPrefix()+path.Join(l.pkg, name))
+		if list, ok := result.(*starlark.List); ok && list.Len() == 1 {
+			result = list.Index(0)
+		}
+		info, ok := result.(*starlarkstruct.Struct)
+		if !ok || info.Constructor() != starlark.String("DefaultInfo") {
+			return target{}, fmt.Errorf("expected DefaultInfo")
+		}
+		files, _ := info.Attr("files")
+		t.files, err = actions.inputPaths(files.(starlark.Tuple))
+		if err != nil {
+			return target{}, err
+		}
 	}
 	return t, nil
+}
+
+func (s *ruleActions) text(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+	var output, template *ruleFile
+	var executable bool
+	var substitutions *starlark.Dict
+	act := action{Text: new(textAction)}
+	params := []any{}
+	if fn.Name() == "write" {
+		params = append(params, "output", &output, "content", &act.Text.Content)
+	} else {
+		params = append(params, "template", &template, "output", &output, "substitutions", &substitutions)
+	}
+	params = append(params, "is_executable?", &executable)
+	if err := starlark.UnpackArgs(fn.Name(), args, kwargs, params...); err != nil {
+		return nil, err
+	}
+	if template != nil {
+		if !s.available[template] {
+			return nil, fmt.Errorf("undeclared template")
+		}
+		act.Inputs = []string{template.name}
+		for _, pair := range substitutions.Items() {
+			k, keyOK := starlark.AsString(pair[0])
+			v, valOK := starlark.AsString(pair[1])
+			if !keyOK || !valOK {
+				return nil, fmt.Errorf("expected string substitutions")
+			}
+			act.Text.Substitutions = append(act.Text.Substitutions, [2]string{k, v})
+		}
+	}
+	return starlark.None, s.register(&act, starlark.Tuple{output})
 }

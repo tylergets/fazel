@@ -44,10 +44,35 @@ type packageFile struct {
 }
 
 type target struct {
-	files    []string
-	programs []string
-	runfiles []string
-	cc       *ccInfo
+	files     []string
+	programs  []string
+	runfiles  []string
+	cc        *ccInfo
+	producers map[string]*action
+}
+
+// Starlark rules can define separate actions for default and optional
+// outputs. Walk only the requested producers, once per action.
+func (a *analyzer) materialize(t target) {
+	if t.cc != nil {
+		a.graph.Actions = append(a.graph.Actions, t.cc.outputs...)
+		t.cc.outputs = nil
+	}
+	if t.producers != nil {
+		a.materializeFiles(t.producers, t.files)
+	}
+}
+
+func (a *analyzer) materializeFiles(producers map[string]*action, files []string) {
+	for _, name := range files {
+		if act := producers[name]; act != nil {
+			for _, out := range act.Outputs {
+				delete(producers, out)
+			}
+			a.materializeFiles(producers, act.Inputs)
+			a.graph.Actions = append(a.graph.Actions, *act)
+		}
+	}
 }
 
 type analyzer struct {
@@ -316,10 +341,11 @@ func (a *analyzer) resolve(l label, from string) (target, error) {
 		return target{}, fmt.Errorf("%s is not visible to //%s", l, from)
 	}
 	if r != nil && r.name != l.name {
-		if _, err := a.resolve(label{l.pkg, r.name}, from); err != nil {
+		owner, err := a.resolve(label{l.pkg, r.name}, from)
+		if err != nil {
 			return target{}, err
 		}
-		return target{files: []string{a.opts.binPrefix() + path.Join(l.pkg, l.name)}}, nil
+		return target{files: []string{a.opts.binPrefix() + path.Join(l.pkg, l.name)}, producers: owner.producers}, nil
 	}
 	if t, ok := a.done[l]; ok {
 		return t, nil

@@ -28,8 +28,17 @@ var upstreamProjects = []project{
 	{"Brotli 1.1.0", "BROTLI_SRC", []string{"//:brotli_inc", "//:brotlicommon", "//:brotlidec", "//:brotlienc", "//:brotli"}, 7},
 	{"FlatBuffers 1.11.0", "FLATBUFFERS_SRC", []string{"//:flatc", "//:monster_test_cc_fbs_srcs", "//:monster_extra_cc_fbs_srcs"}, 3},
 	{"Bazel Skylib 1.4.2", "SKYLIB_SRC", []string{"//tests/expand_template:filled_template", "//tests/expand_template:test"}, 3},
+	{"Bazel rule examples c511c5d", "EXAMPLES_SRC", []string{"//actions_write:hello", "//implicit_output:build_hash", "//predeclared_outputs:animal_hashes", "//shell_command:all"}, 8},
 	{"Bazel runfiles 7.6.0", "BAZEL_SRC", []string{"//tools/cpp/runfiles:srcs_for_embedded_tools", "//tools/cpp/runfiles:runfiles"}, 4},
 	{"rules_nodejs 6.3.3 fixture", "RULES_NODE_SRC", []string{"//packages/runfiles/test:_test_fixture.md.generated_file_suffix"}, 1},
+}
+
+func (p project) bazelTargets() []string {
+	args := []string{"--dynamic_mode=off"}
+	if p.src == "EXAMPLES_SRC" {
+		args = append(args, "--shell_executable="+os.Getenv("EXAMPLES_SHELL"))
+	}
+	return append(args, p.targets...)
 }
 
 func (p project) checkout(t testing.TB) string {
@@ -124,7 +133,7 @@ func TestUpstream(t *testing.T) {
 	s := setup(t)
 	for _, p := range upstreamProjects {
 		t.Run(p.name, func(t *testing.T) {
-			ref := s.bazel(t, p.checkout(t), append([]string{"--dynamic_mode=off"}, p.targets...)...)
+			ref := s.bazel(t, p.checkout(t), p.bazelTargets()...)
 			want := p.products(t, ref)
 			cacheDir := t.TempDir()
 			for _, warm := range []bool{false, true} {
@@ -181,7 +190,7 @@ func BenchmarkUpstream(b *testing.B) {
 					args := append([]string{"build", "--stats", "--cache-dir=" + fazelCache}, p.targets...)
 					if tool == "bazel" {
 						program = "bazel"
-						args = append(bazelArgs(install, true, "--dynamic_mode=off", "--disk_cache="+bazelCache), p.targets...)
+						args = append(bazelArgs(install, true, "--disk_cache="+bazelCache), p.bazelTargets()...)
 					}
 					cmd := exec.CommandContext(b.Context(), program, args...)
 					cmd.Dir = dir
@@ -261,6 +270,9 @@ file type, relative path, SHA-256 and executable bits after every build.
 - Skylib's expand_template rule writes YAML and a header consumed by a C++
   test. Bazel classifies template expansion as internal, so its disk hits
   cover compilation and linking.
+- The Bazel examples run four packages of custom Starlark rules. They produce
+  checksums, a manifest and text files. Bazel's shell wrapper supplies the
+  pinned PATH even to run_shell actions that omit the default environment.
 - Both tools use the pinned Nix GCC toolchain. Bazel 7.6.0 uses batch mode,
   local execution, static dependency linking (--dynamic_mode=off) and a new
   output base. Bazel itself is pre-extracted. Rule archives are available offline.

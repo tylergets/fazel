@@ -34,6 +34,23 @@
         "type": "github"
       }
     },
+    "examples": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1795472899,
+        "narHash": "sha256-rW3whNQyjI2/d2pvs2zj+2+H6QIsJvlHHfwtglDGnXM=",
+        "owner": "bazelbuild",
+        "repo": "examples",
+        "rev": "c511c5d8659148c4d6ef715f24864c90cc25a6ab",
+        "type": "github"
+      },
+      "original": {
+        "owner": "bazelbuild",
+        "repo": "examples",
+        "rev": "c511c5d8659148c4d6ef715f24864c90cc25a6ab",
+        "type": "github"
+      }
+    },
     "flatbuffers": {
       "flake": false,
       "locked": {
@@ -88,6 +105,7 @@
       "inputs": {
         "bazelSrc": "bazelSrc",
         "brotli": "brotli",
+        "examples": "examples",
         "flatbuffers": "flatbuffers",
         "nixpkgs": "nixpkgs",
         "re2": "re2",

@@ -7,8 +7,9 @@
   inputs.skylib = { url = "github:bazelbuild/bazel-skylib/1.4.2"; flake = false; };
   inputs.bazelSrc = { url = "github:bazelbuild/bazel/7.6.0"; flake = false; };
   inputs.rulesNode = { url = "github:bazel-contrib/rules_nodejs/v6.3.3"; flake = false; };
+  inputs.examples = { url = "github:bazelbuild/examples/c511c5d8659148c4d6ef715f24864c90cc25a6ab"; flake = false; };
 
-  outputs = { nixpkgs, re2, brotli, flatbuffers, skylib, bazelSrc, rulesNode, ... }:
+  outputs = { nixpkgs, re2, brotli, flatbuffers, skylib, bazelSrc, rulesNode, examples, ... }:
     let
       system = "x86_64-linux";
       pkgs = import nixpkgs { inherit system; };
@@ -49,6 +50,12 @@
         SKYLIB_SRC = packageTree "skylib-template" skylib [ "lib" "rules" "tests/expand_template" ];
         BAZEL_SRC = packageTree "bazel-runfiles" bazelSrc [ "tools/cpp/runfiles" ];
         RULES_NODE_SRC = packageTree "node-runfiles" rulesNode [ "packages/runfiles/test" ];
+        EXAMPLES_SRC = packageTree "bazel-rule-examples" "${examples}/rules" [ "actions_write" "implicit_output" "predeclared_outputs" "shell_command" ];
+        # run_shell defaults to use_default_shell_env=False, bypassing --action_env.
+        EXAMPLES_SHELL = pkgs.writeShellScript "examples-bash" ''
+          export PATH=${toolPath}
+          exec ${pkgs.bash}/bin/bash "$@"
+        '';
       };
       fazel = pkgs.buildGoModule {
         pname = "fazel";

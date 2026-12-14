@@ -104,6 +104,8 @@ func (a *analyzer) evaluate(pkg, filename string, data []byte) (map[string]*rule
 	env["struct"] = starlark.NewBuiltin("struct", starlarkstruct.Make)
 	env["rule"] = starlark.NewBuiltin("rule", p.defineRule)
 	env["attr"] = attributes
+	env["depset"] = starlark.NewBuiltin("depset", directFiles)
+	env["DefaultInfo"] = starlark.NewBuiltin("DefaultInfo", defaultInfo)
 	env["cc_common"] = starlarkstruct.FromStringDict(starlark.String("cc_common"), nil)
 	p.env = env
 	thread := p.thread(filename, pkg)

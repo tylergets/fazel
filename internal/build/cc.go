@@ -29,15 +29,6 @@ type ccInfo struct {
 	outputs                           []action
 }
 
-// A binary links the original objects, so producing a library's standalone
-// .a and .so is necessary only when something requests those files.
-func (a *analyzer) materialize(t target) {
-	if t.cc != nil {
-		a.graph.Actions = append(a.graph.Actions, t.cc.outputs...)
-		t.cc.outputs = nil
-	}
-}
-
 // Reverse postorder gives dependents before dependencies, even in diamonds.
 func (c *ccInfo) linkOrder() []*ccInfo {
 	var order []*ccInfo
