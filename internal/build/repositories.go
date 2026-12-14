@@ -264,7 +264,8 @@ func (r *resolver) declarations(m *module, repo, filename string, data []byte) e
 			}
 			imports[alias] = repoImport{name: repo}
 		case "bazel_dep":
-			if err := unpack("name", &name, "version?", &version, "repo_name?", &alias, "dev_dependency?", &dev); err != nil {
+			var repoName starlark.Value = starlark.String("")
+			if err := unpack("name", &name, "version?", &version, "repo_name?", &repoName, "dev_dependency?", &dev); err != nil {
 				return nil, err
 			}
 			if dev && repo != "" {
@@ -272,6 +273,14 @@ func (r *resolver) declarations(m *module, repo, filename string, data []byte) e
 			}
 			if !validRepo(name) || version != "" && !validRepo(version) {
 				return nil, fmt.Errorf("invalid module %q version %q", name, version)
+			}
+			if repoName == starlark.None {
+				m.nodeps = append(m.nodeps, moduleID{name, version})
+				return starlark.None, nil
+			}
+			alias, ok := starlark.AsString(repoName)
+			if !ok {
+				return nil, fmt.Errorf("bazel_dep: expected a string or None for repo_name, got %s", repoName.Type())
 			}
 			m.deps = append(m.deps, moduleID{name, version})
 			if alias == "" {

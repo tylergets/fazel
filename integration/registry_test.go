@@ -142,9 +142,11 @@ func TestSingleVersionOverride(t *testing.T) {
 	add("shared", "1.0", "", map[string]string{
 		"BUILD": `exports_files(["value"])`, "value": "pinned\n",
 	})
+	const deps = "bazel_dep(name=\"shared\", version=\"3.0\")\n# end\n"
+	add("bridge", "0.9", deps, nil)
 	// Neither requested version of shared exists. The root pin must take
 	// effect before reading metadata, even through an aliased transitive dep.
-	add("bridge", "1.0", "bazel_dep(name=\"shared\", version=\"3.0\")\n", map[string]string{
+	add("bridge", "1.0", deps, map[string]string{
 		"BUILD":       `alias(name="via", actual="@renamed//:value", visibility=["//visibility:public"])`,
 		"js/BUILD":    "",
 		"js/defs.bzl": "MESSAGE = \"before\"\n",
@@ -154,21 +156,23 @@ func TestSingleVersionOverride(t *testing.T) {
 		writeWorkspace(t, dir, map[string]string{
 			"MODULE.bazel": fmt.Sprintf(`module(name="demo")
 bazel_dep(name="shared", version="2.0")
-bazel_dep(name="bridge", version="1.0")
+bazel_dep(name="missing", version="9.0", repo_name=None)
+bazel_dep(name="bridge", version="1.0", repo_name=None)
+bazel_dep(name="bridge", version="0.9", repo_name="rules")
 single_version_override(module_name="shared", version="1.0", registry="file://%[1]s")
 single_version_override(module_name="bridge", registry="file://%[1]s",
     patches=["//:fix.patch"], patch_strip=1, patch_cmds=["echo 'RESULT = MESSAGE + \"-ok\"' >> js/defs.bzl"])`, registry),
-			"BUILD": `load("@bridge//js:defs.bzl", "RESULT")
+			"BUILD": `load("@rules//js:defs.bzl", "RESULT")
 exports_files(["fix.patch"])
-genrule(name="copy", srcs=["@shared//:value","@bridge//:via"], outs=["out"],
+genrule(name="copy", srcs=["@shared//:value","@rules//:via"], outs=["out"],
     cmd="echo " + RESULT + " > $@; cat $(SRCS) >> $@")`,
 			"fix.patch": fmt.Sprintf(`diff --git a/MODULE.bazel b/MODULE.bazel
 --- a/MODULE.bazel
 +++ b/MODULE.bazel
-@@ -1,2 +1,2 @@
- module(name="bridge",version="1.0")
+@@ -2,2 +2,2 @@
 -bazel_dep(name="shared", version="3.0")
 +bazel_dep(name="shared", version="3.0", repo_name="renamed")
+ # end
 diff --git a/js/defs.bzl b/js/defs.bzl
 --- a/js/defs.bzl
 +++ b/js/defs.bzl

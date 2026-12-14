@@ -617,6 +617,9 @@ to the directory containing downloads under their URL basenames. The Nix shell
 sets both. Fazel reads transitive module metadata, selects the highest requested
 version within a single compatibility level and fetches sources from disk only
 when a label needs them.
+With `bazel_dep(repo_name = None, ...)`, a version participates in selection
+only when another dependency brings that module into the graph. The declaration
+doesn't introduce a repository name.
 
 A root `single_version_override` pins direct and transitive requests before
 Fazel reads registry metadata. It also accepts a local `file://` registry and

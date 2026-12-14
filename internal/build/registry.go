@@ -17,6 +17,7 @@ type module struct {
 	name, version string
 	level         int
 	deps          []moduleID
+	nodeps        []moduleID
 	imports       map[string]repoImport
 	uses          []*extension
 }
@@ -51,9 +52,24 @@ func (r *resolver) metadata(filename string) ([]byte, error) {
 // Discover all requested versions, including dependencies of versions that
 // may lose selection. Only a label lookup materializes a selected archive.
 func (r *resolver) discover(root *module) error {
-	queue := slices.Clone(root.deps)
+	var queue []moduleID
 	seen := map[moduleID]bool{}
 	winners := map[string]*module{}
+	// A nodep edge contributes to version selection only after a regular
+	// edge reaches the same module. It never grants an import or brings
+	// otherwise unreachable modules into the extension traversal.
+	waiting := map[string][]moduleID{}
+	enqueue := func(m *module) {
+		queue = append(queue, m.deps...)
+		for _, dep := range m.nodeps {
+			if winners[dep.name+"~"] != nil {
+				queue = append(queue, dep)
+			} else {
+				waiting[dep.name] = append(waiting[dep.name], dep)
+			}
+		}
+	}
+	enqueue(root)
 	tools := false
 	for i := 0; i < len(queue); i++ {
 		id := queue[i]
@@ -99,7 +115,7 @@ func (r *resolver) discover(root *module) error {
 				if err := r.declarations(m, "bazel_tools", builtin, src); err != nil {
 					return err
 				}
-				queue = append(queue, m.deps...)
+				enqueue(m)
 			}
 			filename = path.Join(id.name, id.version, "MODULE.bazel")
 			data, err = r.metadata(filename)
@@ -117,13 +133,17 @@ func (r *resolver) discover(root *module) error {
 		if m.name != id.name || dir == "" && m.version != id.version {
 			return fmt.Errorf("%s declares unexpected module %s@%s", filename, m.name, m.version)
 		}
-		queue = append(queue, m.deps...)
 		prev := winners[key]
 		if prev != nil && prev.level != m.level {
 			return fmt.Errorf("%s: incompatible module levels %d and %d", id.name, prev.level, m.level)
 		}
 		if prev == nil || compareVersion(m.version, prev.version) > 0 {
 			winners[key] = m
+		}
+		enqueue(m)
+		if pending := waiting[id.name]; pending != nil {
+			queue = append(queue, pending...)
+			delete(waiting, id.name)
 		}
 	}
 	for name := range r.single {
