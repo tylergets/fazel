@@ -187,6 +187,13 @@ and cold wall time from 305 to 290 ms. Warm wall time was 14 ms in both
 three-run samples (`ffa0a84` and `ab9c629`). Bazel took 3.408 s cold and
 3.024 s warm in the second sample. Run `./scripts/benchmark.sh --providers 3`.
 
+Binding Starlark action methods only when a rule uses them reduced cold
+analysis of the same graph from **59.16 to 54.12 ms** in 16 alternating
+rounds. To isolate analysis, request the final library without the shell
+action. Set `FAZEL_BENCHMARK_BASELINE` to the absolute path of a binary
+from `895c50b`, then run `nix develop -c go test -run '^$' -bench
+'^BenchmarkProviderAnalysis$' -benchtime=16x ./integration`.
+
 The [generated header benchmark](HEADERS_BENCHMARKS.md) adds a synthetic
 library with 256 C++ sources, 1,024 checked-in headers and one header from
 the same upstream generator. Sharing each ordered header list across compiler
@@ -196,15 +203,18 @@ These are separate three-run samples at `dc157c2` and `a673521`. All 259 files
 matched Bazel. `./scripts/benchmark.sh --headers 3` now checks a separate
 exec launcher as well, for 260 files.
 
-On [RE2 with Abseil and GoogleTest](REGISTRY_BENCHMARKS.md), Fazel took
-**9.806 s cold and 40 ms warm**, versus Bazel’s **14.874 s and 3.323 s**.
-These are three-run medians in fresh workspaces at `231f493`, with Bazel
-7.6.0 in batch mode. Both libraries, five test executables and all 159 object
-files matched. Fazel restored all 166 actions on every warm build.
+On [RE2 with Abseil, GoogleTest and Google Benchmark](REGISTRY_BENCHMARKS.md),
+Fazel built `//:all` in **15.565 s cold and 65 ms warm**, versus Bazel’s
+**20.590 s and 4.041 s**. These are three-run medians in fresh workspaces
+at `e313b7e`, with Bazel 7.6.0 in batch mode. All 220 products matched,
+and Fazel restored all 220 actions on every warm build. Cold analysis
+including extraction and patching took 166 ms. Warm analysis took 15 ms.
 
-Cold analysis, including archive extraction and patching, took 195 ms.
-Warm analysis took 14 ms. Storing compiler inputs as indices into the
-source list reduced the cached graph from 1,456,435 to 439,607 bytes.
+In a separate 16-round comparison alternating `cf0485c` and `e313b7e`,
+storing repeated compiler flags and object paths once shrank the cached
+graph from 966,798 to 206,906 bytes. Median warm analysis fell from
+9.75 to 7.01 ms. Each invocation restored all 220 actions in a fresh
+workspace from the same local action cache.
 
 The [glog and gflags benchmark](LOGGING_BENCHMARKS.md) took **1.110 s cold
 and 8 ms warm** with Fazel, versus **4.363 s and 3.278 s** with Bazel in
