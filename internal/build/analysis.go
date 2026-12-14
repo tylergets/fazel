@@ -99,7 +99,8 @@ type graph struct {
 	Modules           map[string]string
 	Globs             []globRecord
 	Sources           []string
-	Actions           []action // topological order
+	Actions           []action          // topological order
+	Messages          map[string]string `json:",omitempty"` // primary output -> progress text, outside action keys
 	Programs          []string
 	ProgramArgs       map[string][]string        `json:",omitempty"`
 	Runfiles          map[string]runfileManifest `json:",omitempty"`
@@ -990,6 +991,9 @@ func (a *analyzer) resolveRule(l label, r *rule) (target, error) {
 		return target{}, err
 	}
 	act := action{Inputs: unique(append(srcs, tools...)), Outputs: t.files, Command: cmd, Run: run}
+	if r.message != "" {
+		a.graph.actionMessage(l, &act, r.message+" %{label}")
+	}
 	// Bazel's Linux CommandHelper counts the setup prefix toward its 64k
 	// threshold. The generated script is itself a cached build product.
 	const setup = "source " + genruleSetup + "; "

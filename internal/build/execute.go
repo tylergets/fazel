@@ -150,6 +150,11 @@ func (e *executor) execute(ctx context.Context, a *action, stageJobs int) (bool,
 			*dest.Digest = ""
 		}
 	}
+	if e.progress != nil {
+		if message := e.messages[a.Outputs[0]]; message != "" {
+			defer e.progress.Activity(message)()
+		}
+	}
 	// A terminal write needs neither a shell nor a private execution tree.
 	if a.Text != nil && len(a.Inputs) == 0 && len(e.files[a.Outputs[0]].producer.children) == 0 {
 		data := []byte(a.Text.Content)
@@ -279,6 +284,11 @@ func (e *executor) publishLink(a *action, key string, store cache.Store) (bool, 
 		hit = ok && string(data) == src
 		if !hit {
 			store.Put(key, []byte(src))
+		}
+	}
+	if !hit && e.progress != nil {
+		if message := e.messages[name]; message != "" {
+			defer e.progress.Activity(message)()
 		}
 	}
 	dest := outputPath(name)

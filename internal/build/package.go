@@ -48,7 +48,7 @@ func parseLabel(pkg, text string) (label, error) {
 
 type rule struct {
 	selectErr                                        error
-	kind, name, actual, cmd                          string
+	kind, name, actual, cmd, message                 string
 	srcs, tools, outs, data, tests, tags, visibility stringList
 	runtimeDeps                                      stringList
 	templateDeps                                     stringList
@@ -650,7 +650,7 @@ func (p *loader) declare(_ *starlark.Thread, fn *starlark.Builtin, args starlark
 	if r.selectErr != nil {
 		return p.failedRule(r, kwargs)
 	}
-	var bash, bat, size, timeout, message, deprecation string
+	var bash, bat, size, timeout, deprecation string
 	var testonly, bindir, linkshared, neverlink, properties starlark.Value
 	var useTargetPlatform bool
 	var features stringList
@@ -674,7 +674,7 @@ func (p *loader) declare(_ *starlark.Thread, fn *starlark.Builtin, args starlark
 			"exec_compatible_with?", (*labelList)(&r.execConstraints))
 	case "genrule":
 		params = append(params, "toolchains?", &r.templateDeps)
-		params = append(params, "outs", &r.outs, "cmd?", &r.cmd, "cmd_bash?", &bash, "cmd_bat?", &bat, "tools?", (*labelList)(&r.tools), "executable?", &r.executable, "message?", &message, "output_to_bindir?", &bindir)
+		params = append(params, "outs", &r.outs, "cmd?", &r.cmd, "cmd_bash?", &bash, "cmd_bat?", &bat, "tools?", (*labelList)(&r.tools), "executable?", &r.executable, "message?", &r.message, "output_to_bindir?", &bindir)
 	case "filegroup":
 		params = append(params, "output_group?", &r.outputGroup)
 	case "alias":

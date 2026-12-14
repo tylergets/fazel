@@ -153,10 +153,14 @@ ts_project(name = "main", srcs = ["main.ts"], tsconfig = "tsconfig.json",
 	}
 	dir := checkout()
 	writeWorkspace(t, dir, map[string]string{"architect/schema/base.ts": "export const id = 'bad';\n"})
-	cmd := exec.CommandContext(t.Context(), s.binary, append([]string{"build", "--cache-dir=" + local}, args...)...)
+	cmd := exec.CommandContext(t.Context(), s.binary, append([]string{"build", "--verbose", "--cache-dir=" + local}, args...)...)
 	cmd.Dir = dir
-	if log, err := cmd.CombinedOutput(); err == nil || !bytes.Contains(log, []byte("TS2322")) {
+	log, err := cmd.CombinedOutput()
+	if err == nil || !bytes.Contains(log, []byte("TS2322")) {
 		t.Fatalf("expected transitive type error: %v: %s", err, log)
+	}
+	if !bytes.Contains(log, []byte("Type-checking TypeScript project @@//architect/datum:main")) {
+		t.Fatalf("missing rules_ts progress on cached analysis: %s", log)
 	}
 }
 

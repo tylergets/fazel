@@ -66,6 +66,8 @@ type task struct {
 type executor struct {
 	repos     repositories
 	store     cache.Store
+	progress  Progress
+	messages  map[string]string
 	files     map[string]*artifact
 	local     bool
 	binPrefix string
@@ -107,6 +109,7 @@ func Run(targets []string, store cache.Store, opts Options) (Stats, error) {
 	e := executor{store: store, local: opts.Strategy == "local", binPrefix: opts.binPrefix(), files: make(map[string]*artifact, len(g.Sources)+len(g.Actions))}
 	e.prepareExecution()
 	e.repos = g.Repositories
+	e.progress, e.messages = opts.Progress, g.Messages
 	if g.WorkspaceStatus {
 		if err := e.workspaceStatus(); err != nil {
 			return stats, err
@@ -135,7 +138,7 @@ func Run(targets []string, store cache.Store, opts Options) (Stats, error) {
 		opts.Progress.Phase("Building", len(g.Actions))
 	}
 	start = time.Now()
-	if err := e.schedule(g.Actions, opts.Jobs, &stats, opts.Progress); err != nil {
+	if err := e.schedule(g.Actions, opts.Jobs, &stats); err != nil {
 		return stats, err
 	}
 	for dest, src := range g.Mirrors {
@@ -169,7 +172,8 @@ func outputPath(name string) string {
 
 // Build edges in topological order. Only runnable actions occupy worker
 // slots, so a six-figure graph doesn't require six figures of goroutines.
-func (e *executor) schedule(actions []action, jobs int, stats *Stats, progress Progress) error {
+func (e *executor) schedule(actions []action, jobs int, stats *Stats) error {
+	progress := e.progress
 	if len(actions) == 0 {
 		return nil
 	}

@@ -152,7 +152,7 @@ func (s *ruleActions) symlink(_ *starlark.Thread, _ *starlark.Builtin, args star
 			(targetType != "" && targetType != "directory" && targetType != "file") {
 			return nil, fmt.Errorf("invalid unresolved symlink %s -> %q", output, relative)
 		}
-		return starlark.None, s.register(&action{LinkTarget: relative}, starlark.Tuple{output})
+		return starlark.None, s.register(&action{LinkTarget: relative}, starlark.Tuple{output}, progress)
 	}
 	if target == nil || relative != "" || targetType != "" || output.directory || target.directory {
 		return nil, fmt.Errorf("expected a file symlink with target_file")
@@ -164,7 +164,7 @@ func (s *ruleActions) symlink(_ *starlark.Thread, _ *starlark.Builtin, args star
 	if executable {
 		act.Link = executableLink
 	}
-	return starlark.None, s.register(&act, starlark.Tuple{output})
+	return starlark.None, s.register(&act, starlark.Tuple{output}, progress)
 }
 
 func (s *ruleActions) declare(name, kind string) (*ruleFile, error) {
@@ -216,7 +216,7 @@ func (s *ruleActions) declareFile(_ *starlark.Thread, fn *starlark.Builtin, args
 	return s.declare(name, fn.Name())
 }
 
-func (s *ruleActions) register(act *action, outputs starlark.Iterable) error {
+func (s *ruleActions) register(act *action, outputs starlark.Iterable, progress string) error {
 	for value := range starlark.Elements(outputs) {
 		f, ok := value.(*ruleFile)
 		if !ok {
@@ -240,7 +240,29 @@ func (s *ruleActions) register(act *action, outputs starlark.Iterable) error {
 	if len(act.Outputs) == 0 {
 		return fmt.Errorf("action requires at least one output")
 	}
+	if progress != "" {
+		s.analyzer.graph.actionMessage(s.owner, act, progress)
+	}
 	return nil
+}
+
+// Bazel expands the primary input and output to exec paths. An action
+// without an input leaves %{input} literal.
+func (g *graph) actionMessage(owner label, act *action, message string) {
+	if strings.Contains(message, "%{label}") {
+		name := owner.String()
+		if repo, _ := splitRepository(owner.pkg); repo != "" {
+			name = labelValue{owner}.String()
+		}
+		message = strings.ReplaceAll(message, "%{label}", name)
+	}
+	if len(act.Inputs) != 0 {
+		message = strings.ReplaceAll(message, "%{input}", act.Inputs[0])
+	}
+	if g.Messages == nil {
+		g.Messages = make(map[string]string)
+	}
+	g.Messages[act.Outputs[0]] = strings.ReplaceAll(message, "%{output}", act.Outputs[0])
 }
 
 func (s *ruleActions) inputPaths(inputs starlark.Iterable) ([]string, error) {
@@ -401,7 +423,7 @@ func (s *ruleActions) runShell(_ *starlark.Thread, _ *starlark.Builtin, args sta
 	if err := act.addArguments(arguments); err != nil {
 		return nil, err
 	}
-	return starlark.None, s.register(&act, outputs)
+	return starlark.None, s.register(&act, outputs, progress)
 }
 
 func (act *action) requirements(req *starlark.Dict) error {
@@ -544,7 +566,7 @@ func (s *ruleActions) run(_ *starlark.Thread, _ *starlark.Builtin, args starlark
 	if err := act.addArguments(arguments); err != nil {
 		return nil, err
 	}
-	return starlark.None, s.register(&act, outputs)
+	return starlark.None, s.register(&act, outputs, progress)
 }
 
 func (s *ruleActions) addTool(act *action, item starlark.Value) (string, error) {

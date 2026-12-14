@@ -1097,5 +1097,5 @@ func (s *ruleActions) text(_ *starlark.Thread, fn *starlark.Builtin, args starla
 			act.Text.Substitutions = append(act.Text.Substitutions, [2]string{k, v})
 		}
 	}
-	return starlark.None, s.register(&act, starlark.Tuple{output})
+	return starlark.None, s.register(&act, starlark.Tuple{output}, "")
 }

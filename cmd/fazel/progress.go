@@ -117,7 +117,11 @@ func (p *progress) line() string {
 	}
 	// Prefer the oldest active download over short, overlapping work.
 	// When workers finish out of order, fall back to the current activity.
-	if n := len(p.active); n != 0 {
+	if len(p.active) > 0 && len(p.running) > 0 {
+		// Keep action counts and the oldest rule message visible as
+		// shorter actions start and finish in other workers.
+		label += " " + p.active[0].label
+	} else if n := len(p.active); n != 0 {
 		label = p.active[n-1].label
 		downloads := 0
 		for _, a := range p.active {

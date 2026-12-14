@@ -45,10 +45,10 @@ root. Outputs go under `fazel-bin/`. By default, all your worktrees share
 
 ## Build progress
 
-In a terminal, Fazel shows the active download and byte count, repository
-extraction, input and action counts, and running tests on stderr. Downloads
-show the total size when the server provides it. For plain-text updates in
-CI or a redirected log, use `--progress`:
+In a terminal, Fazel shows download sizes, repository extraction, input and
+action counts, and running tests on stderr. While an action runs, Fazel
+shows the rule's `progress_message` or `genrule`'s `message` when provided.
+For plain-text updates in CI or a redirected log, use `--progress`:
 
 ```sh
 fazel run --progress //:format
