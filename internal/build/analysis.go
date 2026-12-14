@@ -30,6 +30,7 @@ type graph struct {
 	Sources  []string
 	Actions  []action // topological order
 	Programs []string
+	Runfiles map[string][]string `json:",omitempty"`
 }
 
 type packageFile struct {
@@ -41,6 +42,7 @@ type packageFile struct {
 type target struct {
 	files    []string
 	programs []string
+	runfiles []string
 	cc       *ccInfo
 }
 
@@ -163,7 +165,7 @@ func analyze(targets []string, store cache.Store, stats *Stats, opts Options) (g
 	if err != nil {
 		return graph{}, err
 	}
-	keyParts := []string{"graph-v5", opts.Mode, opts.Command}
+	keyParts := []string{"graph-v6", opts.Mode, opts.Command}
 	for _, l := range roots {
 		f, err := a.lookup(l.pkg)
 		if err != nil {
@@ -315,6 +317,12 @@ func (a *analyzer) resolve(l label, from string) (target, error) {
 		if err != nil {
 			return target{}, fmt.Errorf("%s: %w", l, err)
 		}
+		if a.opts.Command != "build" && len(t.programs) == 1 && r.kind != "alias" && r.kind != "test_suite" {
+			if a.graph.Runfiles == nil {
+				a.graph.Runfiles = make(map[string][]string)
+			}
+			a.graph.Runfiles[t.programs[0]] = unique(append(t.runfiles, t.programs[0]))
+		}
 	}
 	a.done[l] = t
 	return t, nil
@@ -322,7 +330,7 @@ func (a *analyzer) resolve(l label, from string) (target, error) {
 
 func (a *analyzer) resolveRule(l label, r *rule) (target, error) {
 	locations := make(map[label][]string)
-	get := func(labels []string) ([]string, error) {
+	get := func(labels []string, runtime bool) ([]string, error) {
 		var files []string
 		for _, text := range labels {
 			dep, err := parseLabel(l.pkg, text)
@@ -336,6 +344,9 @@ func (a *analyzer) resolveRule(l label, r *rule) (target, error) {
 			a.materialize(t)
 			locations[dep] = t.files
 			files = append(files, t.files...)
+			if runtime {
+				files = append(files, t.runfiles...)
+			}
 		}
 		return unique(files), nil
 	}
@@ -361,31 +372,32 @@ func (a *analyzer) resolveRule(l label, r *rule) (target, error) {
 		}
 		return t, nil
 	}
-	srcs, err := get(r.srcs)
+	srcs, err := get(r.srcs, false)
 	if err != nil {
 		return target{}, err
 	}
-	if _, err := get(r.data); err != nil {
+	runtimeFiles, err := get(append(r.data, r.shDeps...), true)
+	if err != nil {
 		return target{}, err
 	}
 	switch r.kind {
 	case "filegroup", "sh_library":
-		return target{files: srcs}, nil
+		return target{files: srcs, runfiles: runtimeFiles}, nil
 	case "sh_binary", "sh_test":
 		if len(srcs) != 1 {
 			return target{}, fmt.Errorf("expected one script")
 		}
 		out := binPrefix + path.Join(l.pkg, l.name)
 		a.graph.Actions = append(a.graph.Actions, action{Inputs: srcs, Outputs: []string{out}, Args: []string{"cp", srcs[0], out}})
-		return target{files: []string{out}, programs: []string{out}}, nil
+		return target{files: []string{out}, programs: []string{out}, runfiles: unique(append(runtimeFiles, srcs...))}, nil
 	case "cc_binary", "cc_library", "cc_test":
-		hdrs, err := get(r.cc.hdrs)
+		hdrs, err := get(r.cc.hdrs, false)
 		if err != nil {
 			return target{}, err
 		}
-		return a.compile(l, r, srcs, hdrs)
+		return a.compile(l, r, srcs, hdrs, runtimeFiles)
 	}
-	tools, err := get(r.tools)
+	tools, err := get(r.tools, false)
 	if err != nil {
 		return target{}, err
 	}

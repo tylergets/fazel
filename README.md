@@ -117,11 +117,17 @@ With this file in `docs/BUILD`, `fazel build //docs:manual` writes
 
 | Supported | Outside the current subset |
 | --- | --- |
-| `build`, `run`, `test`, `//:all`, `//...`, `--jobs` | Query commands, full test runner and runfiles support |
+| `build`, `run`, `test`, `//:all`, `//...`, `--jobs` | Query commands, test sharding and external runfiles |
 | Main-repository `.bzl` macros, `native`, `glob`, `package`, `exports_files`, `alias` | External repositories, Bzlmod, user-defined rules and providers |
 | `cc_library`, `cc_binary`, `cc_test` with the pinned GCC toolchain | Toolchain resolution, cross-compilation and full C++ rule attributes |
 | `filegroup`, multi-output `genrule`, `tools`, `cmd_bash`, `$(location)`, `$(execpath)`, `$(rootpath)` | Complete Make variable expansion |
 | Shell rules, explicit `test_suite`, basic `config_setting` and `select` | Transitions, package groups and other language rulesets |
+
+`run` and `test` create a temporary runfiles tree for the main repository.
+Tests start in its workspace directory with `TEST_SRCDIR`, `TEST_WORKSPACE`
+and `TEST_TMPDIR` set. Declare runtime files with `data` and shell libraries
+with `deps`. Fazel uses `_main` for projects with `MODULE.bazel` and reads
+literal `workspace(name = "...")` declarations in legacy projects.
 
 The [compatibility suite](integration/bazel_test.go) builds 16 fixtures with
 both tools in separate Git worktrees. It compares paths, file types, executable

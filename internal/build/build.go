@@ -5,7 +5,6 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -122,9 +121,7 @@ func Run(targets []string, store cache.Store, opts Options) (Stats, error) {
 			return stats, fmt.Errorf("no runnable targets for %s", opts.Command)
 		}
 		for _, program := range g.Programs {
-			cmd := exec.Command(outputPath(program), opts.Args...)
-			cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
-			if err := cmd.Run(); err != nil {
+			if err := runProgram(program, g.Runfiles[program], opts); err != nil {
 				return stats, fmt.Errorf("%s: %w", program, err)
 			}
 		}

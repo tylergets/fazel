@@ -58,7 +58,7 @@ func (c *ccInfo) linkOrder() []*ccInfo {
 	return order[1:]
 }
 
-func (a *analyzer) compile(l label, r *rule, srcs, hdrs []string) (target, error) {
+func (a *analyzer) compile(l label, r *rule, srcs, hdrs, runtimeFiles []string) (target, error) {
 	opts := r.cc
 	info := &ccInfo{headers: hdrs, linkopts: opts.linkopts}
 	for _, dep := range opts.deps {
@@ -74,6 +74,7 @@ func (a *analyzer) compile(l label, r *rule, srcs, hdrs []string) (target, error
 			return target{}, fmt.Errorf("%s does not provide C/C++ headers and libraries", d)
 		}
 		info.deps = append(info.deps, t.cc)
+		runtimeFiles = append(runtimeFiles, t.runfiles...)
 		info.headers = append(info.headers, t.cc.headers...)
 		info.flags = append(info.flags, t.cc.flags...)
 	}
@@ -139,7 +140,7 @@ func (a *analyzer) compile(l label, r *rule, srcs, hdrs []string) (target, error
 		info.objects = append(info.objects, obj)
 	}
 	if r.kind == "cc_library" {
-		t := target{cc: info}
+		t := target{cc: info, runfiles: unique(runtimeFiles)}
 		if len(info.objects) > 0 {
 			archive := binPrefix + path.Join(l.pkg, "lib"+l.name+".a")
 			t.files = []string{archive}
@@ -155,7 +156,7 @@ func (a *analyzer) compile(l label, r *rule, srcs, hdrs []string) (target, error
 	}
 	bin := binPrefix + path.Join(l.pkg, l.name)
 	a.graph.Actions = append(a.graph.Actions, a.link(bin, info, false))
-	return target{files: []string{bin}, programs: []string{bin}}, nil
+	return target{files: []string{bin}, programs: []string{bin}, runfiles: unique(runtimeFiles)}, nil
 }
 
 func (a *analyzer) link(bin string, info *ccInfo, shared bool) action {

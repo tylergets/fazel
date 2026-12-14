@@ -41,6 +41,7 @@ func parseLabel(pkg, text string) (label, error) {
 type rule struct {
 	kind, name, actual, cmd                          string
 	srcs, tools, outs, data, tests, tags, visibility stringList
+	shDeps                                           stringList
 	executable                                       bool
 	cc                                               *ccAttrs
 }
@@ -185,6 +186,8 @@ func (p *loader) declare(_ *starlark.Thread, fn *starlark.Builtin, args starlark
 		params = append(params, "actual", &r.actual)
 	case "test_suite":
 		params = append(params, "tests", &r.tests)
+	case "sh_library", "sh_binary", "sh_test":
+		params = append(params, "deps?", &r.shDeps)
 	case "cc_library", "cc_binary", "cc_test":
 		r.cc = new(ccAttrs)
 		params = append(params, r.cc.params()...)
