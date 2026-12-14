@@ -3,8 +3,12 @@
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/f13cc2263db2091fb4650f8029eb334455cbde33";
   inputs.re2 = { url = "github:google/re2/2022-06-01"; flake = false; };
   inputs.brotli = { url = "github:google/brotli/v1.1.0"; flake = false; };
+  inputs.flatbuffers = { url = "github:google/flatbuffers/v1.11.0"; flake = false; };
+  inputs.skylib = { url = "github:bazelbuild/bazel-skylib/1.4.2"; flake = false; };
+  inputs.bazelSrc = { url = "github:bazelbuild/bazel/7.6.0"; flake = false; };
+  inputs.rulesNode = { url = "github:bazel-contrib/rules_nodejs/v6.3.3"; flake = false; };
 
-  outputs = { nixpkgs, re2, brotli, ... }:
+  outputs = { nixpkgs, re2, brotli, flatbuffers, skylib, bazelSrc, rulesNode, ... }:
     let
       system = "x86_64-linux";
       pkgs = import nixpkgs { inherit system; };
@@ -26,6 +30,14 @@
         (archive "rules_cc" "0.0.9" "sha256-IDeHW5pEVtzkp50RKorohbvEqtlo5lh9ym5k86CQDN8=")
         (archive "rules_python" "0.24.0" "sha256-CoADsEQpTXhArH2dc+7wXWzraC11FngaTsYu6zRwJXg=")
       ];
+      # Isolate packages whose parent workspaces register unrelated SDKs.
+      # Copy the upstream BUILD files, macros and sources without edits.
+      packageTree = name: src: paths: pkgs.runCommand name {} ''
+        mkdir "$out"
+        cd ${src}
+        cp -R --parents ${pkgs.lib.escapeShellArgs paths} "$out/"
+        grep '^workspace(name = "[^"]*")$' WORKSPACE > "$out/WORKSPACE" || touch "$out/WORKSPACE"
+      '';
       env = {
         CGO_ENABLED = "0";
         BAZEL_SH = "${pkgs.bash}/bin/bash";
@@ -33,6 +45,10 @@
         FAZEL_TOOL_PATH = toolPath;
         RE2_SRC = "${re2}";
         BROTLI_SRC = "${brotli}";
+        FLATBUFFERS_SRC = packageTree "flatbuffers-generator" flatbuffers [ "BUILD" "build_defs.bzl" "include" "src" "tests" "grpc" ];
+        SKYLIB_SRC = packageTree "skylib-template" skylib [ "rules" "tests/expand_template" ];
+        BAZEL_SRC = packageTree "bazel-runfiles" bazelSrc [ "tools/cpp/runfiles" ];
+        RULES_NODE_SRC = packageTree "node-runfiles" rulesNode [ "packages/runfiles/test" ];
       };
       fazel = pkgs.buildGoModule {
         pname = "fazel";

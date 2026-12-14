@@ -118,7 +118,7 @@ func (p *loader) thread(filename, pkg string) *starlark.Thread {
 }
 
 func (p *loader) load(parent, text string) (starlark.StringDict, error) {
-	l, err := parseLabel(parent, text)
+	l, err := p.a.parseLabel(parent, text)
 	if err != nil {
 		return nil, err
 	}
@@ -176,12 +176,13 @@ func (p *loader) declare(_ *starlark.Thread, fn *starlark.Builtin, args starlark
 		return nil, fmt.Errorf("%s requires named arguments", fn.Name())
 	}
 	r := &rule{kind: fn.Name()}
-	var bash, size, timeout string
-	var testonly starlark.Value
+	var bash, size, timeout, message string
+	var testonly, bindir starlark.Value
+	var features stringList
 	params := []any{"name", &r.name}
 	switch r.kind {
 	case "genrule":
-		params = append(params, "outs", &r.outs, "cmd?", &r.cmd, "cmd_bash?", &bash, "tools?", &r.tools, "executable?", &r.executable)
+		params = append(params, "outs", &r.outs, "cmd?", &r.cmd, "cmd_bash?", &bash, "tools?", &r.tools, "executable?", &r.executable, "message?", &message, "output_to_bindir?", &bindir)
 	case "alias":
 		params = append(params, "actual", &r.actual)
 	case "test_suite":
@@ -198,8 +199,11 @@ func (p *loader) declare(_ *starlark.Thread, fn *starlark.Builtin, args starlark
 	if r.isTest() {
 		params = append(params, "size?", &size, "timeout?", &timeout)
 	}
-	params = append(params, "visibility?", &r.visibility, "tags?", &r.tags, "data?", &r.data, "testonly?", &testonly)
+	params = append(params, "visibility??", &r.visibility, "tags?", &r.tags, "data?", &r.data, "testonly?", &testonly, "features?", &features)
 	if err := starlark.UnpackArgs(fn.Name(), args, kwargs, params...); err != nil {
+		return nil, err
+	}
+	if err := checkFeatures(features); err != nil {
 		return nil, err
 	}
 	if r.visibility == nil {
@@ -224,6 +228,15 @@ func (p *loader) declare(_ *starlark.Thread, fn *starlark.Builtin, args starlark
 	return starlark.None, nil
 }
 
+func checkFeatures(features []string) error {
+	for _, feature := range features {
+		if feature != "-layering_check" && feature != "-parse_headers" {
+			return fmt.Errorf("unsupported feature %q", feature)
+		}
+	}
+	return nil
+}
+
 func (p *loader) add(name string, r *rule) error {
 	if !validPath(name) || p.rules[name] != nil {
 		return fmt.Errorf("invalid or duplicate target %q", name)
@@ -237,7 +250,11 @@ func (p *loader) builtin(_ *starlark.Thread, fn *starlark.Builtin, args starlark
 	switch fn.Name() {
 	case "package":
 		var testonly starlark.Value
-		return starlark.None, unpack("default_visibility?", &p.visibility, "default_testonly?", &testonly)
+		var licenses, features stringList
+		if err := unpack("default_visibility?", &p.visibility, "default_testonly?", &testonly, "default_applicable_licenses?", &licenses, "features?", &features); err != nil {
+			return nil, err
+		}
+		return starlark.None, checkFeatures(features)
 	case "package_name":
 		return starlark.String(p.pkg), unpack()
 	case "licenses":

@@ -63,7 +63,7 @@ func (a *analyzer) compile(l label, r *rule, srcs, hdrs, runtimeFiles []string) 
 	opts := r.cc
 	info := &ccInfo{headers: hdrs, linkopts: opts.linkopts}
 	for _, dep := range opts.deps {
-		d, err := parseLabel(l.pkg, dep)
+		d, err := a.parseLabel(l.pkg, dep)
 		if err != nil {
 			return target{}, err
 		}

@@ -1,5 +1,22 @@
 {
   "nodes": {
+    "bazelSrc": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1742831500,
+        "narHash": "sha256-0bGuzY6nGM/iVMgfWFq9GlUo8DF+S9Obf6/k0CS7Mc8=",
+        "owner": "bazelbuild",
+        "repo": "bazel",
+        "rev": "080d7d9bb5f45baf83ddd97eb8161bcaf8223284",
+        "type": "github"
+      },
+      "original": {
+        "owner": "bazelbuild",
+        "ref": "7.6.0",
+        "repo": "bazel",
+        "type": "github"
+      }
+    },
     "brotli": {
       "flake": false,
       "locked": {
@@ -14,6 +31,23 @@
         "owner": "google",
         "ref": "v1.1.0",
         "repo": "brotli",
+        "type": "github"
+      }
+    },
+    "flatbuffers": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1556130893,
+        "narHash": "sha256-GY+O1U9TfJX2tZGQ24BRr8iab3EA0W3tPdDFP729iL4=",
+        "owner": "google",
+        "repo": "flatbuffers",
+        "rev": "9e7e8cbe9f675123dd41b7c62868acad39188cae",
+        "type": "github"
+      },
+      "original": {
+        "owner": "google",
+        "ref": "v1.11.0",
+        "repo": "flatbuffers",
         "type": "github"
       }
     },
@@ -52,9 +86,47 @@
     },
     "root": {
       "inputs": {
+        "bazelSrc": "bazelSrc",
         "brotli": "brotli",
+        "flatbuffers": "flatbuffers",
         "nixpkgs": "nixpkgs",
-        "re2": "re2"
+        "re2": "re2",
+        "rulesNode": "rulesNode",
+        "skylib": "skylib"
+      }
+    },
+    "rulesNode": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1737054113,
+        "narHash": "sha256-XNvt8jOfYwyhwHzOdEmSRrcs2I1gBlT5xA17W+MCR0s=",
+        "owner": "bazel-contrib",
+        "repo": "rules_nodejs",
+        "rev": "398bcf902e3ccf45ec3ff095609fd3f13833ad26",
+        "type": "github"
+      },
+      "original": {
+        "owner": "bazel-contrib",
+        "ref": "v6.3.3",
+        "repo": "rules_nodejs",
+        "type": "github"
+      }
+    },
+    "skylib": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1685561047,
+        "narHash": "sha256-q4puEbkReCUzILfIn38ZKE1NAQ1aCCsH/PvHXEf2uWw=",
+        "owner": "bazelbuild",
+        "repo": "bazel-skylib",
+        "rev": "288731ef9f7f688932bd50e704a91a45ec185f9b",
+        "type": "github"
+      },
+      "original": {
+        "owner": "bazelbuild",
+        "ref": "1.4.2",
+        "repo": "bazel-skylib",
+        "type": "github"
       }
     }
   },

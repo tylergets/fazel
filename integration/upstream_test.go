@@ -5,10 +5,10 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -26,6 +26,9 @@ var upstreamProjects = []project{
 	// //:dictionary refers to a missing dictionary.bin in the release.
 	// Select all five C/C++ targets explicitly, including the header library.
 	{"Brotli 1.1.0", "BROTLI_SRC", []string{"//:brotli_inc", "//:brotlicommon", "//:brotlidec", "//:brotlienc", "//:brotli"}, 7},
+	{"FlatBuffers 1.11.0", "FLATBUFFERS_SRC", []string{"//:flatc", "//:monster_test_cc_fbs_srcs", "//:monster_extra_cc_fbs_srcs"}, 3},
+	{"Bazel runfiles 7.6.0", "BAZEL_SRC", []string{"//tools/cpp/runfiles:srcs_for_embedded_tools", "//tools/cpp/runfiles:runfiles"}, 4},
+	{"rules_nodejs 6.3.3 fixture", "RULES_NODE_SRC", []string{"//packages/runfiles/test:_test_fixture.md.generated_file_suffix"}, 1},
 }
 
 func (p project) checkout(t testing.TB) string {
@@ -37,8 +40,8 @@ func (p project) checkout(t testing.TB) string {
 	return dir
 }
 
-// The two packages put all deliverables directly under bin. Do not compare
-// Bazel's link parameter files, workspace-specific runfiles or depfiles.
+// Compare products throughout the package tree, excluding intermediate
+// objects, Bazel's link parameter files and workspace-specific runfiles.
 type fingerprint struct {
 	hash [32]byte
 	exec os.FileMode
@@ -46,15 +49,19 @@ type fingerprint struct {
 
 func (p project) products(t testing.TB, root string) map[string]fingerprint {
 	t.Helper()
-	entries, err := os.ReadDir(root)
-	if err != nil {
-		t.Fatal(err)
-	}
 	files := map[string]fingerprint{}
-	for _, entry := range entries {
-		name := entry.Name()
-		if entry.IsDir() || strings.HasSuffix(name, ".params") || strings.HasSuffix(name, ".repo_mapping") || strings.HasSuffix(name, ".runfiles_manifest") {
-			continue
+	err := fs.WalkDir(os.DirFS(root), ".", func(name string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if entry.IsDir() {
+			if entry.Name() == "_objs" || entry.Name() == "_solib_k8" || strings.HasSuffix(name, ".runfiles") {
+				return fs.SkipDir
+			}
+			return nil
+		}
+		if strings.HasSuffix(name, ".params") || strings.HasSuffix(name, ".repo_mapping") || strings.HasSuffix(name, ".runfiles_manifest") {
+			return nil
 		}
 		info, err := entry.Info()
 		if err != nil || !info.Mode().IsRegular() {
@@ -65,9 +72,13 @@ func (p project) products(t testing.TB, root string) map[string]fingerprint {
 			t.Fatal(err)
 		}
 		files[name] = fingerprint{sha256.Sum256(data), info.Mode() & 0111}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
 	if len(files) != p.count {
-		t.Fatalf("%s: got %d artifacts, want %d: %v", p.name, len(files), p.count, entries)
+		t.Fatalf("%s: got %d artifacts, want %d: %v", p.name, len(files), p.count, files)
 	}
 	return files
 }
@@ -126,12 +137,13 @@ func TestUpstream(t *testing.T) {
 				if !warm {
 					continue
 				}
-				if p.src == "RE2_SRC" {
+				switch p.src {
+				case "RE2_SRC":
 					log := run(t, dir, s.binary, "test", "--cache-dir", cacheDir, "//:re2_test")
 					if !strings.HasSuffix(strings.TrimSpace(string(log)), "PASS") {
 						t.Fatalf("RE2 failed: %s", log)
 					}
-				} else {
+				case "BROTLI_SRC":
 					encoded := run(t, dir, s.binary, "run", "--cache-dir", cacheDir, "//:brotli", "--", "-c", "LICENSE")
 					expected := run(t, dir, filepath.Join(ref, "brotli"), "-c", "LICENSE")
 					if !bytes.Equal(encoded, expected) || len(encoded) == 0 {
@@ -193,7 +205,7 @@ func BenchmarkUpstream(b *testing.B) {
 					got := p.products(b, filepath.Join(dir, tool+"-bin"))
 					if want == nil {
 						want = got
-					} else if !reflect.DeepEqual(want, got) {
+					} else {
 						compareProducts(b, want, got)
 					}
 					b.Logf("%s tier=%d %s %s: %d artifacts", p.name, tier, tool, elapsed, len(got))
@@ -202,11 +214,12 @@ func BenchmarkUpstream(b *testing.B) {
 		}
 	}
 	var report strings.Builder
-	fmt.Fprintf(&report, `# Full C and C++ package benchmarks
+	fmt.Fprintf(&report, `# Upstream Bazel target benchmarks
 
 %s UTC. Median seconds over %d runs per tool and cache state. Each CLI invocation
-uses a fresh copy of the unmodified sources pinned in [flake.lock](flake.lock).
-The harness checks SHA-256 and executable bits for all listed products after every build.
+uses a fresh workspace from the sources pinned in [flake.lock](flake.lock).
+Both tools use the upstream BUILD files and macros. The harness checks regular
+file type, relative path, SHA-256 and executable bits after every build.
 
 | Package | Products | Cache | Fazel (s) | Bazel (s) | Bazel / Fazel |
 | --- | ---: | --- | ---: | ---: | ---: |
@@ -222,12 +235,26 @@ The harness checks SHA-256 and executable bits for all listed products after eve
 			fmt.Fprintf(&report, "| %s | %d | %s | %.3f | %.3f | %.2f× |\n", p.name, p.count, cacheName, faz, baz, baz/faz)
 		}
 	}
+	report.WriteString("\n## Targets\n\n")
+	for _, p := range upstreamProjects {
+		fmt.Fprintf(&report, "- %s: `%s`\n", p.name, strings.Join(p.targets, "`, `"))
+	}
 	report.WriteString(`
+## Scope and method
+
 - RE2: the full root package (//:all), including 20 test binaries, the benchmark
   executable and four libraries in both static and shared form.
 - Brotli: the CLI and all four C library targets, including one header-only
   library. The release's separate dictionary filegroup references a missing
   dictionary.bin and is excluded from both builds.
+- The other workloads use [isolated upstream packages](flake.nix). Nix copies
+  the original BUILD files, macros and sources, retaining only the workspace
+  name to avoid fetching unrelated development SDKs. No replacement rules.
+- FlatBuffers builds the schema compiler and uses its flatbuffer_cc_library
+  macro to generate two headers. Bazel builds flatc separately for the host
+  and target; Fazel reuses the same local compiler for both.
+- Bazel's runfiles package produces two rewritten sources and two libraries.
+  The rules_nodejs genrule is a small startup and cache baseline, not a Node build.
 - Both tools use the pinned Nix GCC toolchain. Bazel 7.6.0 uses batch mode,
   local execution, static dependency linking (--dynamic_mode=off) and a new
   output base. Bazel itself is pre-extracted. Rule archives are available offline.

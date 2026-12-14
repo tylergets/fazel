@@ -6,7 +6,7 @@ import (
 	"strings"
 )
 
-func expand(cmd, pkg, binPrefix string, outputs, inputs []string, locations map[label][]string) (string, error) {
+func (a *analyzer) expand(cmd, pkg, binPrefix string, outputs, inputs []string, locations map[label][]string) (string, error) {
 	var result strings.Builder
 	for {
 		before, rest, found := strings.Cut(cmd, "$")
@@ -57,7 +57,7 @@ func expand(cmd, pkg, binPrefix string, outputs, inputs []string, locations map[
 			if singular != "location" && singular != "execpath" && singular != "rootpath" {
 				return "", fmt.Errorf("unsupported expansion %q", token)
 			}
-			dep, err := parseLabel(pkg, strings.TrimSpace(text))
+			dep, err := a.parseLabel(pkg, strings.TrimSpace(text))
 			if err != nil {
 				return "", err
 			}

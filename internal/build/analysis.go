@@ -26,13 +26,14 @@ type action struct {
 }
 
 type graph struct {
-	Packages map[string]string // empty digest means a checked non-package directory
-	Modules  map[string]string
-	Globs    []globRecord
-	Sources  []string
-	Actions  []action // topological order
-	Programs []string
-	Runfiles map[string][]string `json:",omitempty"`
+	Workspace string            `json:",omitempty"`
+	Packages  map[string]string // empty digest means a checked non-package directory
+	Modules   map[string]string
+	Globs     []globRecord
+	Sources   []string
+	Actions   []action // topological order
+	Programs  []string
+	Runfiles  map[string][]string `json:",omitempty"`
 }
 
 type packageFile struct {
@@ -80,6 +81,12 @@ func (a *analyzer) lookup(pkg string) (*packageFile, error) {
 }
 
 func (a *analyzer) matches(g graph) bool {
+	if g.Workspace != "" {
+		name, err := workspaceName()
+		if err != nil || name != g.Workspace {
+			return false
+		}
+	}
 	for pkg, digest := range g.Packages {
 		f, err := a.lookup(pkg)
 		if err != nil || f.digest != digest {
@@ -99,6 +106,24 @@ func (a *analyzer) matches(g graph) bool {
 		}
 	}
 	return true
+}
+
+// Macros often refer to their own repository by the WORKSPACE name, even
+// when that project is the main repository.
+func (a *analyzer) parseLabel(pkg, text string) (label, error) {
+	if strings.HasPrefix(text, "@") {
+		if a.graph.Workspace == "" {
+			name, err := workspaceName()
+			if err != nil {
+				return label{}, err
+			}
+			a.graph.Workspace = name
+		}
+		if rest, ok := strings.CutPrefix(text, "@"+a.graph.Workspace+"//"); ok {
+			text = "//" + rest
+		}
+	}
+	return parseLabel(pkg, text)
 }
 
 func workspaceOutput(name string) bool {
@@ -146,7 +171,7 @@ func (a *analyzer) roots(targets []string) ([]label, error) {
 		if prefix, ok := strings.CutSuffix(text, ":*"); ok {
 			text = prefix + ":all"
 		}
-		l, err := parseLabel("", text)
+		l, err := a.parseLabel("", text)
 		if err != nil {
 			return nil, err
 		}
@@ -336,7 +361,7 @@ func (a *analyzer) resolveRule(l label, r *rule) (target, error) {
 	get := func(labels []string, runtime bool) ([]string, error) {
 		var files []string
 		for _, text := range labels {
-			dep, err := parseLabel(l.pkg, text)
+			dep, err := a.parseLabel(l.pkg, text)
 			if err != nil {
 				return nil, err
 			}
@@ -354,7 +379,7 @@ func (a *analyzer) resolveRule(l label, r *rule) (target, error) {
 		return unique(files), nil
 	}
 	if r.kind == "alias" {
-		dep, err := parseLabel(l.pkg, r.actual)
+		dep, err := a.parseLabel(l.pkg, r.actual)
 		if err != nil {
 			return target{}, err
 		}
@@ -363,7 +388,7 @@ func (a *analyzer) resolveRule(l label, r *rule) (target, error) {
 	if r.kind == "test_suite" {
 		var t target
 		for _, text := range r.tests {
-			test, err := parseLabel(l.pkg, text)
+			test, err := a.parseLabel(l.pkg, text)
 			if err != nil {
 				return target{}, err
 			}
@@ -409,9 +434,13 @@ func (a *analyzer) resolveRule(l label, r *rule) (target, error) {
 		if err := a.checkBoundary(label{l.pkg, name}); err != nil {
 			return target{}, err
 		}
-		t.files = append(t.files, binPrefix+path.Join(l.pkg, name))
+		out := binPrefix + path.Join(l.pkg, name)
+		t.files = append(t.files, out)
+		if strings.Contains(r.cmd, "$(location") || strings.Contains(r.cmd, "$(execpath") || strings.Contains(r.cmd, "$(rootpath") {
+			locations[label{l.pkg, name}] = []string{out}
+		}
 	}
-	cmd, err := expand(r.cmd, l.pkg, binPrefix, t.files, srcs, locations)
+	cmd, err := a.expand(r.cmd, l.pkg, binPrefix, t.files, srcs, locations)
 	if err != nil {
 		return target{}, err
 	}
