@@ -667,6 +667,18 @@ func TestVitest(t *testing.T) {
 func TestPatchedVite(t *testing.T) {
 	s := setup(t)
 	p := vitestProject
+	t.Setenv("ASPECT_TOOLS_TELEMETRY_ENDPOINT", "")
+	t.Setenv("DO_NOT_TRACK", "1")
+	// Resolve the same generated config_setting used by ts_project. The
+	// rules_ts extension watches the version file and templates a BUILD
+	// over the SHA-512-pinned TypeScript archive.
+	const ts = `
+bazel_dep(name = "aspect_rules_ts", version = "3.9.2", dev_dependency = True)
+bazel_dep(name = "aspect_tools_telemetry", version = "0.5.2")
+ts = use_extension("@aspect_rules_ts//ts:extensions.bzl", "ext", dev_dependency = True)
+ts.deps(ts_version_from = "//:ts-version.json")
+use_repo(ts, "npm_typescript")
+`
 	const patch = `--- a/package.json
 +++ b/package.json
 @@ -3,7 +3,7 @@
@@ -689,18 +701,20 @@ func TestPatchedVite(t *testing.T) {
 			return string(data)
 		}
 		writeWorkspace(t, dir, map[string]string{
-			"vite.patch": patch,
+			"vite.patch":      patch,
+			"ts-version.json": `{"devDependencies":{"typescript":"5.8.2"}}`,
 			"MODULE.bazel": strings.Replace(read("MODULE.bazel"), `pnpm_lock = "//:pnpm-lock.yaml"`,
-				`pnpm_lock = "//:pnpm-lock.yaml", patches = {"vite": ["//:vite.patch"]}, patch_args = {"vite": ["-p1"]}`, 1),
+				`pnpm_lock = "//:pnpm-lock.yaml", patches = {"vite": ["//:vite.patch"]}, patch_args = {"vite": ["-p1"]}`, 1) + ts,
 			"pnpm-lock.yaml": strings.Replace(read("pnpm-lock.yaml"), "      vitest:", "      vite:\n        specifier: 7.3.8\n        version: 7.3.8\n      vitest:", 1),
 			"BUILD": `load("@npm//:vite/package_json.bzl", vite_bin = "bin")
-` + read("BUILD") + `exports_files(["vite.patch"])
+` + strings.Replace(read("BUILD"), `srcs = ["src/total.js"]`,
+				`srcs = select({"@npm_typescript//:is_typescript_5_or_greater": ["src/total.js"]})`, 1) + `exports_files(["vite.patch"])
 `,
 		})
 		return dir
 	}
 	oracle := checkout()
-	run(t, oracle, os.Getenv("BAZEL_9"), bazel9Args(t.TempDir(), "test", append([]string{"--jobs=8"}, p.targets...)...)...)
+	run(t, oracle, os.Getenv("BAZEL_9"), bazel9Args(t.TempDir(), "test", append([]string{"--jobs=8", "--repo_env=DO_NOT_TRACK=1", "--repo_env=ASPECT_TOOLS_TELEMETRY_ENDPOINT="}, p.targets...)...)...)
 	want := p.scan(t, filepath.Join(oracle, "bazel-bin"), oracle)
 	local := t.TempDir()
 	for _, version := range []string{"", "9.3.3"} {

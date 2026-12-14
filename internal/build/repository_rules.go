@@ -112,6 +112,7 @@ func (r *resolver) repositoryRule(prefix string, p *loader) builtinFunc {
 				fields := starlark.StringDict{
 					"attr": record("attr", values), "name": values["name"],
 					"file":                 starlark.NewBuiltin("file", work.file),
+					"template":             starlark.NewBuiltin("template", work.template),
 					"delete":               starlark.NewBuiltin("delete", work.delete),
 					"download":             starlark.NewBuiltin("download", work.download),
 					"download_and_extract": starlark.NewBuiltin("download_and_extract", work.downloadAndExtract),

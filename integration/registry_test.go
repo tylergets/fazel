@@ -324,13 +324,18 @@ generate = repository_rule(implementation=_generate)
 
 def _unpack(ctx):
     result = ctx.download_and_extract(
-        url=["https://example.invalid/sample.tar"], output="sdk/lib", sha256=ctx.attr.digest)
+        url=["https://example.invalid/sample.tar"], output="sdk/lib", sha256=ctx.attr.digest, canonical_id="sample")
     ctx.file("BUILD", 'exports_files(["sdk/lib/data", "receipt"])')
-    ctx.file("receipt", result.sha256 + "\n" + ctx.read("sdk/lib/data"), executable=False)
+    ctx.template("receipt", ctx.path(Label("//:receipt.in")), {
+        "{pin}": "{sha256}",
+        "{sha256}": result.sha256,
+        "{text}": ctx.read("sdk/lib/data"),
+    }, executable=False)
 unpack = repository_rule(implementation=_unpack, attrs={"digest": attr.string()})`,
+			"receipt.in": "{pin}\n{text}",
 			"BUILD": `genrule(name="read", srcs=["@assets","@first//:name","@second//:name",
     "@nested//:sdk/lib/data","@nested//:receipt"],
-    outs=["result"], cmd="cat $(SRCS) > $@")`,
+    outs=["result"], cmd="test ! -x $(location @nested//:receipt) && cat $(SRCS) > $@")`,
 		})
 		return dir
 	}
@@ -345,6 +350,13 @@ unpack = repository_rule(implementation=_unpack, attrs={"digest": attr.string()}
 			t.Fatalf("warm=%v: %+v", warm, st)
 		}
 		compareProducts(t, want, p.products(t, filepath.Join(dir, "fazel-bin")))
+	}
+	dir := checkout()
+	writeWorkspace(t, dir, map[string]string{"receipt.in": "edited {text}"})
+	st := s.build(t, dir, cache, p.targets...)
+	got, err := os.ReadFile(filepath.Join(dir, "fazel-bin/result"))
+	if err != nil || st.Hit || !bytes.HasSuffix(got, []byte("edited from archive\n")) {
+		t.Fatalf("template edit: %+v: %q: %v", st, got, err)
 	}
 }
 

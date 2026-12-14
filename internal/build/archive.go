@@ -26,6 +26,7 @@ import (
 type archiveSource struct {
 	File, SHA256, Prefix string
 	Integrity            string `json:",omitempty"`
+	CanonicalID          string `json:",omitempty"`
 	Format               string `json:",omitempty"`
 	PatchStrip           int
 	Patches              [][]byte            `json:",omitempty"`
@@ -71,9 +72,9 @@ func pinnedArchive(raw, digest, integrity, prefix, format string) (*archiveSourc
 
 func (r *resolver) httpArchive(namespace string) builtinFunc {
 	return func(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
-		var name, raw, digest, integrity, prefix, format, build string
+		var name, raw, digest, integrity, prefix, format, build, canonical string
 		var urls stringList
-		if err := starlark.UnpackArgs("http_archive", args, kwargs, "name", &name, "url?", &raw, "urls?", &urls, "sha256?", &digest, "integrity?", &integrity, "strip_prefix?", &prefix, "type?", &format, "build_file_content?", &build); err != nil {
+		if err := starlark.UnpackArgs("http_archive", args, kwargs, "name", &name, "url?", &raw, "urls?", &urls, "sha256?", &digest, "integrity?", &integrity, "strip_prefix?", &prefix, "type?", &format, "build_file_content?", &build, "canonical_id?", &canonical); err != nil {
 			return nil, err
 		}
 		if !validRepo(name) {
@@ -89,6 +90,7 @@ func (r *resolver) httpArchive(namespace string) builtinFunc {
 		if err != nil {
 			return nil, err
 		}
+		source.CanonicalID = canonical
 		if build != "" {
 			source.Overlay = map[string][]byte{"BUILD.bazel": []byte(build)}
 		}

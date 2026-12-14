@@ -50,6 +50,7 @@
       # language toolchains that aren't selected by js_test.
       bazel9Modules = [
         "aspect_tools_telemetry/0.5.2"
+        "aspect_rules_ts/3.9.2"
         "buildifier_prebuilt/10.3.0.1"
         "bazel_env.bzl/0.11.1" "rules_coreutils/1.0.2"
         "aspect_rules_js/3.6.1" "bazel_lib/3.7.0" "rules_nodejs/6.7.7"

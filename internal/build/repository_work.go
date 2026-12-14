@@ -97,13 +97,13 @@ func (w *repoWork) context(kind string, fields starlark.StringDict) starlark.Val
 // instead of sending the expanded binaries through the analysis cache.
 func (w *repoWork) downloadAndExtract(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 	var url starlark.Value
-	var output, digest, format, prefix, integrity string
+	var output, digest, format, prefix, integrity, canonical string
 	var auth *starlark.Dict
 	if len(args) > 5 {
 		return nil, fmt.Errorf("download_and_extract supports at most five positional arguments")
 	}
 	if err := starlark.UnpackArgs(fn.Name(), args, kwargs, "url", &url, "output?", &output, "sha256?", &digest,
-		"type?", &format, "stripPrefix?", &prefix, "auth?", &auth, "integrity?", &integrity); err != nil {
+		"type?", &format, "stripPrefix?", &prefix, "auth?", &auth, "integrity?", &integrity, "canonical_id?", &canonical); err != nil {
 		return nil, err
 	}
 	if w.root != nil || w.files != nil || w.archive != nil {
@@ -121,6 +121,8 @@ func (w *repoWork) downloadAndExtract(_ *starlark.Thread, fn *starlark.Builtin, 
 		return nil, err
 	}
 	src.Output = output
+	// Separate extracted trees even when the basename and checksum match.
+	src.CanonicalID = canonical
 	src.Files = map[string]repoFile{}
 	w.archive = src
 	return downloadResult(src.SHA256, src.Integrity), nil
@@ -133,6 +135,51 @@ func (w *repoWork) file(_ *starlark.Thread, _ *starlark.Builtin, args starlark.T
 	if err := starlark.UnpackArgs("file", args, kwargs, "path", &value, "content?", &content, "executable?", &executable); err != nil {
 		return nil, err
 	}
+	return w.writeFile(value, content, executable)
+}
+
+func (w *repoWork) template(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+	var output, template starlark.Value
+	var substitutions *starlark.Dict
+	executable, watch := true, "auto"
+	if len(args) > 4 {
+		return nil, fmt.Errorf("template supports at most four positional arguments")
+	}
+	if err := starlark.UnpackArgs(fn.Name(), args, kwargs, "path", &output, "template", &template,
+		"substitutions?", &substitutions, "executable?", &executable, "watch_template?", &watch); err != nil {
+		return nil, err
+	}
+	switch watch {
+	case "auto", "no":
+	case "yes":
+		switch template.(type) {
+		case labelValue, repoSource, workspacePath:
+		default:
+			return nil, fmt.Errorf("cannot watch a template inside the repository being generated")
+		}
+	default:
+		return nil, fmt.Errorf("invalid watch_template %q", watch)
+	}
+	data, err := w.readFile(template, watch != "no")
+	if err != nil {
+		return nil, err
+	}
+	content := string(data)
+	if substitutions != nil {
+		// Bazel performs literal replacements in dictionary insertion order.
+		for _, pair := range substitutions.Items() {
+			key, keyOK := starlark.AsString(pair[0])
+			value, valueOK := starlark.AsString(pair[1])
+			if !keyOK || !valueOK {
+				return nil, fmt.Errorf("expected string substitutions")
+			}
+			content = strings.ReplaceAll(content, key, value)
+		}
+	}
+	return w.writeFile(output, content, executable)
+}
+
+func (w *repoWork) writeFile(value starlark.Value, content string, executable bool) (starlark.Value, error) {
 	name, err := w.relativePath(value)
 	if err != nil {
 		return nil, err
@@ -160,6 +207,10 @@ func (w *repoWork) file(_ *starlark.Thread, _ *starlark.Builtin, args starlark.T
 	if err := w.root.MkdirAll(path.Dir(name), 0755); err != nil {
 		return nil, err
 	}
+	// Replace the entry so an earlier write cannot supply its mode.
+	if err := w.root.Remove(name); err != nil && !os.IsNotExist(err) {
+		return nil, err
+	}
 	return starlark.None, w.root.WriteFile(name, file.Data, 0644|file.Exec)
 }
 
@@ -168,6 +219,11 @@ func (w *repoWork) read(_ *starlark.Thread, _ *starlark.Builtin, args starlark.T
 	if err := starlark.UnpackArgs("read", args, kwargs, "path", &value); err != nil {
 		return nil, err
 	}
+	data, err := w.readFile(value, true)
+	return starlark.String(data), err
+}
+
+func (w *repoWork) readFile(value starlark.Value, watch bool) ([]byte, error) {
 	if src, ok := value.(repoSource); ok {
 		value = src.label
 	}
@@ -177,8 +233,10 @@ func (w *repoWork) read(_ *starlark.Thread, _ *starlark.Builtin, args starlark.T
 			return nil, err
 		}
 		w.dynamicInputs = true
-		w.trackSource(src.name, cache.Digest(data))
-		return starlark.String(data), nil
+		if watch {
+			w.trackSource(src.name, cache.Digest(data))
+		}
+		return data, nil
 	}
 	if l, ok := value.(labelValue); ok {
 		w.dynamicInputs = true
@@ -197,8 +255,10 @@ func (w *repoWork) read(_ *starlark.Thread, _ *starlark.Builtin, args starlark.T
 		if err != nil {
 			return nil, err
 		}
-		w.trackSource(name, cache.Digest(data))
-		return starlark.String(data), nil
+		if watch {
+			w.trackSource(name, cache.Digest(data))
+		}
+		return data, nil
 	}
 	name, err := w.relativePath(value)
 	if err != nil {
@@ -214,14 +274,12 @@ func (w *repoWork) read(_ *starlark.Thread, _ *starlark.Builtin, args starlark.T
 			return nil, err
 		}
 		defer root.Close()
-		data, err := root.ReadFile(name)
-		return starlark.String(data), err
+		return root.ReadFile(name)
 	}
 	if err := w.open(); err != nil {
 		return nil, err
 	}
-	data, err := w.root.ReadFile(name)
-	return starlark.String(data), err
+	return w.root.ReadFile(name)
 }
 
 // Keep paths inside the repository distinct from executable tool labels.
