@@ -97,6 +97,12 @@ This is a single staging comparison, separate from the Bazel measurements.
 Run `nix develop -c python3 scripts/benchmark_staging.py --rounds 3` to
 compare isolated and shared staging, then measure deferred cleanup separately.
 
+The [memory benchmark](integration/memory_test.go) builds 128 files of 2 MiB
+and feeds them into a final action. Across three runs with eight workers,
+Fazel’s median peak RSS was **75.2 MiB** cold and **65.3 MiB** on an unchanged
+rebuild. This measures the Fazel process alone. The benchmark checks all
+129 files against Bazel after each build.
+
 ## Bazel compatibility
 
 Fazel evaluates Starlark in `BUILD.bazel` and `BUILD` files. For example:
@@ -191,6 +197,7 @@ nix flake check                                  # Build and run compatibility c
 nix develop -c go test -count=1 -v ./...          # Run tests with verbose output
 ./scripts/benchmark.sh 20                         # Regenerate BENCHMARKS.md
 ./scripts/benchmark.sh --upstream 3               # Compiled C/C++ packages only
+nix develop -c go test -run '^$' -bench '^BenchmarkMemory$' -benchtime=3x ./integration
 ```
 
 The regular suite uses a two-department catalog with 201 rules. The benchmark

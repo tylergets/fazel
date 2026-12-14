@@ -234,6 +234,35 @@ func (s suite) worktrees(t *testing.T, oracle string) {
 			t.Errorf("expected full remote reuse, got %+v", st)
 		}
 	})
+	t.Run("mixed_hits", func(t *testing.T) {
+		// Both branches need the restored seed. Neither may see stale
+		// checkout contents, and an unchanged rebuild should preserve files.
+		dir, disk := s.checkout(t), t.TempDir()
+		s.build(t, dir, disk, "//diamond:seed")
+		seed := filepath.Join(dir, "fazel-bin/diamond/base")
+		if err := os.Remove(seed); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(seed, []byte("oops"), 0555); err != nil {
+			t.Fatal(err)
+		}
+		st := s.build(t, dir, disk, "//diamond:build")
+		if st.Executed != 3 || st.Restored != 1 {
+			t.Fatalf("expected one restored seed and three new actions: %+v", st)
+		}
+		compare(t, oracle, dir, "diamond")
+		before, err := os.Stat(seed)
+		if err != nil {
+			t.Fatal(err)
+		}
+		run(t, dir, s.binary, "gc", "--cache-dir="+disk)
+		st = s.build(t, dir, disk, "//diamond:build")
+		after, err := os.Stat(seed)
+		if err != nil || !os.SameFile(before, after) || st.Restored != 4 {
+			t.Fatalf("unchanged seed replaced or cache lost after gc: %+v, %v", st, err)
+		}
+		compare(t, oracle, dir, "diamond")
+	})
 	t.Run("dirty", func(t *testing.T) {
 		edit := func(dir string) {
 			for path, text := range map[string]string{

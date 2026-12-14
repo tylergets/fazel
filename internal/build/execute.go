@@ -1,6 +1,7 @@
 package build
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"fmt"
@@ -46,25 +47,52 @@ func decodeOutputs(buf []byte, n int) [][]byte {
 	return files
 }
 
-func (e *executor) execute(ctx context.Context, a *action) (bool, error) {
+func (e *executor) prepareExecution() {
 	tools := os.Getenv("FAZEL_TOOL_PATH")
-	var key, manifest string
 	if tools != "" {
+		e.platform = cache.Key("platform", []any{runtime.GOOS, runtime.GOARCH, tools, e.local})
+	} else {
+		tools = os.Getenv("PATH")
+	}
+	e.pathEnv = "PATH=" + tools
+	_, err := os.Stat("fazel-bin")
+	e.existing = err == nil
+}
+
+func (e *executor) executable(tool string) (string, error) {
+	if strings.Contains(tool, "/") {
+		return tool, nil
+	}
+	if path, ok := e.tools.Load(tool); ok {
+		return path.(string), nil
+	}
+	for _, dir := range filepath.SplitList(strings.TrimPrefix(e.pathEnv, "PATH=")) {
+		p := filepath.Join(dir, tool)
+		if info, err := os.Stat(p); err == nil && info.Mode().IsRegular() && info.Mode()&0111 != 0 {
+			e.tools.Store(tool, p)
+			return p, nil
+		}
+	}
+	return "", fmt.Errorf("tool %s not in action PATH", tool)
+}
+
+func (e *executor) execute(ctx context.Context, a *action) (bool, error) {
+	var key, manifest string
+	if e.platform != "" {
 		if a.Depfile != "" {
-			manifest = cache.Key("includes", []any{runtime.GOOS, runtime.GOARCH, tools, e.local, a, e.files[a.Inputs[0]].digest})
+			manifest = cache.Key("includes", []any{e.platform, a, e.files[a.Inputs[0]].digest})
 			if mask, ok := e.store.Get(manifest); ok && len(mask) == len(a.Inputs) && mask[0] == 1 {
 				key = e.objectKey(manifest, a.Inputs, mask)
 			}
 		} else {
-			parts := []any{runtime.GOOS, runtime.GOARCH, tools, e.local, a}
+			parts := make([]any, 0, 2+2*len(a.Inputs))
+			parts = append(parts, e.platform, a)
 			for _, name := range a.Inputs {
 				in := e.files[name]
 				parts = append(parts, in.digest, in.mode)
 			}
 			key = cache.Key("action", parts)
 		}
-	} else {
-		tools = os.Getenv("PATH")
 	}
 	if key != "" {
 		if data, ok := e.store.Get(key); ok {
@@ -98,11 +126,27 @@ func (e *executor) execute(ctx context.Context, a *action) (bool, error) {
 			if err := os.MkdirAll(filepath.Dir(p), 0755); err != nil {
 				return err
 			}
+			data := in.data
+			if e.local && in.producer != nil {
+				// Only a downstream miss needs to restage a cached artifact.
+				// Recheck the published copy in case the checkout was edited.
+				var err error
+				data, err = os.ReadFile(outputPath(name))
+				if err != nil {
+					return err
+				}
+				if cache.Digest(data) != in.digest {
+					return fmt.Errorf("%s changed during the build", name)
+				}
+			}
 			e.staged.Add(1)
-			return os.WriteFile(p, in.data, in.mode)
+			return os.WriteFile(p, data, in.mode)
 		}
 		if e.local {
-			in.stage.Do(func() { in.stageErr = write() })
+			in.stage.Do(func() {
+				in.stageErr = write()
+				in.data = nil // all other consumers use this staged copy
+			})
 			if in.stageErr != nil {
 				return false, in.stageErr
 			}
@@ -119,22 +163,13 @@ func (e *executor) execute(ctx context.Context, a *action) (bool, error) {
 	if len(args) == 0 {
 		args = []string{"bash", "-e", "-o", "pipefail", "-c", a.Command}
 	}
-	tool := args[0]
-	if !strings.Contains(tool, "/") {
-		for _, path := range filepath.SplitList(tools) {
-			p := filepath.Join(path, tool)
-			if info, err := os.Stat(p); err == nil && info.Mode()&0111 != 0 {
-				tool = p
-				break
-			}
-		}
-		if !strings.Contains(tool, "/") {
-			return false, fmt.Errorf("tool %s not in action PATH", tool)
-		}
+	tool, err := e.executable(args[0])
+	if err != nil {
+		return false, err
 	}
 	cmd := exec.CommandContext(ctx, tool, args[1:]...)
 	cmd.Dir = dir
-	cmd.Env = []string{"PATH=" + tools, "LC_ALL=C"}
+	cmd.Env = []string{e.pathEnv, "LC_ALL=C"}
 	if args[0] == "gcc" {
 		// GCC embeds PWD in DWARF. Keep debug objects location independent.
 		cmd.Env = append(cmd.Env, "PWD=/proc/self/cwd")
@@ -177,9 +212,19 @@ func (e *executor) execute(ctx context.Context, a *action) (bool, error) {
 func (e *executor) publish(a *action, files [][]byte, dir string) error {
 	for i, name := range a.Outputs {
 		out := e.files[name]
-		out.data = files[i]
-		out.digest = cache.Digest(out.data)
+		data := files[i]
+		// Only downstream actions need an input digest. Local misses already
+		// have the file in the execution tree and never need the bytes again.
+		if len(out.producer.children) > 0 {
+			out.digest = cache.Digest(data)
+			if !e.local {
+				out.data = data
+			}
+		}
 		dest := outputPath(name)
+		if e.existing && dir == "" && matchesOutput(dest, data, out.mode) {
+			continue
+		}
 		// A fresh checkout on the same filesystem needs no second data copy.
 		// For existing destinations preserve atomic replacement via rename.
 		if dir != "" {
@@ -190,9 +235,19 @@ func (e *executor) publish(a *action, files [][]byte, dir string) error {
 				continue
 			}
 		}
-		if err := cache.WriteFile(dest, out.data, out.mode); err != nil {
+		if err := cache.WriteFile(dest, data, out.mode); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// Never trust timestamps or follow symlinks when deciding to skip a write.
+func matchesOutput(path string, data []byte, mode os.FileMode) bool {
+	info, err := os.Lstat(path)
+	if err != nil || info.Mode() != mode || info.Size() != int64(len(data)) {
+		return false
+	}
+	previous, err := os.ReadFile(path)
+	return err == nil && bytes.Equal(previous, data)
 }
