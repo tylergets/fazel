@@ -244,6 +244,9 @@ func (p *loader) defineRule(thread *starlark.Thread, _ *starlark.Builtin, args s
 		var testonly starlark.Value
 		params := make([]any, 0, 8+2*len(fields))
 		params = append(params, "name", &r.name, "visibility??", &r.visibility, "tags?", &r.tags, "testonly?", &testonly)
+		if r.executable {
+			params = append(params, "args?", &r.args)
+		}
 		values := make([]starlark.Value, len(fields))
 		for i, f := range fields {
 			values[i] = f.def
@@ -446,14 +449,26 @@ func (a *analyzer) resolveCustom(l label, r *rule) (target, error) {
 						set.direct = append(set.direct, &ruleFile{file, shortPath(strings.TrimPrefix(file, cfg.binPrefix()))})
 					}
 				}
-				deps = append(deps, &dependency{labelValue{dep}, set, child.providers})
+				d := &dependency{labelValue: labelValue{dep}, files: set, providers: child.providers}
+				if len(child.programs) == 1 || len(child.runfiles) != 0 || child.defaultSet != nil || child.dataSet != nil {
+					d.runtime = &dependencyRuntime{bin: cfg.binPrefix(), native: child.runfiles, defaults: child.defaultSet, data: child.dataSet}
+					if len(child.programs) == 1 {
+						d.runtime.program = child.programs[0]
+					}
+				}
+				deps = append(deps, d)
 				filesByAttr[key] = append(filesByAttr[key], set)
 				if in.kind == "label" || in.kind == "executable" {
-					files := set.flatten()
-					if len(files) != 1 {
-						return target{}, fmt.Errorf("%s requires a single input", key)
+					var f *ruleFile
+					if in.kind == "executable" && len(child.programs) == 1 {
+						f = d.runtime.file(child.programs[0])
+					} else {
+						files := set.flatten()
+						if len(files) != 1 {
+							return target{}, fmt.Errorf("%s requires a single input", key)
+						}
+						f = files[0].(*ruleFile)
 					}
-					f := files[0].(*ruleFile)
 					if in.kind == "label" {
 						inputs[key] = f
 					} else {
@@ -532,6 +547,9 @@ func (a *analyzer) resolveCustom(l label, r *rule) (target, error) {
 	}
 	if c.provides != nil {
 		for item := range c.provides.Elements() {
+			if item == defaultInfoBuiltin {
+				continue
+			}
 			p, ok := item.(*provider)
 			if !ok || t.providers[p.key] == nil {
 				return target{}, fmt.Errorf("rule did not return advertised provider %s", item)
@@ -540,6 +558,18 @@ func (a *analyzer) resolveCustom(l label, r *rule) (target, error) {
 	}
 	if err := out.checkExecutable(&t); err != nil {
 		return target{}, err
+	}
+	if r.executable && t.defaultSet != nil {
+		t.runfiles = t.defaultSet.appendNames(nil)
+	}
+	if len(r.args) > 0 {
+		locations := make(map[label][]string)
+		for i, dep := range c.inputs["data"].labels {
+			locations[dep] = filesByAttr["data"][i].appendNames(nil)
+		}
+		if err := a.programArgs(l.pkg, t.programs[0], r.args, locations); err != nil {
+			return target{}, err
+		}
 	}
 	return t, nil
 }

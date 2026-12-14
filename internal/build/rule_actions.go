@@ -40,8 +40,9 @@ var defaultInfoBuiltin = starlark.NewBuiltin("DefaultInfo", defaultInfo)
 func defaultInfo(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 	var files *fileSet
 	var executable *ruleFile
-	var runfiles *ruleRunfiles
-	if err := starlark.UnpackArgs("DefaultInfo", args, kwargs, "files??", &files, "executable??", &executable, "runfiles??", &runfiles); err != nil {
+	var runfiles, data, defaults *ruleRunfiles
+	if err := starlark.UnpackArgs("DefaultInfo", args, kwargs, "files??", &files, "executable??", &executable,
+		"runfiles??", &runfiles, "data_runfiles??", &data, "default_runfiles??", &defaults); err != nil {
 		return nil, err
 	}
 	fields := starlark.StringDict{}
@@ -52,7 +53,18 @@ func defaultInfo(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, k
 		fields["executable"] = executable
 	}
 	if runfiles != nil {
-		fields["runfiles"] = runfiles
+		if data != nil || defaults != nil {
+			return nil, fmt.Errorf("cannot combine runfiles with data_runfiles or default_runfiles")
+		}
+		defaults = runfiles
+	} else if data != nil || defaults != nil {
+		if data == nil {
+			data = runfilesValue(new(fileSet))
+		}
+		fields["data_runfiles"] = data
+	}
+	if defaults != nil {
+		fields["runfiles"] = defaults
 	}
 	return record("DefaultInfo", fields), nil
 }
@@ -69,10 +81,29 @@ func (s *ruleActions) builtins() starlark.Value {
 		"write":           starlark.NewBuiltin("write", s.text),
 		"expand_template": starlark.NewBuiltin("expand_template", s.text),
 		"declare_file":    starlark.NewBuiltin("declare_file", s.declareFile),
+		"symlink":         starlark.NewBuiltin("symlink", s.symlink),
 		"run_shell":       starlark.NewBuiltin("run_shell", s.runShell),
 		"run":             starlark.NewBuiltin("run", s.run),
 		"args":            starlark.NewBuiltin("args", newArgs),
 	})
+}
+
+func (s *ruleActions) symlink(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+	var output, target *ruleFile
+	var executable bool
+	var progress string
+	if err := starlark.UnpackArgs("symlink", args, kwargs, "output", &output, "target_file", &target,
+		"is_executable?", &executable, "progress_message?", &progress); err != nil {
+		return nil, err
+	}
+	if !s.available(target) {
+		return nil, fmt.Errorf("unavailable symlink target %s", target)
+	}
+	act := action{Link: fileLink, Inputs: []string{target.name}}
+	if executable {
+		act.Link = executableLink
+	}
+	return starlark.None, s.register(&act, starlark.Tuple{output})
 }
 
 func (s *ruleActions) declare(name string) (*ruleFile, error) {
@@ -200,10 +231,13 @@ func newArgs(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwarg
 
 func (s *ruleActions) runShell(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 	var outputs, arguments *starlark.List
-	var inputs starlark.Value = starlark.Tuple{}
-	var command, progress string
+	var inputs, tools starlark.Value = starlark.Tuple{}, starlark.Tuple{}
+	var command, progress, mnemonic string
 	var useEnv bool
-	if err := starlark.UnpackArgs("run_shell", args, kwargs, "outputs", &outputs, "command", &command, "inputs?", &inputs, "arguments?", &arguments, "progress_message?", &progress, "use_default_shell_env?", &useEnv); err != nil {
+	var requirements *starlark.Dict
+	if err := starlark.UnpackArgs("run_shell", args, kwargs, "outputs", &outputs, "command", &command,
+		"inputs?", &inputs, "arguments?", &arguments, "progress_message?", &progress, "use_default_shell_env?", &useEnv,
+		"tools?", &tools, "mnemonic?", &mnemonic, "execution_requirements??", &requirements); err != nil {
 		return nil, err
 	}
 	files, err := sequence(inputs)
@@ -217,6 +251,16 @@ func (s *ruleActions) runShell(_ *starlark.Thread, _ *starlark.Builtin, args sta
 	// Unlike genrule, run_shell uses plain bash -c. When passing arguments
 	// the empty $0 keeps the first argument at $1.
 	act := action{Inputs: names, Args: []string{"bash", "-c", command}}
+	if err := act.requirements(requirements); err != nil {
+		return nil, err
+	}
+	if tools.Truth() {
+		act.Run = &runAction{DefaultEnv: useEnv}
+		if err := s.addTools(&act, tools); err != nil {
+			return nil, err
+		}
+		act.Inputs = unique(act.Inputs)
+	}
 	if arguments != nil && arguments.Len() > 0 {
 		act.Args = append(act.Args, "")
 	}
@@ -224,6 +268,29 @@ func (s *ruleActions) runShell(_ *starlark.Thread, _ *starlark.Builtin, args sta
 		return nil, err
 	}
 	return starlark.None, s.register(&act, outputs)
+}
+
+func (act *action) requirements(req *starlark.Dict) error {
+	if req == nil {
+		return nil
+	}
+	for _, pair := range req.Items() {
+		key, ok := starlark.AsString(pair[0])
+		if !ok || pair[1].Type() != "string" {
+			return fmt.Errorf("execution_requirements must map strings to strings")
+		}
+		switch key {
+		case "no-cache":
+			act.NoCache = true
+		case "no-remote", "no-remote-cache", "local":
+			act.NoRemote = true
+		case "no-remote-exec", "no-sandbox":
+			// Already executed locally.
+		default:
+			return fmt.Errorf("unsupported execution requirement %q", key)
+		}
+	}
+	return nil
 }
 
 func (act *action) addArguments(arguments *starlark.List) error {
@@ -275,12 +342,16 @@ func (s *ruleActions) run(_ *starlark.Thread, _ *starlark.Builtin, args starlark
 	var executable starlark.Value
 	var inputs, tools starlark.Value = starlark.Tuple{}, starlark.Tuple{}
 	var outputs, arguments *starlark.List
-	var env *starlark.Dict
+	var env, requirements *starlark.Dict
 	var progress, mnemonic string
 	act := action{Run: new(runAction)}
 	if err := starlark.UnpackArgs("run", args, kwargs, "outputs", &outputs, "executable", &executable,
 		"inputs?", &inputs, "tools?", &tools, "arguments?", &arguments, "mnemonic?", &mnemonic,
-		"progress_message?", &progress, "use_default_shell_env?", &act.Run.DefaultEnv, "env??", &env); err != nil {
+		"progress_message?", &progress, "use_default_shell_env?", &act.Run.DefaultEnv, "env??", &env,
+		"execution_requirements??", &requirements); err != nil {
+		return nil, err
+	}
+	if err := act.requirements(requirements); err != nil {
 		return nil, err
 	}
 	if env != nil {
@@ -302,32 +373,12 @@ func (s *ruleActions) run(_ *starlark.Thread, _ *starlark.Builtin, args starlark
 	if err != nil {
 		return nil, err
 	}
-	addTool := func(value starlark.Value) error {
-		f, ok := value.(*ruleFile)
-		if !ok || !s.available(f) {
-			return fmt.Errorf("unavailable tool %s", value)
-		}
-		act.Inputs = append(act.Inputs, f.name)
-		if runtime := s.toolFiles[f]; len(runtime) > 0 {
-			if err := act.Run.addRunfiles(&s.analyzer.graph, f.name, runtime); err != nil {
-				return err
-			}
-			act.Inputs = append(act.Inputs, runtime...)
-		}
-		return nil
-	}
-	items, err := sequence(tools)
-	if err != nil {
+	if err := s.addTools(&act, tools); err != nil {
 		return nil, err
-	}
-	for tool := range starlark.Elements(items) {
-		if err := addTool(tool); err != nil {
-			return nil, err
-		}
 	}
 	switch v := executable.(type) {
 	case *ruleFile:
-		if err := addTool(v); err != nil {
+		if err := s.addTools(&act, starlark.Tuple{v}); err != nil {
 			return nil, err
 		}
 		name := v.name
@@ -348,4 +399,25 @@ func (s *ruleActions) run(_ *starlark.Thread, _ *starlark.Builtin, args starlark
 		return nil, err
 	}
 	return starlark.None, s.register(&act, outputs)
+}
+
+func (s *ruleActions) addTools(act *action, tools starlark.Value) error {
+	items, err := sequence(tools)
+	if err != nil {
+		return err
+	}
+	for item := range starlark.Elements(items) {
+		f, ok := item.(*ruleFile)
+		if !ok || !s.available(f) {
+			return fmt.Errorf("unavailable tool %s", item)
+		}
+		act.Inputs = append(act.Inputs, f.name)
+		if runtime := s.toolFiles[f]; len(runtime) > 0 {
+			if err := act.Run.addRunfiles(&s.analyzer.graph, f.name, runtime); err != nil {
+				return err
+			}
+			act.Inputs = append(act.Inputs, runtime...)
+		}
+	}
+	return nil
 }

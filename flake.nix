@@ -60,6 +60,12 @@
         mkdir -p "$out/tools/cpp"
         cp ${bazelSrc}/tools/cpp/BUILD.tools "$out/tools/cpp/BUILD"
         cp ${bazelSrc}/tools/cpp/toolchain_utils.bzl "$out/tools/cpp/"
+        # Match //tools/cpp/runfiles:srcs_for_embedded_tools in Bazel 7.
+        mkdir -p "$out/tools/cpp/runfiles"
+        cp ${bazelSrc}/tools/cpp/runfiles/BUILD.tools "$out/tools/cpp/runfiles/BUILD"
+        cp ${bazelSrc}/tools/cpp/runfiles/runfiles_src.h "$out/tools/cpp/runfiles/runfiles.h"
+        sed 's|^#include.*/runfiles_src.h.*|#include "tools/cpp/runfiles/runfiles.h"|' \
+          ${bazelSrc}/tools/cpp/runfiles/runfiles_src.cc > "$out/tools/cpp/runfiles/runfiles.cc"
         mkdir -p "$out/src/conditions"
         cp ${bazelSrc}/src/conditions/BUILD.tools "$out/src/conditions/BUILD"
       '';
@@ -103,7 +109,7 @@
         '';
         BROTLI_SRC = "${brotli}";
         FLATBUFFERS_SRC = packageTree "flatbuffers-generator" flatbuffers [ "BUILD" "build_defs.bzl" "include" "src" "tests" "grpc" ];
-        SKYLIB_SRC = packageTree "skylib-template" skylib [ "lib" "rules" "tests/expand_template" ];
+        SKYLIB_SRC = packageTree "skylib-rules" skylib [ "lib" "rules" "tests" ];
         BAZEL_SRC = packageTree "bazel-runfiles" bazelSrc [ "tools/cpp/runfiles" ];
         RULES_NODE_SRC = packageTree "node-runfiles" rulesNode [ "packages/runfiles/test" ];
         EXAMPLES_SRC = packageTree "bazel-rule-examples" "${examples}/rules" [ "actions_write" "implicit_output" "predeclared_outputs" "shell_command" ];

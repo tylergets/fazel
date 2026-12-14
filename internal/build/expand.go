@@ -10,7 +10,7 @@ func (a *analyzer) expand(cmd, pkg string, outputs, inputs []string, locations m
 	if !strings.Contains(cmd, "$") {
 		return cmd, nil
 	}
-	ctx := makeContext{a, pkg, a.binPrefix(), outputs, inputs, locations, vars}
+	ctx := makeContext{analyzer: a, pkg: pkg, binPrefix: a.binPrefix(), outputs: outputs, inputs: inputs, locations: locations, vars: vars}
 	return ctx.expand(cmd, 0)
 }
 
@@ -20,6 +20,7 @@ type makeContext struct {
 	outputs, inputs []string
 	locations       map[label][]string
 	vars            map[string]string
+	runfiles        bool
 }
 
 func (c *makeContext) expand(cmd string, depth int) (string, error) {
@@ -114,6 +115,10 @@ func (c *makeContext) expand(cmd string, depth int) (string, error) {
 			}
 			if singular == kind && len(files) != 1 {
 				return "", fmt.Errorf("%s requires one file for %s", kind, dep)
+			}
+			if c.runfiles && singular == "location" {
+				// Binary/test args are interpreted from the runfiles workspace.
+				singular = "rootpath"
 			}
 			for i, file := range files {
 				if i > 0 {

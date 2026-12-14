@@ -78,16 +78,23 @@ func (e *executor) executable(tool string) (string, error) {
 }
 
 func (e *executor) execute(ctx context.Context, a *action) (bool, error) {
-	if a.ShellLink && e.files[a.Inputs[0]].mode&0111 == 0 {
+	if a.Link == executableLink && e.files[a.Inputs[0]].mode&0111 == 0 {
+		return false, fmt.Errorf("symlink target %s is not executable", a.Inputs[0])
+	}
+	if a.Link == shellLink && e.files[a.Inputs[0]].mode&0111 == 0 {
 		// Preserve the executable-copy fallback for non-executable scripts.
-		a.ShellLink = false
+		a.Link = 0
 		a.Args = []string{"cp", a.Inputs[0], a.Outputs[0]}
 	}
 	var key, manifest string
-	if e.platform != "" {
+	store := e.store
+	if a.NoRemote {
+		store.Remote = ""
+	}
+	if e.platform != "" && !a.NoCache {
 		if a.Depfile != "" {
 			manifest = cache.Key("includes", []any{e.platform, a, a.headers.digest, e.files[a.Inputs[0]].digest})
-			if mask, ok := e.store.Get(manifest); ok && len(mask) == 1+len(a.headers.names) && mask[0] == 1 {
+			if mask, ok := store.Get(manifest); ok && len(mask) == 1+len(a.headers.names) && mask[0] == 1 {
 				key = e.objectKey(manifest, a, mask)
 			}
 		} else {
@@ -104,8 +111,8 @@ func (e *executor) execute(ctx context.Context, a *action) (bool, error) {
 			key = cache.Key(kind, parts)
 		}
 	}
-	if a.ShellLink {
-		return e.shellLink(a, key)
+	if a.Link != 0 {
+		return e.publishLink(a, key)
 	}
 	if key != "" {
 		var dest *cache.Output
@@ -117,7 +124,7 @@ func (e *executor) execute(ctx context.Context, a *action) (bool, error) {
 				dest.Digest = &out.digest
 			}
 		}
-		if data, ok := e.store.GetOutput(key, dest); ok {
+		if data, ok := store.GetOutput(key, dest); ok {
 			if data == nil {
 				return true, nil // streamed directly to the output path
 			}
@@ -130,7 +137,7 @@ func (e *executor) execute(ctx context.Context, a *action) (bool, error) {
 	if a.Text != nil && len(a.Inputs) == 0 && len(e.files[a.Outputs[0]].producer.children) == 0 {
 		data := []byte(a.Text.Content)
 		if key != "" {
-			e.store.Put(key, data)
+			store.Put(key, data)
 		}
 		return false, e.publish(a, [][]byte{data}, "")
 	}
@@ -174,7 +181,7 @@ func (e *executor) execute(ctx context.Context, a *action) (bool, error) {
 			return false, err
 		}
 		key = e.objectKey(manifest, a, mask)
-		e.store.Put(manifest, mask)
+		store.Put(manifest, mask)
 	}
 	files := make([][]byte, len(a.Outputs))
 	for i, name := range a.Outputs {
@@ -197,7 +204,7 @@ func (e *executor) execute(ctx context.Context, a *action) (bool, error) {
 			}
 			// The shared execution tree already contains the result. On a
 			// cache write error, fall back to the normal publication path.
-			if err := e.store.PutFile(key, p, digest); err == nil {
+			if err := store.PutFile(key, p, digest); err == nil {
 				return false, cache.PublishFile(p, outputPath(name), out.mode)
 			}
 		}
@@ -207,14 +214,22 @@ func (e *executor) execute(ctx context.Context, a *action) (bool, error) {
 		}
 	}
 	if key != "" {
-		e.store.Put(key, encodeOutputs(files))
+		store.Put(key, encodeOutputs(files))
 	}
 	return false, e.publish(a, files, dir)
 }
 
-// sh_binary and sh_test point to the script itself. Cache only its logical
-// path: absolute symlink targets belong to the checkout doing the restore.
-func (e *executor) shellLink(a *action, key string) (bool, error) {
+type linkKind uint8
+
+const (
+	shellLink linkKind = iota + 1
+	fileLink
+	executableLink
+)
+
+// Cache only the logical target. Absolute symlink paths belong to the
+// checkout doing the restore, including links to generated files.
+func (e *executor) publishLink(a *action, key string) (bool, error) {
 	name, src := a.Outputs[0], a.Inputs[0]
 	in, out := e.files[src], e.files[name]
 	out.digest, out.mode = in.digest, in.mode
@@ -277,7 +292,7 @@ func (e *executor) stageInputs(dir string, names []string) error {
 
 func (e *executor) stageInput(dir, name string, seen map[string]bool) error {
 	in := e.files[name]
-	link := in.producer != nil && in.producer.a.ShellLink
+	link := in.producer != nil && in.producer.a.Link != 0
 	if e.local && in.producer != nil && !in.producer.hit && !link {
 		return nil // the prerequisite already wrote its output in this tree
 	}

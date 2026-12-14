@@ -65,6 +65,13 @@ func newFileSet(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kw
 	return set, nil
 }
 
+func (s *fileSet) appendNames(names []string) []string {
+	for _, item := range s.flatten() {
+		names = append(names, item.(*ruleFile).name)
+	}
+	return names
+}
+
 func (s *fileSet) flatten() starlark.Tuple {
 	if s.flat != nil {
 		return s.flat

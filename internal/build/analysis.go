@@ -59,7 +59,9 @@ type action struct {
 	headers         *compileHeaders // shared across translation units; encoded by graphRecord
 	Command         string          `json:",omitempty"`
 	Script          string          `json:",omitempty"`
-	ShellLink       bool            `json:",omitempty"`
+	Link            linkKind        `json:",omitempty"`
+	NoCache         bool            `json:",omitempty"`
+	NoRemote        bool            `json:",omitempty"`
 	Args            []string        `json:",omitempty"`
 	Depfile         string          `json:",omitempty"`
 	Text            *textAction     `json:",omitempty"`
@@ -79,6 +81,7 @@ type graph struct {
 	Sources      []string
 	Actions      []action // topological order
 	Programs     []string
+	ProgramArgs  map[string][]string `json:",omitempty"`
 	Runfiles     map[string][]string `json:",omitempty"`
 }
 
@@ -91,13 +94,14 @@ type packageFile struct {
 }
 
 type target struct {
-	toolchain starlark.Value
-	providers starlark.StringDict
-	defaults  *fileSet
-	files     []string
-	programs  []string
-	runfiles  []string
-	cc        *ccInfo
+	toolchain           starlark.Value
+	providers           starlark.StringDict
+	defaults            *fileSet
+	files               []string
+	programs            []string
+	runfiles            []string
+	defaultSet, dataSet *fileSet
+	cc                  *ccInfo
 }
 
 // Starlark rules can define separate actions for default and optional
@@ -108,10 +112,7 @@ func (a *analyzer) materialize(t target) []string {
 		t.cc.outputs = nil
 	}
 	if t.defaults != nil {
-		t.files = nil
-		for _, item := range t.defaults.flatten() {
-			t.files = append(t.files, item.(*ruleFile).name)
-		}
+		t.files = t.defaults.appendNames(nil)
 	}
 	if len(a.producers) != 0 {
 		a.materializeFiles(t.files)
@@ -349,7 +350,7 @@ func analyze(targets []string, store cache.Store, stats *Stats, opts Options) (g
 	if err != nil {
 		return graph{}, err
 	}
-	keyParts := []string{"graph-v24", opts.Mode, opts.Command, os.Getenv("FAZEL_SCRIPT_SHELL"), ignoreDigest}
+	keyParts := []string{"graph-v25", opts.Mode, opts.Command, os.Getenv("FAZEL_SCRIPT_SHELL"), ignoreDigest}
 	if len(opts.Cxxopts) > 0 {
 		keyParts = append(keyParts, cache.Key("cxxopt", opts.Cxxopts))
 	}
@@ -548,7 +549,13 @@ func (a *analyzer) resolveRule(l label, r *rule) (target, error) {
 			locations[dep] = t.files
 			files = append(files, t.files...)
 			if runtime {
-				files = append(files, t.runfiles...)
+				if t.dataSet != nil {
+					start := len(files)
+					files = t.dataSet.appendNames(files)
+					a.materializeFiles(files[start:])
+				} else {
+					files = append(files, t.runfiles...)
+				}
 			}
 		}
 		return unique(files), nil
@@ -596,6 +603,11 @@ func (a *analyzer) resolveRule(l label, r *rule) (target, error) {
 	if err != nil {
 		return target{}, err
 	}
+	if len(r.args) > 0 {
+		if err := a.programArgs(l.pkg, binPrefix+path.Join(l.pkg, l.name), r.args, locations); err != nil {
+			return target{}, err
+		}
+	}
 	switch r.kind {
 	case "filegroup", "sh_library", "py_library":
 		return target{files: srcs, runfiles: runtimeFiles}, nil
@@ -606,14 +618,14 @@ func (a *analyzer) resolveRule(l label, r *rule) (target, error) {
 			return target{}, fmt.Errorf("expected one script")
 		}
 		out := binPrefix + path.Join(l.pkg, l.name)
-		a.graph.Actions = append(a.graph.Actions, action{Inputs: srcs, Outputs: []string{out}, ShellLink: true})
+		a.graph.Actions = append(a.graph.Actions, action{Inputs: srcs, Outputs: []string{out}, Link: shellLink})
 		return target{files: []string{out}, programs: []string{out}, runfiles: unique(append(runtimeFiles, srcs...))}, nil
 	case "cc_binary", "cc_library", "cc_test":
 		hdrs, err := get(append(r.cc.hdrs, r.cc.textual...), false)
 		if err != nil {
 			return target{}, err
 		}
-		r.cc.copts, err = a.compileOptions(l.pkg, r.cc.copts, locations, vars)
+		r.cc.copts, err = a.expandTokens(l.pkg, r.cc.copts, locations, vars, false)
 		if err != nil {
 			return target{}, err
 		}

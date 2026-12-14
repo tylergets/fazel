@@ -85,13 +85,14 @@ func (e *executor) stageVirtualHeaders(dir string, headers map[string]string) er
 	return nil
 }
 
-// Bazel expands Make variables before tokenizing copts. Quotes group text
+// Bazel expands Make variables before tokenizing copts and args. Quotes group text
 // but aren't passed to GCC. No shell command is executed here.
-func (a *analyzer) compileOptions(pkg string, options []string, locations map[label][]string, vars map[string]string) ([]string, error) {
+func (a *analyzer) expandTokens(pkg string, options []string, locations map[label][]string, vars map[string]string, runfiles bool) ([]string, error) {
 	var result []string
 	for _, opt := range options {
 		if strings.Contains(opt, "$") {
-			expanded, err := a.expand(opt, pkg, nil, nil, locations, vars)
+			ctx := makeContext{analyzer: a, pkg: pkg, binPrefix: a.binPrefix(), locations: locations, vars: vars, runfiles: runfiles}
+			expanded, err := ctx.expand(opt, 0)
 			if err != nil {
 				return nil, err
 			}
@@ -120,7 +121,7 @@ func (a *analyzer) compileOptions(pkg string, options []string, locations map[la
 			case ch == '\\' && quote != '\'':
 				i++
 				if i == len(opt) {
-					return nil, fmt.Errorf("trailing backslash in copt %q", opt)
+					return nil, fmt.Errorf("trailing backslash in argument %q", opt)
 				}
 				if quote == '"' && opt[i] != '\\' && opt[i] != '"' {
 					token.WriteByte('\\')
@@ -131,7 +132,7 @@ func (a *analyzer) compileOptions(pkg string, options []string, locations map[la
 			}
 		}
 		if quote != 0 {
-			return nil, fmt.Errorf("unterminated quote in copt %q", opt)
+			return nil, fmt.Errorf("unterminated quote in argument %q", opt)
 		}
 		if quoted || token.Len() > 0 {
 			result = append(result, token.String())

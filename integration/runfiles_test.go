@@ -59,12 +59,27 @@ func TestRunfiles(t *testing.T) {
 	}
 	files := map[string]string{
 		"WORKSPACE": `workspace(name = "demo")`,
-		"BUILD": `genrule(name="text", outs=["out.txt"], cmd="echo answer > $@")
+		"defs.bzl": `def _split(ctx):
+    default = ctx.actions.declare_file("default.txt")
+    data = ctx.actions.declare_file("data.txt")
+    other = ctx.actions.declare_file("other.txt")
+    for f in [default, data, other]:
+        ctx.actions.write(f, f.basename)
+    return DefaultInfo(
+        files=depset([default]),
+        data_runfiles=ctx.runfiles().merge(ctx.runfiles(files=[data])),
+        default_runfiles=ctx.runfiles(files=[other]),
+    )
+split = rule(implementation=_split)`,
+		"BUILD": `load(":defs.bzl", "split")
+split(name="dep")
+genrule(name="text", outs=["out.txt"], cmd="echo answer > $@")
 sh_library(name="lib", srcs=["lib.sh"], data=[":text"])
 sh_binary(name="reader", srcs=["read.sh"], deps=[":lib"])
 genrule(name="locations", srcs=["@assets//texts:message"], outs=["paths"],
     cmd="echo $(rootpath @assets//texts:message) $(rlocationpath @assets//texts:message) > $@")
-sh_test(name="read_test", srcs=["check.sh"], data=[":reader", ":locations", "@assets//texts:message", "@assets//texts:input.txt"])
+sh_test(name="read_test", srcs=["check.sh"], data=[":dep", ":reader", ":locations", "@assets//texts:message", "@assets//texts:input.txt"],
+    args=["$(location :dep)", "$(execpath :dep)", "$(rlocationpath :dep)"])
 test_suite(name="suite", tests=[":read_test"])`,
 		"vendor/WORKSPACE":    `workspace(name="assets")`,
 		"vendor/MODULE.bazel": `module(name="assets")`,
@@ -80,6 +95,12 @@ message()`,
 		"check.sh": "#!" + bash + `
 set -eu
 test "$TEST_SRCDIR/$TEST_WORKSPACE" -ef .
+test "$1" = ./default.txt
+test "$2" = bazel-out/k8-fastbuild/bin/default.txt
+test "$3" = "$TEST_WORKSPACE/default.txt"
+test "$(cat "$1")" = default.txt
+test "$(cat data.txt)" = data.txt
+test ! -e other.txt
 "$TEST_SRCDIR/$TEST_WORKSPACE/reader" > "$TEST_TMPDIR/result"
 test "$(cat "$TEST_TMPDIR/result")" = answer
 read -r relative canonical < paths

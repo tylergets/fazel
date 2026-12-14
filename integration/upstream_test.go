@@ -64,6 +64,21 @@ var variablesProject = project{"Bazel Make variables b3cd192", "VARIABLES_SRC", 
 var filtersProject = project{"Bazel shell generators b3cd192", "MODULE_FILTERS_SRC",
 	[]string{"//computed_dependencies:hash", "//computed_dependencies:hash_no_space", "//computed_dependencies:hash_no_comments", "//actions_run:sh"}, 9}
 
+var wrappersProject = project{"Skylib native binaries and copies 1.4.2", "SKYLIB_SRC", []string{
+	"//tests/native_binary:all", "//tests/copy_file:file_deps", "//tests/copy_file:copy_gen", "//tests/copy_file:copy_gen_symlink",
+	"//tests/copy_file:bin_src", "//tests/copy_file:bin_gen", "//tests/copy_file:bin_src_symlink", "//tests/copy_file:bin_gen_symlink",
+}, 27}
+
+func (p project) expectedHits(warm bool) int {
+	if !warm {
+		return 0
+	}
+	if p.name == wrappersProject.name {
+		return p.actions() - 6 // Skylib's six hard copies declare no-cache.
+	}
+	return p.actions()
+}
+
 func (p project) usesPython() bool {
 	return p.name == generatorProject.name || p.name == providersProject.name || p.src == "MODULE_FANOUT_SRC"
 }
@@ -203,11 +218,18 @@ func (p project) scan(t testing.TB, root, workspace string) map[string]fingerpri
 			if err != nil {
 				return err
 			}
-			// Bazel publishes absolute sh_binary links. Normalize only the
-			// checkout root, and catch links left pointing to a prior build.
-			link, err = filepath.Rel(workspace, target)
-			if err != nil || !filepath.IsLocal(link) {
-				t.Fatalf("%s links outside the checkout: %s", name, target)
+			// Normalize the two different absolute roots, preserving both
+			// the destination path and whether it is a source or an output.
+			bin, err := filepath.EvalSymlinks(root)
+			if err != nil {
+				return err
+			}
+			if rel, err := filepath.Rel(bin, target); err == nil && filepath.IsLocal(rel) {
+				link = "output:" + rel
+			} else if rel, err := filepath.Rel(workspace, target); err == nil && filepath.IsLocal(rel) {
+				link = "source:" + rel
+			} else {
+				t.Fatalf("%s links outside the checkout and output tree: %s", name, target)
 			}
 			info, err = os.Stat(full)
 			if err != nil {
@@ -276,7 +298,7 @@ func TestUpstream(t *testing.T) {
 	s := setup(t)
 	t.Setenv("USE_BAZEL_VERSION", "7.6.0")
 	t.Setenv("MY_SHELL_BIN_PATH", os.Getenv("BAZEL_SH"))
-	projects := append(slices.Clone(upstreamProjects), registryProject, generatorProject, providersProject, loggingProject, runtimeProject, variablesProject, filtersProject)
+	projects := append(slices.Clone(upstreamProjects), registryProject, generatorProject, providersProject, loggingProject, runtimeProject, variablesProject, filtersProject, wrappersProject)
 	for _, p := range append(projects, extensionProjects...) {
 		t.Run(p.name, func(t *testing.T) {
 			oracle := p.checkout(t)
@@ -286,7 +308,7 @@ func TestUpstream(t *testing.T) {
 			for _, warm := range []bool{false, true} {
 				dir := p.checkout(t)
 				st := s.build(t, dir, cacheDir, p.buildArgs()...)
-				if st.Hit != warm || st.Restored+st.Executed != p.actions() || (warm && st.Executed != 0) || (!warm && st.Restored != 0) {
+				if st.Hit != warm || st.Restored+st.Executed != p.actions() || st.Restored != p.expectedHits(warm) {
 					t.Fatalf("warm=%v: %+v", warm, st)
 				}
 				compareProducts(t, want, p.products(t, filepath.Join(dir, "fazel-bin")))
@@ -395,6 +417,13 @@ func TestUpstream(t *testing.T) {
 					}
 					compareProducts(t, p.products(t, ref), p.products(t, filepath.Join(selected, "fazel-bin")))
 				case "SKYLIB_SRC":
+					if p.name == wrappersProject.name {
+						// The upstream tests validate the exact argv, direct data
+						// dependencies and runfiles inherited from the wrapped binary.
+						run(t, dir, s.binary, "test", "--cache-dir", cacheDir, "//tests/native_binary:all")
+						run(t, dir, s.binary, "run", "--cache-dir", cacheDir, "//tests/native_binary:args_bin")
+						continue
+					}
 					run(t, dir, s.binary, "test", "--cache-dir", cacheDir, "//tests/expand_template:test")
 				case "RE2_SRC":
 					log := run(t, dir, s.binary, "test", "--cache-dir", cacheDir, "//:re2_test")
@@ -469,7 +498,7 @@ func BenchmarkExtensions(b *testing.B) {
 }
 
 func BenchmarkRuntime(b *testing.B) {
-	benchmarkProjects(b, []project{runtimeProject, variablesProject, filtersProject}, `- The original bazelbuild/examples rules workspace at b3cd192 generates a
+	benchmarkProjects(b, []project{runtimeProject, variablesProject, filtersProject, wrappersProject}, `- The original bazelbuild/examples rules workspace at b3cd192 generates a
   fortune script and its data, a line-length test, two shell executables and
   a library script, plus a C++ source, object and binary via rules_cc 0.0.9.
 - Bazel uses the Nix shell wrapper for the fortune rule's run_shell command.
@@ -484,6 +513,9 @@ func BenchmarkRuntime(b *testing.B) {
   lines so the scripts can find grep, tr and cat in an empty action environment.
   The comparison includes two intermediate files and the three executable
   symlinks, checking their checkout-relative targets, modes and script bytes.
+- Skylib wraps C++ binaries and shell scripts with native_binary, native_test
+  and copy_file. The 27 products include links to sources and generated files.
+  Six hard copies explicitly disable caching and run again on warm builds.
 `)
 }
 
@@ -539,7 +571,7 @@ func benchmarkProjects(b *testing.B, projects []project, scope string) {
 						local := bytes.Contains(log, []byte(" local."))
 						// Bazel runs FileWrite internally, outside its disk action cache.
 						cacheable := p.src != "MODULE_SHELL_SRC"
-						if disk != (cacheable && tier == 1) || local != (cacheable && tier == 0) {
+						if disk != (cacheable && tier == 1) || local != (cacheable && (tier == 0 || p.expectedHits(true) < p.actions())) {
 							b.Fatalf("unexpected Bazel action summary: %s", log)
 						}
 						row.baz = append(row.baz, elapsed)
@@ -548,7 +580,7 @@ func benchmarkProjects(b *testing.B, projects []project, scope string) {
 						row.build = append(row.build, build)
 					} else {
 						var st stats
-						if json.Unmarshal(log, &st) != nil || st.Hit != (tier == 1) || (st.Executed == 0) != (tier == 1) || (st.Restored > 0) != (tier == 1) {
+						if json.Unmarshal(log, &st) != nil || st.Hit != (tier == 1) || st.Restored != p.expectedHits(tier == 1) {
 							b.Fatalf("unexpected Fazel action summary: %s", log)
 						}
 						if st.Restored+st.Executed != p.actions() {

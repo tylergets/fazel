@@ -87,6 +87,46 @@ type dependency struct {
 	labelValue
 	files     *fileSet
 	providers starlark.StringDict
+	runtime   *dependencyRuntime
+}
+
+type dependencyRuntime struct {
+	bin, program   string
+	native         []string
+	defaults, data *fileSet
+}
+
+func (r *dependencyRuntime) file(name string) *ruleFile {
+	rel, _ := relativeFile(name, r.bin)
+	return &ruleFile{name, shortPath(rel)}
+}
+
+func (d *dependency) defaultInfo() starlark.Value {
+	files := new(fileSet)
+	data := files
+	var executable starlark.Value = starlark.None
+	if r := d.runtime; r != nil {
+		if r.defaults != nil {
+			// Keep merged library runfiles as a DAG until an executable or
+			// native consumer needs the paths.
+			files.transitive = []*fileSet{r.defaults}
+		} else {
+			for _, name := range r.native {
+				files.direct = append(files.direct, r.file(name))
+			}
+		}
+		if r.program != "" {
+			executable = r.file(r.program)
+			files.direct = append(files.direct, executable)
+		}
+		if r.data != nil {
+			data = r.data
+		}
+	}
+	return record("DefaultInfo", starlark.StringDict{
+		"files": d.files, "default_runfiles": runfilesValue(files), "data_runfiles": runfilesValue(data),
+		"files_to_run": record("FilesToRunProvider", starlark.StringDict{"executable": executable}),
+	})
 }
 
 func (*dependency) Type() string        { return "Target" }
@@ -103,7 +143,7 @@ func (d *dependency) Attr(name string) (starlark.Value, error) {
 
 func (d *dependency) Get(key starlark.Value) (starlark.Value, bool, error) {
 	if key == defaultInfoBuiltin {
-		return record("DefaultInfo", starlark.StringDict{"files": d.files}), true, nil
+		return d.defaultInfo(), true, nil
 	}
 	p, ok := key.(*provider)
 	if !ok {
@@ -145,9 +185,12 @@ func (t *target) acceptProviders(result starlark.Value) error {
 				t.programs = []string{exe.(*ruleFile).name}
 			}
 			if rf, _ := info.Attr("runfiles"); rf != nil {
-				for _, file := range rf.(*ruleRunfiles).files.flatten() {
-					t.runfiles = append(t.runfiles, file.(*ruleFile).name)
-				}
+				t.defaultSet = rf.(*ruleRunfiles).files
+			}
+			if rf, _ := info.Attr("data_runfiles"); rf != nil {
+				t.dataSet = rf.(*ruleRunfiles).files
+			} else if len(t.programs) == 0 {
+				t.dataSet = t.defaultSet
 			}
 		default:
 			p, ok := ctor.(*provider)

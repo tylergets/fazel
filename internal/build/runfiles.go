@@ -67,6 +67,21 @@ func workspaceName() (string, error) {
 	return "_main", nil
 }
 
+func (a *analyzer) programArgs(pkg, program string, args []string, locations map[label][]string) error {
+	if a.opts.Command == "build" {
+		return nil
+	}
+	values, err := a.expandTokens(pkg, args, locations, nil, true)
+	if err != nil {
+		return err
+	}
+	if a.graph.ProgramArgs == nil {
+		a.graph.ProgramArgs = make(map[string][]string)
+	}
+	a.graph.ProgramArgs[program] = values
+	return nil
+}
+
 // Materialize runfiles only when launching a program. Keep absolute
 // symlink destinations out of the worktree-independent analysis cache.
 func (g *graph) runProgram(program string, opts Options) error {
@@ -98,7 +113,7 @@ func (g *graph) runProgram(program string, opts Options) error {
 	if err != nil {
 		return err
 	}
-	cmd := exec.Command(filepath.Join(workspace, outputPath(program)), opts.Args...)
+	cmd := exec.Command(filepath.Join(workspace, outputPath(program)), append(g.ProgramArgs[program], opts.Args...)...)
 	repo := filepath.Join(root, name)
 	cmd.Dir = repo
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr

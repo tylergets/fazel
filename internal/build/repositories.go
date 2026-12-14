@@ -208,6 +208,18 @@ func (a *analyzer) resolver() (*resolver, error) {
 		if err := r.declarations(m, "", filename, data); err != nil {
 			return nil, err
 		}
+		// Bazel 7.6's cc_configure.WORKSPACE supplies the default rules_cc
+		// from workspace_deps.bzl unless the workspace provides its own.
+		if _, declared := m.imports["rules_cc"]; !declared && filename != "MODULE.bazel" {
+			if r.archives == nil {
+				r.archives = make(map[string]*archiveSource)
+			}
+			r.archives["rules_cc"] = &archiveSource{
+				File: "rules_cc-0.0.9.tar.gz", Prefix: "rules_cc-0.0.9",
+				SHA256: "2037875b9a4456dce4a79d112a8ae885bbc4aad968e6587dca6e64f3a0900cdf",
+			}
+			m.imports["rules_cc"] = repoImport{name: "rules_cc"}
+		}
 		return r, r.discover(m)
 	}
 	return nil, fmt.Errorf("missing MODULE.bazel or WORKSPACE")

@@ -44,6 +44,7 @@ type rule struct {
 	srcs, tools, outs, data, tests, tags, visibility stringList
 	runtimeDeps                                      stringList
 	templateDeps                                     stringList
+	args                                             stringList
 	main                                             string
 	executable                                       bool
 	cc                                               *ccAttrs
@@ -300,6 +301,9 @@ func (p *loader) declare(_ *starlark.Thread, fn *starlark.Builtin, args starlark
 		var flaky, shards starlark.Value
 		var env *starlark.Dict
 		params = append(params, "size?", &size, "timeout?", &timeout, "flaky?", &flaky, "shard_count?", &shards, "env?", &env)
+	}
+	if r.kind == "sh_binary" || r.kind == "py_binary" || r.kind == "cc_binary" || strings.HasSuffix(r.kind, "_test") {
+		params = append(params, "args?", &r.args)
 	}
 	params = append(params, "visibility??", &r.visibility, "tags?", &r.tags, "data?", &r.data, "testonly?", &testonly, "features?", &features)
 	if err := starlark.UnpackArgs(fn.Name(), args, kwargs, params...); err != nil {

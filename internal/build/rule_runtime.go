@@ -121,6 +121,39 @@ type ruleRunfiles struct {
 	files *fileSet
 }
 
+func runfilesValue(set *fileSet) *ruleRunfiles {
+	return &ruleRunfiles{record("runfiles", starlark.StringDict{"files": set}), set}
+}
+
+func (*ruleRunfiles) AttrNames() []string { return []string{"files", "merge", "merge_all"} }
+
+func (r *ruleRunfiles) Attr(name string) (starlark.Value, error) {
+	if name != "merge" && name != "merge_all" {
+		return r.Struct.Attr(name)
+	}
+	return starlark.NewBuiltin(name, func(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+		var items starlark.Iterable
+		if name == "merge" {
+			var other *ruleRunfiles
+			if err := starlark.UnpackArgs(name, args, kwargs, "other", &other); err != nil {
+				return nil, err
+			}
+			items = starlark.Tuple{other}
+		} else if err := starlark.UnpackArgs(name, args, kwargs, "other", &items); err != nil {
+			return nil, err
+		}
+		set := &fileSet{transitive: []*fileSet{r.files}}
+		for item := range starlark.Elements(items) {
+			other, ok := item.(*ruleRunfiles)
+			if !ok {
+				return nil, fmt.Errorf("expected runfiles, got %s", item.Type())
+			}
+			set.transitive = append(set.transitive, other.files)
+		}
+		return runfilesValue(set), nil
+	}), nil
+}
+
 func makeRunfiles(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 	var files *starlark.List
 	var transitive *fileSet
@@ -139,7 +172,7 @@ func makeRunfiles(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, 
 	if transitive != nil {
 		set.transitive = []*fileSet{transitive}
 	}
-	return &ruleRunfiles{record("runfiles", starlark.StringDict{"files": set}), set}, nil
+	return runfilesValue(set), nil
 }
 
 var locationPattern = regexp.MustCompile(`\$\((location|execpath|rootpath|rlocationpath)s? [^)]*\)`)
