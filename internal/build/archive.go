@@ -533,6 +533,11 @@ func (s *archiveSource) extractTar(stream io.Reader, dir string) error {
 		if err != nil {
 			return err
 		}
+		// archive/tar consumes per-file PAX records but returns global
+		// metadata (e.g. git archive's commit ID) as a separate header.
+		if h.Typeflag == tar.TypeXGlobalHeader {
+			continue
+		}
 		name, err := s.member(h.Name)
 		if err != nil {
 			return err

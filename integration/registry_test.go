@@ -22,6 +22,12 @@ func writeArchive(t *testing.T, dist, name string, files map[string]string, link
 	t.Helper()
 	var data bytes.Buffer
 	tw := tar.NewWriter(&data)
+	// git archive writes the commit as global metadata, even for releases
+	// extracted directly into the repository without a strip_prefix.
+	if err := tw.WriteHeader(&tar.Header{Typeflag: tar.TypeXGlobalHeader, Name: "pax_global_header",
+		PAXRecords: map[string]string{"comment": "0123456789abcdef0123456789abcdef01234567"}}); err != nil {
+		t.Fatal(err)
+	}
 	for _, link := range links {
 		if err := tw.WriteHeader(&tar.Header{Typeflag: tar.TypeSymlink, Name: link[0], Linkname: link[1], Mode: 0777}); err != nil {
 			t.Fatal(err)
