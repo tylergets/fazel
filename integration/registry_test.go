@@ -636,7 +636,9 @@ find = repository_rule(implementation=_impl)`,
 	}
 	check("missing", false)
 	for _, step := range []struct{ path, text string }{{second, "second"}, {first, "first"}, {first, "edited"}} {
-		script := "#!" + os.Getenv("BAZEL_SH") + "\nprintf " + step.text
+		// A child process (e.g. OpenTofu) can look up a home directory
+		// through getent when the repository command has no HOME.
+		script := "#!" + os.Getenv("BAZEL_SH") + "\ngetent passwd 0 >/dev/null && printf " + step.text
 		if err := os.WriteFile(filepath.Join(step.path, "fazel-probe"), []byte(script), 0755); err != nil {
 			t.Fatal(err)
 		}

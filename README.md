@@ -907,7 +907,9 @@ bits and exact bytes. Examples include a [JavaScript expense reporter](integrati
 and [reproducible ZIP packager](integration/testdata/release).
 
 `repository_ctx.which()` and named repository commands search absolute
-directories in `FAZEL_TOOL_PATH` (or `PATH` when unset). Analysis checks
+directories in `FAZEL_TOOL_PATH` (or `PATH` when unset). The Nix package
+includes `getent` for user lookups in repository commands and `fazel run`.
+Analysis checks
 the selected path and executable bytes again on reuse, including previously
 missing programs. The [Aspect telemetry integration](integration/registry_test.go)
 loads the upstream 0.5.2 extension with uploads disabled, declares a
