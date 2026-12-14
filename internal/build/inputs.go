@@ -5,7 +5,9 @@ import (
 	"encoding/hex"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -123,6 +125,11 @@ func (in *artifact) readSource(name string, retained *atomic.Int64, memoDir stri
 	if err != nil {
 		return err
 	}
+	if info.IsDir() && memoDir != "" {
+		in.mode = os.ModeDir | 0555
+		in.digest, err = repositoryDirectory(name, "", memoDir)
+		return err
+	}
 	if !info.Mode().IsRegular() {
 		return fmt.Errorf("%s is not a regular file", name)
 	}
@@ -149,6 +156,57 @@ func (in *artifact) readSource(name string, retained *atomic.Int64, memoDir stri
 	}
 	in.digest, err = fileDigest(name, info, memoDir)
 	return err
+}
+
+// An archive can expose a subdirectory as a source, e.g. rules_ts uses
+// "package" as the input to copy_directory. Hash only that subtree and
+// verify the bytes actually copied on a downstream action miss.
+func repositoryDirectory(src, dest, memoDir string) (string, error) {
+	type entry struct {
+		Name   string
+		Mode   os.FileMode
+		Digest string
+	}
+	var entries []entry
+	err := fs.WalkDir(os.DirFS(src), ".", func(name string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			entries = append(entries, entry{Name: name, Mode: os.ModeDir})
+			if dest != "" {
+				return os.Mkdir(filepath.Join(dest, name), 0755)
+			}
+			return nil
+		}
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+		if !info.Mode().IsRegular() {
+			return fmt.Errorf("unsupported repository directory member %s", name)
+		}
+		item := entry{Name: name, Mode: 0444 | info.Mode()&0111}
+		source := filepath.Join(src, name)
+		if dest == "" {
+			item.Digest, err = fileDigest(source, info, memoDir)
+		} else {
+			f, openErr := os.OpenFile(filepath.Join(dest, name), os.O_CREATE|os.O_EXCL|os.O_WRONLY, item.Mode)
+			if openErr != nil {
+				return openErr
+			}
+			item.Digest, err = streamDigest(source, f)
+			if closeErr := f.Close(); err == nil {
+				err = closeErr
+			}
+		}
+		entries = append(entries, item)
+		return err
+	})
+	if err != nil {
+		return "", err
+	}
+	return cache.Key("repository-directory", entries), nil
 }
 
 // Avoid streaming large SDK binaries on every graph and action hit.

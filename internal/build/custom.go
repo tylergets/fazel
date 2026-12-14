@@ -865,7 +865,7 @@ func (a *analyzer) resolveCustom(l label, r *rule) (target, error) {
 		if names, ok := c.outputs[key]; ok {
 			var files []starlark.Value
 			for _, out := range names {
-				f, err := actions.declare(out)
+				f, err := actions.declare(out, "declare_file")
 				if err != nil {
 					return target{}, err
 				}
@@ -909,7 +909,8 @@ func (a *analyzer) resolveCustom(l label, r *rule) (target, error) {
 	if err != nil {
 		return target{}, err
 	}
-	for name, producer := range actions.producers {
+	for name, declared := range actions.outputs {
+		producer := declared.producer
 		if producer == nil {
 			return target{}, fmt.Errorf("no action produces %s", name)
 		}
@@ -930,6 +931,15 @@ func (a *analyzer) resolveCustom(l label, r *rule) (target, error) {
 	}
 	if err := t.acceptProviders(result); err != nil {
 		return target{}, err
+	}
+	// Validation outputs of target dependencies are built independently
+	// of the default outputs. Never introduce an input edge to the test
+	// or run validations for tools in the execution configuration.
+	if groups, ok := t.providers["OutputGroupInfo"].(starlark.HasAttrs); ok && a != a.exec {
+		value, _ := groups.Attr("_validation")
+		if checks, ok := value.(*fileSet); ok {
+			a.materializeFiles(checks.appendNames(nil))
+		}
 	}
 	if c.provides != nil {
 		toolchainInfo, _ := platformCommon.Attr("ToolchainInfo")

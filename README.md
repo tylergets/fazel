@@ -104,11 +104,14 @@ links in runfiles.
 Vite 7.3.8 through `npm_translate_lock`. The upstream `aspect_rules_ts`
 3.9.2 extension reads TypeScript 7.0.2's extracted `package.json`, adds
 20 pinned native packages and generates `@npm_typescript`'s BUILD file
-from a template. The test selects on `is_typescript_5_or_greater` and runs eight tests with
-both bundled tool sets. Upstream `rules_js` resolves the patch label with
+from a template. An upstream `ts_project` validates the configuration and
+compiles `src/add.ts`. All eight Vitest targets import the compiled JavaScript
+in both loader modes. Upstream `rules_js` resolves the patch label with
 `Label.relative()` and copies the expanded package with `bazel_lib`'s
-`copy_directory` toolchain. The test compares all 819 products with Bazel
-and on a fresh HTTP worker. Editing the patch reruns one action and reuses 148.
+`copy_directory` toolchain. The test compares 3,539 products across the
+target and execution configurations with Bazel 9 and on a fresh HTTP worker.
+Editing the patch reruns one of 198 actions. Editing the TypeScript source
+reruns the source copy and compiler.
 
 The [npm benchmark](benchmarks/NPM_BENCHMARKS.md) uses upstream `npm_import`
 extension tags for all 51 distinct Linux x86-64 glibc packages in the npm
@@ -148,7 +151,8 @@ toolchain definitions from a lockfile. A fresh HTTP worker restores
 both actions and runs the formatter in the new checkout.
 
 Set `USE_BAZEL_VERSION=9.3.3` to select Bazel 9 module names, built-in
-module dependencies and `TARGET_CPU` expansion. Fazel defaults to 7.6.0.
+module dependencies, `k8-opt-exec` paths and `TARGET_CPU` expansion.
+Fazel defaults to 7.6.0.
 
 The [Vitest build benchmark](benchmarks/VITEST_BENCHMARKS.md) times package
 linking, launcher generation and data copies separately from running tests.
@@ -695,13 +699,13 @@ With this file in `docs/BUILD`, `fazel build //docs:manual` writes
 | `tag_class`, label and label-list tags, `module_ctx.modules`, dev dependencies, `repository_rule` attributes, `path`, `workspace_root`, `which`, `execute`, `read`, `delete` and generated files | Arbitrary absolute host commands and generated symlinks |
 | `repository_ctx.download` from the distdir with a SHA-256 digest or SHA-256/384/512 integrity pin, including executable tools; automatic public npm downloads | Other network downloads and background fetches |
 | `repository_ctx.download_and_extract` with SHA-256/384/512 pins, `canonical_id`, `stripPrefix`, additional archives in separate new directories, reads, file writes and `repository_ctx.template` | Overlapping extractions, extraction after writes and running commands after extraction |
-| Root and dependency `register_toolchains` labels and `:all` patterns, Linux x86-64 constraints, `ToolchainInfo` and `ctx.toolchains` | Recursive toolchain patterns and cross-compilation |
+| Root and dependency `register_toolchains` labels and `:all` patterns, toolchain type aliases, Linux x86-64 constraints, `ToolchainInfo` and `ctx.toolchains` | Recursive toolchain patterns and cross-compilation |
 | `toolchains` with `TemplateVariableInfo` in genrules and C++ `copts`, `ctx.var` for `COMPILATION_MODE`, `TARGET_CPU`, `BINDIR` and `GENDIR` | Full Make variable expansion |
 | Computed private label and label-list defaults, `values` constraints for strings and integers, forward references in `select` | Configurable attributes as inputs to rule transitions |
 | Starlark rule and attribute transitions, named splits, `ctx.split_attr`, `ctx.build_setting_value`, `flag_values`, native `cpu` and `test_arg` | Arbitrary native flags, command-line overrides for Starlark settings and transitions inside exec configurations |
 | Custom `rule` implementations with label, label-keyed dictionary, output, string, string list, boolean and integer attributes, `provider` fields and initializers, `DefaultInfo`, named output groups and transitive file or provider depsets | Applying aspects, arbitrary depset elements and orders other than default and postorder |
 | Starlark `executable` and `test` rules, `ctx.outputs.executable`, `args`, `DefaultInfo`, `ctx.runfiles`, `merge`, `merge_all` and `ctx.expand_location` with explicit targets | Runfiles symlink maps and full test attributes |
-| `ctx.actions.write`, `expand_template`, `declare_file`, `run_shell`, `run`, `args().add` and `add_all` | Parameter files, automatic directory expansion and full action APIs |
+| `ctx.bin_dir.path`, `ctx.actions.write`, `expand_template`, `declare_file`, `run_shell`, `run`, `args().add`, `add_all` and target `_validation` outputs | Parameter files, resource-aware scheduling, automatic directory expansion and full action APIs |
 | `declare_directory` as a single output with regular files and subdirectories, `declare_symlink` with a relative in-tree `target_path`, `symlink(target_file=…)` for files | Mixed file and tree outputs, links inside tree artifacts and absolute unresolved links |
 | Native `py_binary`, `py_library` and `py_test` with local Python 3, Bazel 7's launcher and the `rules_python` 0.25.0 `py_binary` macro | Custom Python runtimes, zip launchers and full `rules_python` support |
 | Bzlmod `rules_java` 7.11.1 binaries, libraries and tests with `.java` sources, `deps`, `runtime_deps`, `exports`, `javacopts`, `jvm_flags`, JUnit or a test main, and Java binaries as genrule tools | Other Java toolchains, resources and deploy JARs |

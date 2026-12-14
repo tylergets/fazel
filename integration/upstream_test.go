@@ -271,7 +271,7 @@ func (p project) scan(t testing.TB, root, workspace string) map[string]fingerpri
 			return err
 		}
 		if entry.IsDir() {
-			if strings.HasPrefix(name, "node_modules/") {
+			if strings.HasPrefix(name, "node_modules/") || strings.Contains(name, "/node_modules/") {
 				// Bazel makes tree artifacts read-only, including nested
 				// directories. Let TempDir remove them after comparison.
 				dir := filepath.Join(root, name)
@@ -706,16 +706,31 @@ use_repo(ts, "npm_typescript")
 			"MODULE.bazel": strings.Replace(read("MODULE.bazel"), `pnpm_lock = "//:pnpm-lock.yaml"`,
 				`pnpm_lock = "//:pnpm-lock.yaml", patches = {"vite": ["//:vite.patch"]}, patch_args = {"vite": ["-p1"]}`, 1) + ts,
 			"pnpm-lock.yaml": strings.Replace(read("pnpm-lock.yaml"), "      vitest:", "      vite:\n        specifier: 7.3.8\n        version: 7.3.8\n      vitest:", 1),
+			"src/add.ts":     "export const add = (a: number, b: number): number => a + b;\n",
+			"tsconfig.json":  `{"compilerOptions":{"target":"ES2022","module":"CommonJS","strict":true}}`,
 			"BUILD": `load("@npm//:vite/package_json.bzl", vite_bin = "bin")
-` + strings.Replace(read("BUILD"), `srcs = ["src/total.js"]`,
-				`srcs = select({"@npm_typescript//:is_typescript_5_or_greater": ["src/total.js"]})`, 1) + `exports_files(["vite.patch"])
+load("@aspect_rules_ts//ts:defs.bzl", "ts_project")
+` + strings.ReplaceAll(read("BUILD"), `data = [":lib",`, `data = [":compile", ":lib",`) + `exports_files(["vite.patch"])
+ts_project(name = "compile", srcs = ["src/add.ts"], tsconfig = "tsconfig.json", transpiler = "tsc")
 `,
 		})
+		for i := range p.targets {
+			file := fmt.Sprintf("case%d.test.js", i)
+			writeWorkspace(t, dir, map[string]string{file: read(file) + fmt.Sprintf(`test("compiled", () => expect(require("./src/add.js").add(%d, 7)).toBe(%d));`, i, i+7)})
+		}
 		return dir
 	}
 	oracle := checkout()
 	run(t, oracle, os.Getenv("BAZEL_9"), bazel9Args(t.TempDir(), "test", append([]string{"--jobs=8", "--repo_env=DO_NOT_TRACK=1", "--repo_env=ASPECT_TOOLS_TELEMETRY_ENDPOINT="}, p.targets...)...)...)
-	want := p.scan(t, filepath.Join(oracle, "bazel-bin"), oracle)
+	products := func(dir, prefix string) map[string]fingerprint {
+		main := p.scan(t, filepath.Join(dir, prefix+"-bin"), dir)
+		const exec = "k8-opt-exec/bin"
+		for name, file := range p.scan(t, filepath.Join(dir, prefix+"-out", exec), dir) {
+			main["bazel-out/"+exec+"/"+name] = file
+		}
+		return main
+	}
+	want := products(oracle, "bazel")
 	local := t.TempDir()
 	for _, version := range []string{"", "9.3.3"} {
 		t.Setenv("USE_BAZEL_VERSION", version)
@@ -727,7 +742,9 @@ use_repo(ts, "npm_typescript")
 			}
 		}
 		if version != "" {
-			compareProducts(t, want, p.scan(t, filepath.Join(dir, "fazel-bin"), dir))
+			got := products(dir, "fazel")
+			compareProducts(t, want, got)
+			compareProducts(t, got, want)
 		}
 	}
 	dir := checkout()
@@ -740,7 +757,7 @@ use_repo(ts, "npm_typescript")
 	if st := s.build(t, dir, local, append([]string{"--remote-cache=" + remote.URL}, p.targets...)...); !st.Hit || st.Executed != 0 {
 		t.Fatalf("fresh worker: %+v", st)
 	}
-	compareProducts(t, want, p.scan(t, filepath.Join(dir, "fazel-bin"), dir))
+	compareProducts(t, want, products(dir, "fazel"))
 	writeWorkspace(t, dir, map[string]string{"vite.patch": strings.Replace(patch, "Patched Vite", "Edited Vite", 1)})
 	st := s.build(t, dir, local, p.targets...)
 	got, err := os.ReadFile(filepath.Join(dir, "fazel-bin/node_modules/.aspect_rules_js/vite@7.3.8/node_modules/vite/package.json"))
@@ -748,11 +765,11 @@ use_repo(ts, "npm_typescript")
 		t.Fatalf("edited Vite patch: %+v: %v", st, err)
 	}
 	t.Logf("8 tests passed in both loader modes; %d Bazel products matched; patch edit: %+v", len(want), st)
-	// The earlier compiler has no native packages. Both versions select
-	// the same JS sources, so only analysis should run again.
-	writeWorkspace(t, dir, map[string]string{"ts-version.json": `{"devDependencies":{"typescript":"5.8.2"}}`})
-	if st := s.build(t, dir, local, p.targets...); st.Hit || st.Executed != 0 {
-		t.Fatalf("TypeScript version edit: %+v", st)
+	writeWorkspace(t, dir, map[string]string{"src/add.ts": "export const add = (a: number, b: number): number => a - b;\n"})
+	st = s.build(t, dir, local, p.targets...)
+	got, err = os.ReadFile(filepath.Join(dir, "fazel-bin/src/add.js"))
+	if err != nil || !bytes.Contains(got, []byte("a - b")) || !st.Hit || st.Executed != 2 {
+		t.Fatalf("TypeScript edit: %+v %s: %v", st, got, err)
 	}
 }
 

@@ -223,6 +223,7 @@ func (a *analyzer) newLoader(pkg string) *loader {
 	env["label_flag"] = starlark.NewBuiltin("label_flag", p.declare)
 	env["starlark_doc_extract"] = starlark.NewBuiltin("starlark_doc_extract", p.declare)
 	env["toolchain_type"] = starlark.NewBuiltin("toolchain_type", p.declare)
+	env["platform"] = starlark.NewBuiltin("platform", p.declare)
 	env["constraint_setting"] = starlark.NewBuiltin("constraint_setting", p.declare)
 	env["constraint_value"] = starlark.NewBuiltin("constraint_value", p.declare)
 	for _, name := range []string{"proto_library", "cc_proto_library", "proto_lang_toolchain", "java_proto_library", "java_lite_proto_library"} {
@@ -587,6 +588,10 @@ func (p *loader) declare(_ *starlark.Thread, fn *starlark.Builtin, args starlark
 	var features stringList
 	params := []any{"name", &r.name}
 	switch r.kind {
+	case "platform":
+		var constraints, parents labelList
+		params = append(params, "constraint_values?", &constraints, "parents?", &parents)
+		r.selectErr = fmt.Errorf("custom platforms are unsupported")
 	case "starlark_doc_extract":
 		var deps, symbols stringList
 		params = append(params, "src", &r.actual, "deps?", &deps, "symbol_names?", &symbols)

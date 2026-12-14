@@ -113,6 +113,27 @@ func (p *provider) construct(args starlark.Tuple, kwargs []starlark.Tuple) (star
 	if len(args) != 0 {
 		return nil, fmt.Errorf("provider requires named fields")
 	}
+	if p.key == "OutputGroupInfo" {
+		groups := make(starlark.StringDict, len(kwargs))
+		for _, pair := range kwargs {
+			name, _ := starlark.AsString(pair[0])
+			value := pair[1]
+			switch value.(type) {
+			case *starlark.List, starlark.Tuple:
+				set, err := newFileSet(nil, nil, starlark.Tuple{value}, nil)
+				if err != nil {
+					return nil, err
+				}
+				value = set
+			}
+			group, ok := value.(*fileSet)
+			if !ok || group.provider != "" {
+				return nil, fmt.Errorf("expected files for output group %s", name)
+			}
+			groups[name] = group
+		}
+		return starlarkstruct.FromStringDict(p, groups), nil
+	}
 	for _, pair := range kwargs {
 		name, ok := starlark.AsString(pair[0])
 		if !ok || p.fields != nil && !p.fields[name] {

@@ -197,7 +197,10 @@ func newAnalyzer(state *analysisState, opts Options) *analyzer {
 	return a
 }
 
-func execPrefix() (string, error) {
+func (a *analyzer) execPrefix() (string, error) {
+	if strings.HasPrefix(a.bazelVersion, "9.") {
+		return "bazel-out/k8-opt-exec/bin/", nil
+	}
 	if _, err := os.Stat("MODULE.bazel"); err == nil {
 		return moduleExec, nil
 	} else if !os.IsNotExist(err) {
@@ -211,7 +214,7 @@ func execPrefix() (string, error) {
 // compilation_mode, even when the target and tool share a label.
 func (a *analyzer) execution() (*analyzer, error) {
 	if a.exec == nil {
-		prefix, err := execPrefix()
+		prefix, err := a.execPrefix()
 		if err != nil {
 			return nil, err
 		}
@@ -300,7 +303,7 @@ func (a *analyzer) matchDigests(files map[string]string, read func(string) ([]by
 
 func (a *analyzer) matches(g graph, observed map[string]string) bool {
 	if g.ExecPrefix != "" {
-		if prefix, err := execPrefix(); err != nil || prefix != g.ExecPrefix {
+		if prefix, err := a.execPrefix(); err != nil || prefix != g.ExecPrefix {
 			return false
 		}
 	}
@@ -463,7 +466,7 @@ func analyze(targets []string, store cache.Store, stats *Stats, opts Options) (g
 	if err != nil {
 		return graph{}, err
 	}
-	keyParts := []string{"graph-v51", runtime.GOOS, runtime.GOARCH, version, opts.Mode, opts.Command, os.Getenv("FAZEL_SCRIPT_SHELL"), ignoreDigest}
+	keyParts := []string{"graph-v52", runtime.GOOS, runtime.GOARCH, version, opts.Mode, opts.Command, os.Getenv("FAZEL_SCRIPT_SHELL"), ignoreDigest}
 	// Worktrees often build identical labels with different SDK versions.
 	// Keep their analysis records side by side rather than overwriting the
 	// last graph whenever a checkout changes the root module.

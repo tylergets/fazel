@@ -188,6 +188,11 @@ func (a *analyzer) resolveToolchains(pkg string, types toolchainRequirements) (s
 				return nil, err
 			}
 		}
+		declared := want
+		want, err = a.toolchainType(want)
+		if err != nil {
+			return nil, err
+		}
 		if req.mandatory {
 			value, err := a.toolchain(r, want)
 			if err != nil {
@@ -198,6 +203,11 @@ func (a *analyzer) resolveToolchains(pkg string, types toolchainRequirements) (s
 			}
 		}
 		value := labelValue{want}
+		if declared != want {
+			if err := result.SetKey(labelValue{declared}, value); err != nil {
+				return nil, err
+			}
+		}
 		if err := result.SetKey(req.name, value); err != nil {
 			return nil, err
 		}
@@ -207,6 +217,31 @@ func (a *analyzer) resolveToolchains(pkg string, types toolchainRequirements) (s
 	}
 	result.Freeze()
 	return &toolchainContext{a, pkg, result}, nil
+}
+
+// A compatibility alias can be declared by one module while another
+// module indexes ctx.toolchains using the underlying type's Label.
+func (a *analyzer) toolchainType(l label) (label, error) {
+	var seen []label
+	for !strings.HasPrefix(l.pkg, "external/bazel_tools/") {
+		f, err := a.load(l.pkg)
+		if err != nil {
+			return label{}, err
+		}
+		r := f.rules[l.name]
+		if r == nil || r.kind != "alias" {
+			break
+		}
+		if slices.Contains(seen, l) {
+			return label{}, fmt.Errorf("toolchain type alias cycle at %s", l)
+		}
+		seen = append(seen, l)
+		l, err = a.parseLabel(l.pkg, r.actual)
+		if err != nil {
+			return label{}, err
+		}
+	}
+	return l, nil
 }
 
 // Registration order breaks ties among toolchains compatible with the
@@ -289,7 +324,16 @@ candidate:
 		if err != nil {
 			return nil, err
 		}
-		if typ != want || !compatible(rule.execConstraints) || !compatible(rule.targetConstraints) {
+		if !compatible(rule.execConstraints) || !compatible(rule.targetConstraints) {
+			continue
+		}
+		if typ != want {
+			typ, err = a.toolchainType(typ)
+			if err != nil {
+				return nil, err
+			}
+		}
+		if typ != want {
 			continue
 		}
 		for _, text := range rule.targetSettings {

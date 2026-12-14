@@ -29,13 +29,15 @@ func (*ruleContext) Freeze()               {}
 func (*ruleContext) Truth() starlark.Bool  { return true }
 func (*ruleContext) Hash() (uint32, error) { return 0, fmt.Errorf("unhashable: ctx") }
 func (*ruleContext) AttrNames() []string {
-	return []string{"actions", "attr", "build_file_path", "build_setting_value", "configuration", "executable", "expand_location", "expand_make_variables", "file", "files", "label", "outputs", "runfiles", "split_attr", "target_platform_has_constraint", "toolchains", "var", "workspace_name"}
+	return []string{"actions", "attr", "bin_dir", "build_file_path", "build_setting_value", "configuration", "executable", "expand_location", "expand_make_variables", "file", "files", "label", "outputs", "runfiles", "split_attr", "target_platform_has_constraint", "toolchains", "var", "workspace_name"}
 }
 
 var runfilesBuiltin = starlark.NewBuiltin("runfiles", makeRunfiles)
 
 func (c *ruleContext) Attr(name string) (starlark.Value, error) {
 	switch name {
+	case "bin_dir":
+		return record("root", starlark.StringDict{"path": starlark.String(strings.TrimSuffix(c.actions.analyzer.binPrefix(), "/"))}), nil
 	case "build_file_path":
 		return starlark.String(c.actions.analyzer.files[c.actions.owner.pkg].name), nil
 	case "configuration":
@@ -123,7 +125,7 @@ func (o *ruleOutputs) Attr(name string) (starlark.Value, error) {
 		return o.Struct.Attr(name)
 	}
 	if o.legacy == nil {
-		file, err := o.actions.declare(o.actions.owner.name)
+		file, err := o.actions.declare(o.actions.owner.name, "declare_file")
 		if err != nil {
 			return nil, err
 		}
@@ -153,7 +155,7 @@ func (o *ruleOutputs) checkExecutable(t *target) error {
 		}
 		t.programs = []string{o.legacy.name}
 	}
-	if len(t.programs) != 1 || o.actions.producers[t.programs[0]] == nil {
+	if len(t.programs) != 1 || o.actions.outputs[t.programs[0]].producer == nil {
 		return fmt.Errorf("executable rule must produce its own executable")
 	}
 	if t.defaults == nil && !slices.Contains(t.files, t.programs[0]) {

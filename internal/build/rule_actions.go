@@ -94,8 +94,13 @@ func defaultInfo(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, k
 type ruleActions struct {
 	analyzer  *analyzer
 	owner     label
-	producers map[string]*action
+	outputs   map[string]declaredOutput
 	toolFiles map[*ruleFile][]string
+}
+
+type declaredOutput struct {
+	file     *ruleFile
+	producer *action
 }
 
 func (s *ruleActions) builtins() starlark.Value {
@@ -144,7 +149,7 @@ func (s *ruleActions) symlink(_ *starlark.Thread, _ *starlark.Builtin, args star
 	return starlark.None, s.register(&act, starlark.Tuple{output})
 }
 
-func (s *ruleActions) declare(name string) (*ruleFile, error) {
+func (s *ruleActions) declare(name, kind string) (*ruleFile, error) {
 	if !validPath(name) {
 		return nil, fmt.Errorf("invalid output %q", name)
 	}
@@ -153,14 +158,21 @@ func (s *ruleActions) declare(name string) (*ruleFile, error) {
 	}
 	short := path.Join(s.owner.pkg, name)
 	full := s.analyzer.binPrefix() + short
-	if _, ok := s.producers[full]; ok {
-		return nil, fmt.Errorf("duplicate output %s", full)
+	directory, symlink := kind == "declare_directory", kind == "declare_symlink"
+	// ts_project calls declare_file for paths already predeclared by
+	// attr.output_list. Reuse the artifact, but allow only one producer.
+	if prev := s.outputs[full].file; prev != nil {
+		if prev.directory != directory || prev.symlink != symlink {
+			return nil, fmt.Errorf("conflicting output types for %s", full)
+		}
+		return prev, nil
 	}
-	if s.producers == nil {
-		s.producers = make(map[string]*action)
+	if s.outputs == nil {
+		s.outputs = make(map[string]declaredOutput)
 	}
-	s.producers[full] = nil
-	return &ruleFile{name: full, short: shortPath(short), owner: s.owner}, nil
+	f := &ruleFile{name: full, short: shortPath(short), owner: s.owner, directory: directory, symlink: symlink}
+	s.outputs[full] = declaredOutput{file: f}
+	return f, nil
 }
 
 func (s *ruleActions) declareFile(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
@@ -183,13 +195,7 @@ func (s *ruleActions) declareFile(_ *starlark.Thread, fn *starlark.Builtin, args
 		}
 		name = path.Join(path.Dir(base), name)
 	}
-	f, err := s.declare(name)
-	if err != nil {
-		return nil, err
-	}
-	f.directory = fn.Name() == "declare_directory"
-	f.symlink = fn.Name() == "declare_symlink"
-	return f, nil
+	return s.declare(name, fn.Name())
 }
 
 func (s *ruleActions) register(act *action, outputs starlark.Iterable) error {
@@ -198,7 +204,7 @@ func (s *ruleActions) register(act *action, outputs starlark.Iterable) error {
 		if !ok {
 			return fmt.Errorf("expected File output")
 		}
-		if producer, declared := s.producers[f.name]; !declared || producer != nil {
+		if out := s.outputs[f.name]; out.file != f || out.producer != nil {
 			return fmt.Errorf("undeclared or duplicate output %s", f)
 		}
 		if f.symlink != (act.LinkTarget != "") {
@@ -211,7 +217,7 @@ func (s *ruleActions) register(act *action, outputs starlark.Iterable) error {
 			return fmt.Errorf("directory must be the only output of a run action")
 		}
 		act.Outputs = append(act.Outputs, f.name)
-		s.producers[f.name] = act
+		s.outputs[f.name] = declaredOutput{f, act}
 	}
 	if len(act.Outputs) == 0 {
 		return fmt.Errorf("action requires at least one output")
@@ -232,8 +238,8 @@ func (s *ruleActions) inputPaths(inputs starlark.Iterable) ([]string, error) {
 }
 
 func (s *ruleActions) available(f *ruleFile) bool {
-	producer, local := s.producers[f.name]
-	return !local || producer != nil
+	out, local := s.outputs[f.name]
+	return !local || out.producer != nil
 }
 
 func sequence(value starlark.Value) (starlark.Iterable, error) {
@@ -431,11 +437,12 @@ func (s *ruleActions) run(_ *starlark.Thread, _ *starlark.Builtin, args starlark
 	var env, requirements *starlark.Dict
 	var progress, mnemonic string
 	var toolchain starlark.Value
+	var resourceSet starlark.Callable
 	act := action{Run: new(runAction)}
 	if err := starlark.UnpackArgs("run", args, kwargs, "outputs", &outputs, "executable", &executable,
 		"inputs?", &inputs, "tools?", &tools, "arguments?", &arguments, "mnemonic?", &mnemonic,
 		"progress_message?", &progress, "use_default_shell_env?", &act.Run.DefaultEnv, "env??", &env,
-		"execution_requirements??", &requirements, "toolchain??", &toolchain); err != nil {
+		"execution_requirements??", &requirements, "toolchain??", &toolchain, "resource_set??", &resourceSet); err != nil {
 		return nil, err
 	}
 	if toolchain != nil {

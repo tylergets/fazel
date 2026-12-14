@@ -77,16 +77,17 @@ def _manifest(ctx):
     ctx.actions.write(out, ctx.toolchains["//:type"].mode + ":" + ",".join(entries))
     ctx.actions.write(unused, "not requested")
     return [DefaultInfo(files = depset([unused])), OutputGroupInfo(index = depset([out]))]
-manifest = rule(implementation = _manifest, attrs = {"deps": attr.label_keyed_string_dict()}, toolchains = ["//:type"])
+manifest = rule(implementation = _manifest, attrs = {"deps": attr.label_keyed_string_dict()}, toolchains = [config_common.toolchain_type("//:compat", mandatory = False)])
 
 def export_index():
     native.filegroup(name = "index", srcs = [Label("//:manifest")], output_group = "index")`,
 		"BUILD": `load(":defs.bzl", "export_index", "manifest", "tool")
 toolchain_type(name = "type")
+alias(name = "compat", actual = ":type")
 tool(name = "fast")
 tool(name = "normal")
 config_setting(name = "opt", values = {"compilation_mode": "opt"})
-toolchain(name = "optimized", toolchain_type = ":type", toolchain = ":fast", target_settings = [":opt"])
+toolchain(name = "optimized", toolchain_type = ":compat", toolchain = ":fast", target_settings = [":opt"])
 toolchain(name = "fallback", toolchain_type = ":type", toolchain = ":normal")
 constraint_setting(name = "flavor", default_constraint_value = ":base")
 constraint_value(name = "base", constraint_setting = ":flavor")
