@@ -38,7 +38,7 @@ let
       genrule(name = "vitest_bins", srcs = ["@${p.repo}//:package_json.bzl"], outs = ["vitest_bins.bzl"], cmd = "cp $< $@")
     ''}
   '') imports;
-in {
+in rec {
   archives = map (p: download p.resolved p.integrity) packages;
   # Translate the upstream monorepo's complete lockfile. Only request the
   # hub's exported root files; linking packages is a separate build step.
@@ -64,6 +64,47 @@ in {
       )
     '') [ "@bazel/runfiles" "@types/node" "chalk" "circles" "google-closure-compiler" "jsonpath-plus" "typescript" ]}
     EOF
+  '';
+  # Load the generated definitions (and their transitive link repositories)
+  # and query both dependency sets for every importer in this lockfile.
+  linksSrc = pkgs.runCommand "fazel-rules-js-links" {} ''
+    mkdir "$out"
+    cd "$out"
+    cp ${pnpmSrc}/* .
+    rm BUILD
+    cat > BUILD <<'EOF'
+    load("@npm//:defs.bzl", "npm_link_targets")
+
+    IMPORTERS = [
+        "",
+        "js/private/coverage/bundle",
+        "js/private/devserver/src",
+        "js/private/test/image",
+        "js/private/test/image-fixture-a",
+        "js/private/test/image-fixture-d",
+        "js/private/test/image/platform_deps",
+        "js/private/test/js_run_devserver",
+        "js/private/test/node-patches",
+        "js/private/worker/src",
+        "npm/private/lifecycle",
+        "npm/private/test",
+        "npm/private/test/npm_package",
+        "npm/private/test/subs",
+    ]
+
+    genrule(
+        name = "links",
+        outs = ["links.json"],
+        cmd = "echo '%s' > $@" % json.encode({
+            pkg: {
+                "dev": npm_link_targets(package = pkg, prod = False),
+                "prod": npm_link_targets(package = pkg, dev = False),
+            }
+            for pkg in IMPORTERS
+        }),
+    )
+    EOF
+    cat ${pnpmSrc}/BUILD >> BUILD
   '';
   src = pkgs.runCommand "fazel-vitest-imports" {} ''
     mkdir "$out"

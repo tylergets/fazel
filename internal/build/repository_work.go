@@ -25,7 +25,7 @@ type repoWork struct {
 	*resolver
 	environ       stringList
 	root          *os.Root
-	build         map[string]string
+	files         map[string]repoFile
 	archive       *archiveSource
 	downloads     map[string]*downloadedFile
 	inputs        repoInputs
@@ -48,12 +48,12 @@ func (w *repoWork) open() error {
 		os.RemoveAll(dir)
 		return err
 	}
-	for name, content := range w.build {
-		if err := w.root.WriteFile(name, []byte(content), 0755); err != nil {
+	for name, file := range w.files {
+		if err := w.root.WriteFile(name, file.Data, 0644|file.Exec); err != nil {
 			return err
 		}
 	}
-	w.build = nil
+	w.files = nil
 	return nil
 }
 
@@ -103,7 +103,7 @@ func (w *repoWork) downloadAndExtract(_ *starlark.Thread, fn *starlark.Builtin, 
 		"type?", &format, "stripPrefix?", &prefix, "auth?", &auth, "integrity?", &integrity); err != nil {
 		return nil, err
 	}
-	if w.root != nil || w.build != nil || w.archive != nil {
+	if w.root != nil || w.files != nil || w.archive != nil {
 		return nil, fmt.Errorf("download_and_extract requires an empty repository")
 	}
 	if output != "" && !validPath(output) {
@@ -138,21 +138,21 @@ func (w *repoWork) file(_ *starlark.Thread, _ *starlark.Builtin, args starlark.T
 	if err != nil {
 		return nil, err
 	}
+	file := repoFile{Data: []byte(content)}
+	if executable {
+		file.Exec = 0111
+	}
 	if w.archive != nil {
-		file := repoFile{Data: []byte(content)}
-		if executable {
-			file.Exec = 0111
-		}
 		w.archive.Files[name] = file
 		return starlark.None, nil
 	}
-	// A common local configuration rule only emits a BUILD file. Keep it
-	// in memory unless the implementation later needs a real filesystem.
-	if w.root == nil && executable && (name == "BUILD" || name == "BUILD.bazel") {
-		if w.build == nil {
-			w.build = map[string]string{}
+	// Many extensions emit a BUILD and .bzl pair per dependency. Buffer
+	// flat writes until the rule needs a directory, a tool or a real path.
+	if w.root == nil && !strings.Contains(name, "/") {
+		if w.files == nil {
+			w.files = map[string]repoFile{}
 		}
-		w.build[name] = content
+		w.files[name] = file
 		return starlark.None, nil
 	}
 	if err := w.open(); err != nil {
@@ -161,11 +161,7 @@ func (w *repoWork) file(_ *starlark.Thread, _ *starlark.Builtin, args starlark.T
 	if err := w.root.MkdirAll(path.Dir(name), 0755); err != nil {
 		return nil, err
 	}
-	mode := os.FileMode(0644)
-	if executable {
-		mode = 0755
-	}
-	return starlark.None, w.root.WriteFile(name, []byte(content), mode)
+	return starlark.None, w.root.WriteFile(name, file.Data, 0644|file.Exec)
 }
 
 func (w *repoWork) read(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
@@ -390,8 +386,8 @@ func (w *repoWork) finish() (*repository, error) {
 		repo := &repository{Archive: w.archive}
 		return repo, repo.materializeArchive(w.a.cacheDir, w.a.opts.Jobs)
 	}
-	if w.build != nil {
-		return &repository{Build: w.build}, nil
+	if w.files != nil {
+		return &repository{Generated: w.files}, nil
 	}
 	if w.root == nil {
 		return nil, fmt.Errorf("repository rule created no files")

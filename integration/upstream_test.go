@@ -611,6 +611,7 @@ var vitestProject = func() project {
 var vitestSDKProject = project{"rules_js 3.6.1 + Vitest 3.2.6 + Node SDK", "MODULE_VITEST_SDK_SRC", vitestProject.targets, 18}
 var npmProject = project{"rules_js npm_import + Vitest 3.2.6", "MODULE_NPM_SRC", []string{"//:all"}, 103}
 var pnpmProject = project{"rules_js 3.6.1 workspace lock", "MODULE_PNPM_SRC", []string{"//:all"}, 8}
+var linksProject = project{"rules_js 3.6.1 workspace link targets", "MODULE_LINKS_SRC", []string{"//:all"}, 9}
 
 // rules_python's flag_alias and Protobuf 36.2 require a newer oracle.
 func bazel9Args(root, command string, flags ...string) []string {
@@ -639,6 +640,10 @@ func TestNpmImport(t *testing.T) {
 
 func TestPnpmTranslateLock(t *testing.T) {
 	checkRulesJS(t, pnpmProject, "build")
+}
+
+func TestPnpmLinkTargets(t *testing.T) {
+	checkRulesJS(t, linksProject, "build")
 }
 
 func checkRulesJS(t *testing.T, p project, command string) {
@@ -671,7 +676,7 @@ func checkRulesJS(t *testing.T, p project, command string) {
 	}
 	compareProducts(t, want, p.products(t, filepath.Join(dir, "fazel-bin")))
 	t.Logf("fresh HTTP worker restored %d actions with zero BUILD evaluations", st.Restored)
-	if p.src == pnpmProject.src {
+	if p.src == pnpmProject.src || p.src == linksProject.src {
 		checkPnpmHub(t, oracle, local)
 		editPnpm(t, dir)
 		run(t, dir, os.Getenv("BAZEL_9"), append(args, p.targets...)...)
@@ -887,7 +892,7 @@ func BenchmarkVitest(b *testing.B) {
 }
 
 func BenchmarkNpm(b *testing.B) {
-	benchmarkProjects(b, []project{npmProject, pnpmProject}, `- The [Nix fixture](../integration/npm.nix) maps the Linux x86-64 glibc
+	benchmarkProjects(b, []project{npmProject, pnpmProject, linksProject}, `- The [Nix fixture](../integration/npm.nix) maps the Linux x86-64 glibc
   entries from Vitest's npm lockfile to 51 distinct upstream npm_import tags.
   rules_js 3.6.1 runs its repository rules with pinned bsdtar and coreutils.
   Both tools use the same offline registry and distdir.
@@ -898,6 +903,9 @@ func BenchmarkNpm(b *testing.B) {
   lockfile with npm_translate_lock and upstream yq 4.45.2. It builds the
   generated defs.bzl and seven root resolved.json files. Changing the root
   TypeScript resolution from 5.8.2 to 5.6.3 reruns two copies.
+- The third workload also loads the generated definitions and their 907
+  link modules. It calls npm_link_targets for production and development
+  dependencies in all 14 importers and emits the ordered labels as JSON.
 - Returning to the original dependency versions in a fresh workspace
   must restore both the original analysis graph and all its actions.
 - Bazel 9.3.3 runs in batch mode with local execution and a fresh output base.
@@ -1090,7 +1098,7 @@ func benchmarkProjects(b *testing.B, projects []project, scope string) {
 				for _, tool := range tools {
 					dir := p.checkout(b)
 					if state.edit != nil {
-						if p.src == pnpmProject.src {
+						if p.src == pnpmProject.src || p.src == linksProject.src {
 							editPnpm(b, dir)
 						} else {
 							state.edit(b, dir)

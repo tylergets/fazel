@@ -80,7 +80,7 @@ type graph struct {
 	Mirrors      map[string]string `json:",omitempty"` // additional published paths for shared outputs
 	ExecPrefix   string            `json:",omitempty"`
 	Workspace    string            `json:",omitempty"`
-	Repositories repositories      `json:",omitempty"`
+	Repositories repositories      // an empty map still requires module and environment validation
 	RepoEnv      map[string]string `json:",omitempty"`
 	RepoTools    map[string]string `json:",omitempty"`
 	MissingFiles map[string]bool   `json:",omitempty"`
@@ -513,6 +513,9 @@ func analyze(targets []string, store cache.Store, stats *Stats, opts Options) (g
 		a.graph.Sources = unique(a.graph.Sources)
 	}
 	a.graph.trimSDKInputs(requested)
+	if err := a.graph.finishRepositories(a.cacheDir); err != nil {
+		return graph{}, err
+	}
 	stats.BuildEvaluations = a.evaluations
 	data, err := encodeGraph(a.graph)
 	if err != nil {

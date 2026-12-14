@@ -172,6 +172,7 @@
         MODULE_VITEST_SDK_SRC = vitestSDK;
         MODULE_NPM_SRC = npm.src;
         MODULE_PNPM_SRC = npm.pnpmSrc;
+        MODULE_LINKS_SRC = npm.linksSrc;
         MODULE_DATA_SRC = "${examples}/bzlmod/03-introduce_dependencies_with_module_extension";
         MODULE_SHELL_SRC = "${examples}/bzlmod/04-local_config_and_register_toolchains";
         FAZEL_TOOL_PATH = toolPath;

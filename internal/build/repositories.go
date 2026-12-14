@@ -65,6 +65,9 @@ func (repos repositories) sourcePath(name string) string {
 		return path.Join(bazelToolsRoot(), rel)
 	}
 	if r.Archive != nil || r.Generated != nil {
+		if r.localRoot == "" {
+			return ""
+		}
 		return path.Join(r.localRoot, rel)
 	}
 	if r.Download != "" && rel == "file/downloaded" {
@@ -133,13 +136,61 @@ func (repos repositories) readFile(name string) ([]byte, error) {
 		return os.ReadFile(name)
 	}
 	repo, rel := splitRepository(name)
-	if r := repos[repo]; r != nil && r.Build != nil {
+	r := repos[repo]
+	if r != nil && r.Generated != nil && r.localRoot == "" {
+		if file, ok := r.Generated[rel]; ok {
+			return file.Data, nil
+		}
+		return nil, os.ErrNotExist
+	}
+	if r != nil && r.Build != nil {
 		if content, ok := r.Build[rel]; ok {
 			return []byte(content), nil
 		}
 		return nil, os.ErrNotExist
 	}
 	return os.ReadFile(repos.sourcePath(name))
+}
+
+func (r *repository) ensureFiles(cacheDir string) error {
+	if r != nil && r.Generated != nil && r.localRoot == "" {
+		return r.materializeGenerated(cacheDir)
+	}
+	return nil
+}
+
+// Purely in-memory repositories are intermediate results of analysis.
+// Retain their generator inputs, but avoid saving and revalidating the
+// generated modules when nothing needs their files after analysis.
+func (g *graph) finishRepositories(cacheDir string) error {
+	if len(g.Repositories) == 0 {
+		return nil
+	}
+	for _, name := range g.Sources {
+		repo, _ := splitRepository(name)
+		if err := g.Repositories[repo].ensureFiles(cacheDir); err != nil {
+			return err
+		}
+	}
+	var ephemeral map[string]bool
+	for name, r := range g.Repositories {
+		if r.Generated != nil && r.localRoot == "" {
+			if ephemeral == nil {
+				ephemeral = make(map[string]bool)
+			}
+			ephemeral[name] = true
+			delete(g.Repositories, name)
+		}
+	}
+	if len(ephemeral) > 0 {
+		unused := func(name, _ string) bool {
+			repo, _ := splitRepository(name)
+			return ephemeral[repo]
+		}
+		maps.DeleteFunc(g.Modules, unused)
+		maps.DeleteFunc(g.Packages, unused)
+	}
+	return nil
 }
 
 func validRepo(name string) bool {
