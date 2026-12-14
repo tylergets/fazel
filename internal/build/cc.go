@@ -15,12 +15,17 @@ import (
 // the ordered list and its action-key digest once per target. The digest
 // identifies paths only; dependency masks still select content per object.
 type compileHeaders struct {
-	names  []string
-	digest string
+	names   []string
+	virtual map[string]string
+	digest  string
 }
 
-func newCompileHeaders(names []string) *compileHeaders {
-	return &compileHeaders{names: names, digest: cache.Key("header-paths", names)}
+func newCompileHeaders(names []string, virtual map[string]string) *compileHeaders {
+	var paths any = names
+	if len(virtual) > 0 {
+		paths = []any{names, virtual}
+	}
+	return &compileHeaders{names: names, virtual: virtual, digest: cache.Key("header-paths", paths)}
 }
 
 func (a *action) inputs(yield func(int, string) bool) {
@@ -70,14 +75,14 @@ type ccAttrs struct {
 	textual                                                      stringList
 	alwayslink                                                   starlark.Value
 	hdrs, deps, copts, linkopts, includes, defines, localDefines stringList
-	strip                                                        string
+	strip, prefix                                                string
 	linkstatic                                                   starlark.Value
 }
 
 func (c *ccAttrs) params() []any {
 	return []any{"hdrs?", &c.hdrs, "deps?", &c.deps, "copts?", &c.copts, "linkopts?", &c.linkopts,
 		"includes?", &c.includes, "defines?", &c.defines, "local_defines?", &c.localDefines,
-		"strip_include_prefix?", &c.strip, "linkstatic?", &c.linkstatic,
+		"strip_include_prefix?", &c.strip, "include_prefix?", &c.prefix, "linkstatic?", &c.linkstatic,
 		"textual_hdrs?", &c.textual, "alwayslink?", &c.alwayslink}
 }
 
@@ -85,6 +90,7 @@ func (c *ccAttrs) params() []any {
 // every library. Consumers propagate only compilation inputs, not sources.
 type ccInfo struct {
 	alwayslink                        bool
+	virtual                           map[string]string
 	headers, flags, objects, linkopts []string
 	deps                              []*ccInfo
 	outputs                           []action
@@ -120,6 +126,11 @@ func (a *analyzer) compile(l label, r *rule, srcs, hdrs, runtimeFiles []string) 
 		root := "external/" + repo
 		info.flags = append(info.flags, "-iquote"+root, "-iquote"+path.Join(binPrefix, root))
 	}
+	if opts.strip != "" || opts.prefix != "" {
+		if err := info.mapHeaders(binPrefix, l, opts, hdrs); err != nil {
+			return target{}, err
+		}
+	}
 	for _, dep := range opts.deps {
 		d, err := a.parseLabel(l.pkg, dep)
 		if err != nil {
@@ -136,6 +147,12 @@ func (a *analyzer) compile(l label, r *rule, srcs, hdrs, runtimeFiles []string) 
 		runtimeFiles = append(runtimeFiles, t.runfiles...)
 		info.headers = append(info.headers, t.cc.headers...)
 		info.flags = append(info.flags, t.cc.flags...)
+		for alias, source := range t.cc.virtual {
+			if info.virtual == nil {
+				info.virtual = make(map[string]string)
+			}
+			info.virtual[alias] = source
+		}
 	}
 	for _, d := range opts.defines {
 		info.flags = append(info.flags, "-D"+d)
@@ -143,16 +160,6 @@ func (a *analyzer) compile(l label, r *rule, srcs, hdrs, runtimeFiles []string) 
 	for _, dir := range opts.includes {
 		base := path.Join(l.pkg, dir)
 		info.flags = append(info.flags, "-isystem"+base, "-isystem"+path.Join(binPrefix, base))
-	}
-	if opts.strip != "" {
-		base := path.Join(l.pkg, opts.strip)
-		if strings.HasPrefix(opts.strip, "/") {
-			base = strings.TrimPrefix(opts.strip, "/")
-			if repo != "" {
-				base = path.Join("external", repo, base)
-			}
-		}
-		info.flags = append(info.flags, "-I"+base, "-I"+path.Join(binPrefix, base))
 	}
 	info.flags = unique(info.flags)
 	var sources []string
@@ -203,9 +210,9 @@ func (a *analyzer) compile(l label, r *rule, srcs, hdrs, runtimeFiles []string) 
 		}
 		args = append(args, opts.copts...)
 		var depfile string
-		if len(info.headers) > 0 && path.Ext(src) != ".s" && path.Ext(src) != ".S" {
+		if len(info.headers) > 0 && path.Ext(src) != ".s" {
 			if headers == nil {
-				headers = newCompileHeaders(info.headers)
+				headers = newCompileHeaders(info.headers, info.virtual)
 			}
 			depfile = strings.TrimSuffix(obj, ".o") + ".d"
 			// -MD includes project headers under -isystem, unlike -MMD.

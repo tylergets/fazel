@@ -109,7 +109,7 @@ func (a *analyzer) newLoader(pkg string) *loader {
 	for _, kind := range []string{"filegroup", "genrule", "alias", "sh_binary", "sh_test", "sh_library", "py_binary", "py_library", "py_test", "test_suite", "cc_library", "cc_binary", "cc_test", "toolchain"} {
 		env[kind] = starlark.NewBuiltin(kind, p.declare)
 	}
-	for _, name := range []string{"package", "licenses", "exports_files", "config_setting", "select", "glob", "package_name"} {
+	for _, name := range []string{"package", "licenses", "exports_files", "config_setting", "select", "glob", "package_name", "repository_name"} {
 		env[name] = starlark.NewBuiltin(name, p.builtin)
 	}
 	// rules_python re-exports the runtime rule and version aspect alongside
@@ -388,6 +388,9 @@ func (p *loader) builtin(thread *starlark.Thread, fn *starlark.Builtin, args sta
 	case "package_name":
 		_, pkg := splitRepository(p.pkg)
 		return starlark.String(pkg), unpack()
+	case "repository_name":
+		repo, _ := splitRepository(p.pkg)
+		return starlark.String("@" + repo), unpack()
 	case "licenses":
 		var list stringList
 		return starlark.None, unpack("licenses", &list)
@@ -420,7 +423,7 @@ func (p *loader) builtin(thread *starlark.Thread, fn *starlark.Builtin, args sta
 				key, _ := starlark.AsString(item[0])
 				value, _ := starlark.AsString(item[1])
 				switch key {
-				case "cpu":
+				case "cpu", "host_cpu":
 					match = match && value == "k8"
 				case "compiler", "@bazel_tools//tools/cpp:compiler":
 					match = match && value == "gcc"

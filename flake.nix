@@ -51,12 +51,14 @@
         "apple_support/1.5.0" "bazel_features/1.11.0" "rules_license/0.0.7"
         "abseil-cpp/20230802.0" "googletest/1.14.0" "rules_python/0.25.0"
         "rules_foreign_cc/0.9.0"
-        "bazel_skylib/1.7.1" "platforms/0.0.10"
+        "bazel_skylib/1.7.1" "platforms/0.0.10" "glog/0.5.0" "gflags/2.2.2"
       ]);
       bazelTools = pkgs.runCommand "fazel-bazel-tools" {} ''
         mkdir -p "$out/tools"
         cp ${bazelSrc}/src/MODULE.tools "$out/MODULE.bazel"
-        cp -R ${bazelSrc}/tools/{sh,python} "$out/tools/"
+        cp -R ${bazelSrc}/tools/{sh,python,windows} "$out/tools/"
+        mkdir -p "$out/src/conditions"
+        cp ${bazelSrc}/src/conditions/BUILD.tools "$out/src/conditions/BUILD"
       '';
       # Isolate packages whose parent workspaces register unrelated SDKs.
       # Copy the upstream BUILD files, macros and sources without edits.
@@ -80,6 +82,7 @@
         RE2_SRC = "${re2}";
         MODULE_RE2_SRC = "${re2Modules}";
         MODULE_GENERATORS_SRC = "${generators}/rules";
+        MODULE_LOGGING_SRC = "${generators}/bzlmod/01-depend_on_bazel_module";
         BROTLI_SRC = "${brotli}";
         FLATBUFFERS_SRC = packageTree "flatbuffers-generator" flatbuffers [ "BUILD" "build_defs.bzl" "include" "src" "tests" "grpc" ];
         SKYLIB_SRC = packageTree "skylib-template" skylib [ "lib" "rules" "tests/expand_template" ];

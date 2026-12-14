@@ -39,6 +39,9 @@ func (a *action) dependencies(dir string) ([]byte, error) {
 	used := make(map[string]bool)
 	for _, file := range strings.Fields(strings.ReplaceAll(body, "\\\n", " ")) {
 		name := filepath.Clean(file)
+		if original, ok := a.headers.virtual[name]; ok {
+			name = original
+		}
 		if !strings.HasPrefix(name, "/nix/store/") {
 			used[name] = true
 		}

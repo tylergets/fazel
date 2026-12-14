@@ -334,7 +334,7 @@ func analyze(targets []string, store cache.Store, stats *Stats, opts Options) (g
 	if err != nil {
 		return graph{}, err
 	}
-	keyParts := []string{"graph-v16", opts.Mode, opts.Command, os.Getenv("FAZEL_SCRIPT_SHELL")}
+	keyParts := []string{"graph-v17", opts.Mode, opts.Command, os.Getenv("FAZEL_SCRIPT_SHELL")}
 	if len(opts.Cxxopts) > 0 {
 		keyParts = append(keyParts, cache.Key("cxxopt", opts.Cxxopts))
 	}
@@ -590,6 +590,10 @@ func (a *analyzer) resolveRule(l label, r *rule) (target, error) {
 		return target{files: []string{out}, programs: []string{out}, runfiles: unique(append(runtimeFiles, srcs...))}, nil
 	case "cc_binary", "cc_library", "cc_test":
 		hdrs, err := get(append(r.cc.hdrs, r.cc.textual...), false)
+		if err != nil {
+			return target{}, err
+		}
+		r.cc.copts, err = a.compileOptions(l.pkg, r.cc.copts, locations)
 		if err != nil {
 			return target{}, err
 		}

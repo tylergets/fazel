@@ -17,13 +17,15 @@ func TestHeaderEdits(t *testing.T) {
 	remote := httptest.NewServer(cache.Store{Dir: t.TempDir()}.Handler())
 	defer remote.Close()
 	files := map[string]string{
-		"WORKSPACE":  "",
-		"BUILD":      `cc_binary(name="app", srcs=["main.c","value.c","dispatch.h","left.h","right.h"])`,
-		"main.c":     "#include <stdio.h>\nint value(void);\nint main(void) { printf(\"%d\\n\", value()); }\n",
-		"value.c":    "#include \"dispatch.h\"\nint value(void) { return VALUE; }\n",
-		"dispatch.h": "#include \"left.h\"\n",
-		"left.h":     "#define VALUE 1\n",
-		"right.h":    "#define VALUE 2\n",
+		"WORKSPACE": "",
+		"BUILD": `cc_library(name="api", hdrs=["include/dispatch.h","include/left.h","include/right.h"],
+            strip_include_prefix="include", include_prefix="api")
+cc_binary(name="app", srcs=["main.c","value.c"], deps=[":api"])`,
+		"main.c":             "#include <stdio.h>\nint value(void);\nint main(void) { printf(\"%d\\n\", value()); }\n",
+		"value.c":            "#include <api/dispatch.h>\nint value(void) { return VALUE; }\n",
+		"include/dispatch.h": "#include \"left.h\"\n",
+		"include/left.h":     "#define VALUE 1\n",
+		"include/right.h":    "#define VALUE 2\n",
 	}
 	var bin string
 	for _, edit := range []struct {
@@ -37,7 +39,7 @@ func TestHeaderEdits(t *testing.T) {
 		{"right.h", "#define VALUE 5\n", "5\n", 2},
 	} {
 		if edit.path != "" {
-			files[edit.path] = edit.content
+			files["include/"+edit.path] = edit.content
 		}
 		dir := t.TempDir()
 		writeWorkspace(t, dir, files)

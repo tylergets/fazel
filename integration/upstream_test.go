@@ -42,6 +42,8 @@ var flatbuffersProject = project{"FlatBuffers 1.11.0", "FLATBUFFERS_SRC",
 var registryProject = project{"RE2 2023-09-01 + Abseil + GoogleTest", "MODULE_RE2_SRC",
 	[]string{"//:re2", "//:re2_test", "//:dfa_test", "//:parse_test", "//:set_test", "//:regexp_test"}, 166}
 
+var loggingProject = project{"Bzlmod glog + gflags b3cd192", "MODULE_LOGGING_SRC", []string{"//:main"}, 21}
+
 var generatorProject = project{"Bazel enum generator b3cd192", "MODULE_GENERATORS_SRC",
 	[]string{"//generating_code:all", "//generating_code/gen:enum_maker"}, 7}
 
@@ -54,6 +56,10 @@ func (p project) usesPython() bool {
 
 func (p project) compareExec() bool {
 	return p.usesPython() || p.src == flatbuffersProject.src || p.src == "EXEC_FIXTURE"
+}
+
+func (p project) compareObjects() bool {
+	return p.src == registryProject.src || p.src == loggingProject.src || p.compareExec()
 }
 
 func (p project) buildArgs() []string {
@@ -85,7 +91,8 @@ func moduleFlags() []string {
 	args := []string{"--enable_bzlmod", "--registry=file://" + registry}
 	// The registry uses the same patch basename for different rule sets.
 	for _, mod := range []string{"bazel_features/1.11.0", "rules_python/0.22.1", "rules_cc/0.0.9",
-		"rules_python/0.25.0", "rules_foreign_cc/0.9.0", "abseil-cpp/20230802.0", "googletest/1.14.0"} {
+		"rules_python/0.25.0", "rules_foreign_cc/0.9.0", "abseil-cpp/20230802.0", "googletest/1.14.0",
+		"glog/0.5.0", "gflags/2.2.2"} {
 		args = append(args, "--distdir="+filepath.Join(registry, "modules", mod, "patches"))
 	}
 	return args
@@ -139,7 +146,7 @@ func (p project) products(t testing.TB, root string) map[string]fingerprint {
 func (p project) scan(t testing.TB, root string) map[string]fingerprint {
 	t.Helper()
 	files := map[string]fingerprint{}
-	objects := p.src == registryProject.src || p.compareExec()
+	objects := p.compareObjects()
 	err := fs.WalkDir(os.DirFS(root), ".", func(name string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -221,7 +228,7 @@ func TestUpstream(t *testing.T) {
 	s := setup(t)
 	t.Setenv("USE_BAZEL_VERSION", "7.6.0")
 	t.Setenv("MY_SHELL_BIN_PATH", os.Getenv("BAZEL_SH"))
-	for _, p := range append(slices.Clone(upstreamProjects), registryProject, generatorProject, providersProject) {
+	for _, p := range append(slices.Clone(upstreamProjects), registryProject, generatorProject, providersProject, loggingProject) {
 		t.Run(p.name, func(t *testing.T) {
 			ref := s.bazel(t, p.checkout(t), p.bazelTargets()...)
 			want := p.products(t, ref)
@@ -238,6 +245,11 @@ func TestUpstream(t *testing.T) {
 					continue
 				}
 				switch p.src {
+				case "MODULE_LOGGING_SRC":
+					if st.Restored != p.count {
+						t.Fatalf("incomplete glog build restore: %+v", st)
+					}
+					run(t, dir, filepath.Join(dir, "fazel-bin", "main"))
 				case "MODULE_GENERATORS_SRC":
 					if p.name == providersProject.name {
 						if st.Restored != p.count {
@@ -376,7 +388,11 @@ func BenchmarkUpstream(b *testing.B) {
 }
 
 func BenchmarkRegistry(b *testing.B) {
-	benchmarkProjects(b, []project{registryProject}, registryScope)
+	benchmarkProjects(b, []project{registryProject, loggingProject}, registryScope+loggingScope)
+}
+
+func BenchmarkLogging(b *testing.B) {
+	benchmarkProjects(b, []project{loggingProject}, loggingScope)
 }
 
 func BenchmarkGenerator(b *testing.B) {
@@ -445,7 +461,7 @@ func benchmarkProjects(b *testing.B, projects []project, scope string) {
 						if json.Unmarshal(log, &st) != nil || st.Hit != (tier == 1) || (st.Executed == 0) != (tier == 1) || (st.Restored > 0) != (tier == 1) {
 							b.Fatalf("unexpected Fazel action summary: %s", log)
 						}
-						if p.src == registryProject.src || p.compareExec() {
+						if p.compareObjects() {
 							actions := p.count
 							if p.name == generatorProject.name {
 								actions-- // both generated sources share one action
@@ -565,6 +581,15 @@ const registryScope = `- The full RE2 2023-09-01 checkout uses its original MODU
 - Fazel must execute all 166 actions cold and restore all 166 warm. Fresh
   Fazel caches include archive extraction and patching in cold analysis.
   Warm builds can reuse the verified repository trees.
+`
+
+const loggingScope = `- The unmodified bazelbuild/examples b3cd192 project uses a repository alias
+  for glog 0.5.0, which in turn depends on gflags 2.2.2. Both tools use the
+  pinned offline registry, its patches, and the original glog and gflags macros.
+- The 21 products include five headers from glog's Starlark template rule,
+  four from gflags' awk genrules, eleven C++ objects and the executable.
+  Virtual include symlinks, compiler manifests, runfiles and link parameters
+  are excluded. All 21 actions must restore on a warm Fazel build.
 `
 
 const upstreamScope = `- RE2: the full root package (//:all), including 20 test binaries, the benchmark

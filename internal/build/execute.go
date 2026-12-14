@@ -136,6 +136,9 @@ func (e *executor) execute(ctx context.Context, a *action) (bool, error) {
 		if err := e.stageInputs(dir, a.headers.names); err != nil {
 			return false, err
 		}
+		if err := e.stageVirtualHeaders(dir, a.headers.virtual); err != nil {
+			return false, err
+		}
 	}
 	for _, name := range a.Outputs {
 		if err := os.MkdirAll(filepath.Dir(filepath.Join(dir, name)), 0755); err != nil {

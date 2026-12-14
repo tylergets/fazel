@@ -10,9 +10,10 @@ import (
 // so one generated header doesn't force all paths back into every action.
 type graphRecord struct {
 	graph
-	Generated      []string    `json:",omitempty"`
-	HeaderSets     [][]byte    `json:",omitempty"`
-	CompileHeaders map[int]int `json:",omitempty"`
+	Generated      []string                  `json:",omitempty"`
+	HeaderSets     [][]byte                  `json:",omitempty"`
+	VirtualHeaders map[int]map[string]string `json:",omitempty"`
+	CompileHeaders map[int]int               `json:",omitempty"`
 }
 
 func encodeGraph(g graph) ([]byte, error) {
@@ -47,6 +48,12 @@ func encodeGraph(g graph) ([]byte, error) {
 			buf = binary.AppendUvarint(buf, id)
 		}
 		sets[headers.digest] = len(record.HeaderSets)
+		if len(headers.virtual) != 0 {
+			if record.VirtualHeaders == nil {
+				record.VirtualHeaders = make(map[int]map[string]string)
+			}
+			record.VirtualHeaders[len(record.HeaderSets)] = headers.virtual
+		}
 		record.CompileHeaders[i] = len(record.HeaderSets)
 		record.HeaderSets = append(record.HeaderSets, buf)
 	}
@@ -76,7 +83,7 @@ func decodeGraph(data []byte) (graph, bool) {
 			}
 			buf = buf[n:]
 		}
-		sets[i] = newCompileHeaders(inputs)
+		sets[i] = newCompileHeaders(inputs, record.VirtualHeaders[i])
 	}
 	for i := range record.Actions {
 		a := &record.Actions[i]
