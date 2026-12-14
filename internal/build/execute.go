@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -13,6 +14,8 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
+	"time"
 
 	"fazel/internal/cache"
 )
@@ -515,7 +518,22 @@ func (e *executor) runAction(ctx context.Context, a *action, dir string) error {
 		// GCC embeds PWD in DWARF. Keep debug objects location independent.
 		cmd.Env = append(cmd.Env, "PWD=/proc/self/cwd")
 	}
-	if log, err := cmd.CombinedOutput(); err != nil {
+	log, err := cmd.CombinedOutput()
+	// On Linux a concurrent fork can briefly retain a writable staging
+	// descriptor until exec closes it. Retry only a refused exec, never an
+	// action that started (it may already have produced side effects).
+	for delay := time.Millisecond; cmd.Process == nil && errors.Is(err, syscall.ETXTBSY) && delay <= 32*time.Millisecond; delay *= 2 {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(delay):
+		}
+		retry := exec.CommandContext(ctx, tool, args[1:]...)
+		retry.Dir, retry.Env = dir, cmd.Env
+		cmd = retry
+		log, err = cmd.CombinedOutput()
+	}
+	if err != nil {
 		if a.Run != nil && cmd.ProcessState != nil {
 			log = a.appendCapturedLog(dir, log)
 		}
