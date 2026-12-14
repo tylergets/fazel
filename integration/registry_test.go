@@ -582,7 +582,7 @@ find = repository_rule(implementation=_impl)`,
 func TestDirectRepoRules(t *testing.T) {
 	s := setup(t)
 	dist := t.TempDir()
-	sum := writeArchive(t, dist, "sample.tar", map[string]string{"data": "from archive\n"})
+	sum := writeArchive(t, dist, "sample.tar", map[string]string{"data": "from archive\n"}, [2]string{"alias", "data"})
 	p := project{"Direct repository rules", "MODULE_DIRECT", []string{"//:read"}, 1}
 	checkout := func() string {
 		dir := t.TempDir()
@@ -608,7 +608,7 @@ generate = repository_rule(implementation=_generate)
 def _unpack(ctx):
     result = ctx.download_and_extract(
         url=["https://example.invalid/sample.tar"], output="sdk/lib", sha256=ctx.attr.digest, canonical_id="sample")
-    src = ctx.path("sdk/lib/data")
+    src = ctx.path("sdk/lib/alias")
     if not src.exists or ctx.read(src) != "from archive\n":
         fail("missing primary archive")
     ctx.download_and_extract(url="https://example.invalid/sample.tar", output="sdk/extra", sha256=ctx.attr.digest)

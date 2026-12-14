@@ -316,7 +316,7 @@ func (r *repository) extractArchive(c repositoryCache) error {
 			return err
 		}
 	}
-	if err := src.unpack(dest, c); err != nil {
+	if err := src.unpackPrimary(dest, c); err != nil {
 		return err
 	}
 	if len(src.Additional) > 0 {
@@ -381,6 +381,27 @@ func (r *repository) extractArchive(c repositoryCache) error {
 		}
 	}
 	return r.publish(temp)
+}
+
+// rules_multitool checks that an executable exists before linking it, and
+// rules_ts reads package.json before adding the platform archives. Both
+// reads have already published the verified primary archive. Copy it into
+// the private tree rather than decompressing it a second time. The final
+// recipe is still self-contained for a worker without that snapshot.
+func (src *archiveSource) unpackPrimary(dest string, c repositoryCache) error {
+	if len(src.Files) == 0 && len(src.Additional) == 0 {
+		return src.unpack(dest, c)
+	}
+	base := *src
+	base.Files, base.Additional = nil, nil
+	snapshot := repository{Archive: &base}
+	if !snapshot.archiveReady(c.cacheDir) {
+		return src.unpack(dest, c)
+	}
+	if c.progress != nil {
+		defer c.progress.Activity("Copying " + src.File)()
+	}
+	return os.CopyFS(dest, os.DirFS(path.Join(snapshot.localRoot, base.Output)))
 }
 
 // A rules_ts repository adds one archive per native platform. Reserve
