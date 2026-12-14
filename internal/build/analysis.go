@@ -256,6 +256,41 @@ func (a *analyzer) readPackage(pkg string) (*packageFile, error) {
 	return f, nil
 }
 
+// Large module graphs can have hundreds of registry entries and .bzl files.
+// Validate independent reads concurrently, retaining the serial path for
+// small workspaces and stopping at the first changed or missing input.
+func (a *analyzer) matchDigests(files map[string]string, read func(string) ([]byte, error), externalOnly bool) bool {
+	match := func(name, digest string) bool {
+		src, err := read(name)
+		return err == nil && cache.Digest(src) == digest
+	}
+	var batch []string
+	jobs := min(a.opts.Jobs, 8)
+	if jobs > 1 && len(files) >= 32 {
+		batch = make([]string, 0, len(files))
+	}
+	for name, digest := range files {
+		if externalOnly && !strings.HasPrefix(name, "external/") {
+			continue
+		}
+		if batch != nil {
+			batch = append(batch, name)
+		} else if !match(name, digest) {
+			return false
+		}
+	}
+	if len(batch) == 0 {
+		return true
+	}
+	return parallelInputs(len(batch), jobs, func(i int) error {
+		name := batch[i]
+		if !match(name, files[name]) {
+			return fs.ErrInvalid
+		}
+		return nil
+	}) == nil
+}
+
 func (a *analyzer) matches(g graph) bool {
 	if g.ExecPrefix != "" {
 		if prefix, err := execPrefix(); err != nil || prefix != g.ExecPrefix {
@@ -288,11 +323,8 @@ func (a *analyzer) matches(g graph) bool {
 				return false
 			}
 		}
-		for name, digest := range g.Registry {
-			data, err := registryFile(name)
-			if err != nil || cache.Digest(data) != digest {
-				return false
-			}
+		if !a.matchDigests(g.Registry, registryFile, false) {
+			return false
 		}
 		for _, repo := range g.Repositories {
 			if repo.Archive != nil {
@@ -334,14 +366,8 @@ func (a *analyzer) matches(g graph) bool {
 			return false
 		}
 	}
-	for name, digest := range g.Modules {
-		if g.Repositories != nil && !strings.HasPrefix(name, "external/") {
-			continue
-		}
-		src, err := g.Repositories.readFile(name)
-		if err != nil || cache.Digest(src) != digest {
-			return false
-		}
+	if !a.matchDigests(g.Modules, g.Repositories.readFile, g.Repositories != nil) {
+		return false
 	}
 	for _, pattern := range g.Globs {
 		matches, err := a.glob(pattern)
