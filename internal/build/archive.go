@@ -217,6 +217,16 @@ func (s *archiveSource) extract(stream io.Reader, dir string) error {
 	}
 	defer root.Close()
 	tr := tar.NewReader(stream)
+	// Release archives typically group many small files by directory. Reuse
+	// one directory handle and one copy buffer without trusting member paths.
+	parent := root
+	parentName := "."
+	defer func() {
+		if parent != root {
+			parent.Close()
+		}
+	}()
+	buf := make([]byte, 64<<10)
 	files := 0
 	for {
 		h, err := tr.Next()
@@ -246,14 +256,28 @@ func (s *archiveSource) extract(stream io.Reader, dir string) error {
 				return err
 			}
 		case tar.TypeReg:
-			if err := root.MkdirAll(path.Dir(name), 0755); err != nil {
-				return err
+			if dir := path.Dir(name); dir != parentName {
+				if parent != root {
+					parent.Close()
+				}
+				parent, parentName = root, dir
+				if dir != "." {
+					if err := root.MkdirAll(dir, 0755); err != nil {
+						return err
+					}
+					sub, err := root.OpenRoot(dir)
+					if err != nil {
+						return err
+					}
+					parent = sub
+				}
 			}
-			f, err := root.OpenFile(name, os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0644|os.FileMode(h.Mode&0111))
+			f, err := parent.OpenFile(path.Base(name), os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0644|os.FileMode(h.Mode&0111))
 			if err != nil {
 				return err
 			}
-			_, copyErr := io.Copy(f, tr)
+			// Hide File.ReadFrom so CopyBuffer uses the shared buffer.
+			_, copyErr := io.CopyBuffer(struct{ io.Writer }{f}, tr, buf)
 			err = f.Close()
 			if copyErr != nil {
 				return copyErr
