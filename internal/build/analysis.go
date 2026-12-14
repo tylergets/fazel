@@ -203,7 +203,7 @@ type analyzer struct {
 	files    map[string]*packageFile
 	done     map[label]target
 	active   map[label]bool
-	selected map[label]starlark.Value
+	selected map[label]*resolvedToolchain
 	opts     Options
 	settings starlark.StringDict
 	platform map[label]label // constraint setting -> value; nil for the default host
@@ -519,7 +519,7 @@ func analyze(targets []string, store cache.Store, stats *Stats, opts Options) (g
 	if err != nil {
 		return graph{}, err
 	}
-	keyParts := []string{"graph-v71", runtime.GOOS, runtime.GOARCH, version, opts.Mode, opts.Command, os.Getenv("FAZEL_SCRIPT_SHELL"), ignoreDigest}
+	keyParts := []string{"graph-v72", runtime.GOOS, runtime.GOARCH, version, opts.Mode, opts.Command, os.Getenv("FAZEL_SCRIPT_SHELL"), ignoreDigest}
 	// Worktrees often build identical labels with different SDK versions.
 	// Keep their analysis records side by side rather than overwriting the
 	// last graph whenever a checkout changes the root module.
@@ -1071,14 +1071,39 @@ func (a *analyzer) resolveRule(l label, r *rule) (target, error) {
 		act.Script = binPrefix + path.Join(l.pkg, l.name+".genrule_script.sh")
 		act.Command = ""
 		act.Inputs = append(act.Inputs, act.Script)
-		a.graph.Actions = append(a.graph.Actions, action{
+		script := action{
 			Outputs: []string{act.Script},
 			Text:    &textAction{Content: "#!" + shell + "\n" + setup + cmd},
-		})
+		}
+		if err := a.genruleAction(script, len(r.templateDeps) != 0); err != nil {
+			return target{}, err
+		}
 	}
-	a.graph.Actions = append(a.graph.Actions, act)
+	if err := a.genruleAction(act, len(r.templateDeps) != 0); err != nil {
+		return target{}, err
+	}
 	if r.executable {
 		t.programs = t.files
 	}
 	return t, nil
+}
+
+func (a *analyzer) genruleAction(act action, deferred bool) error {
+	// A rule may inspect a genrule's resolved toolchains through an
+	// aspect without consuming the command's outputs.
+	if !deferred {
+		a.graph.Actions = append(a.graph.Actions, act)
+		return nil
+	}
+	if a.producers == nil {
+		a.producers = make(map[string]*action)
+	}
+	producer := act
+	for _, name := range act.Outputs {
+		if a.producers[name] != nil {
+			return fmt.Errorf("conflicting output %s", name)
+		}
+		a.producers[name] = &producer
+	}
+	return nil
 }

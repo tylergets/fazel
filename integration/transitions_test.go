@@ -39,11 +39,14 @@ formatter = rule(implementation = _formatter, executable = True, attrs = {"data"
 			"BUILD": `load("@bazel_env.bzl//:bazel_env.bzl", "bazel_env")
 load(":format.bzl", "formatter")
 exports_files(["bash.patch"])
-bazel_env(name = "env", toolchains = {"node": "@rules_nodejs//nodejs:toolchain_type", "local": ":sdk"})
+bazel_env(name = "env", tools = {"node": "$(NODE_PATH)"},
+          toolchains = {"node": "@rules_nodejs//nodejs:toolchain_type", "local": ":sdk"})
 bazel_env(name = "dev", tools = {"format": ":formatter"})
 formatter(name = "formatter", data = ["version"],
           args = ["--mode=$(COMPILATION_MODE)", "$(location :version)", "two words", "\"don't\""])
 filegroup(name = "sdk", srcs = ["version"])
+genrule(name = "node_path", outs = ["node.path"], toolchains = ["@rules_nodejs//nodejs:toolchain_type"],
+        cmd = "echo $(NODE_PATH) > $@")
 genrule(
     name = "report",
     srcs = [":env.genrule_or_toolchain.local"],
@@ -58,7 +61,8 @@ genrule(
 		return dir
 	}
 	ref := checkout()
-	run(t, ref, os.Getenv("BAZEL_9"), bazel9Args(t.TempDir(), "build", "//:report", "//:dev")...)
+	targets := []string{"//:report", "//:dev", "//:env/tools/node", "//:node_path"}
+	run(t, ref, os.Getenv("BAZEL_9"), bazel9Args(t.TempDir(), "build", targets...)...)
 	out, err := filepath.EvalSymlinks(filepath.Join(ref, "bazel-out"))
 	if err != nil {
 		t.Fatal(err)
@@ -76,8 +80,8 @@ genrule(
 				got[config+"/"+name] = file
 			}
 		}
-		if len(got) != 9 {
-			t.Fatalf("%s: expected nine environment and selection products: %v", tool, got)
+		if len(got) != 12 {
+			t.Fatalf("%s: expected twelve environment and selection products: %v", tool, got)
 		}
 		return got
 	}
@@ -104,13 +108,14 @@ genrule(
 	defer remote.Close()
 	for _, warm := range []bool{false, true} {
 		dir, local := checkout(), t.TempDir()
-		st := s.build(t, dir, local, "--remote-cache="+remote.URL, "--remote-upload", "--repository_disable_download", "//:report", "//:dev")
+		flags := []string{"--remote-cache=" + remote.URL, "--remote-upload", "--repository_disable_download"}
+		st := s.build(t, dir, local, append(flags, targets...)...)
 		// The upstream dev_all_tools action explicitly sets no-cache.
-		if st.Hit != warm || st.Executed+st.Restored != 8 || warm && (st.Restored != 7 || st.Evaluations != 0) {
+		if st.Hit != warm || st.Executed+st.Restored != 11 || warm && (st.Restored != 10 || st.Evaluations != 0) {
 			t.Fatalf("warm=%v: %+v", warm, st)
 		}
 		compareProducts(t, want, products(dir, "fazel", filepath.Join(local, "repositories")))
-		t.Logf("nine products match Bazel: %+v", st)
+		t.Logf("twelve products match Bazel: %+v", st)
 		// Delete the installed tool's runfiles to exercise replacement from
 		// the run graph, including a separate worker with immediate cleanup.
 		if err := os.Remove(filepath.Join(dir, "fazel-out/bazel_env-opt/bin/dev/tools/format.runfiles/_main/format.sh")); err != nil {

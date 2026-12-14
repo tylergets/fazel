@@ -3,6 +3,7 @@ package build
 import (
 	"fmt"
 	"maps"
+	"slices"
 
 	"go.starlark.net/starlark"
 	"go.starlark.net/starlarkstruct"
@@ -84,9 +85,16 @@ func defineAspect(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, 
 	if required != nil {
 		def["required_providers"] = required
 	}
-	if len(attrs)+len(fragments)+len(toolchains) == 0 && propagated == nil &&
+	_, dynamic := propagated.(starlark.Callable)
+	// Declaring the cpp fragment does not read it. Access still fails
+	// when an implementation actually needs C++ feature configuration.
+	if len(attrs)+len(toolchains) == 0 && (propagated == nil || dynamic) &&
+		(len(fragments) == 0 || len(fragments) == 1 && fragments[0] == "cpp") &&
 		fields == nil && requiredAspects == nil && requires == nil {
 		def["implementation"] = impl
+		if dynamic {
+			def["toolchains_aspects"] = propagated
+		}
 		if provides != nil {
 			def["provides"] = provides
 		}
@@ -164,7 +172,76 @@ func (a *analyzer) aspectAttributes(l label, r *rule) (starlark.Value, error) {
 	return record("attr", attrs), nil
 }
 
-// Direct provider-only aspects decorate this edge, not the cached target
+// A propagation callback sees attribute values before Labels become
+// configured Targets. Only visit types the genrule actually requested.
+func (a *analyzer) aspectToolchains(l label, r *rule, def *starlarkstruct.Struct) (*starlark.Dict, error) {
+	fn, _ := def.Attr("toolchains_aspects")
+	if fn == nil {
+		return emptyDict, nil
+	}
+	labels := make([]starlark.Value, 0, len(r.templateDeps))
+	for _, text := range r.templateDeps {
+		dep, err := a.parseLabel(l.pkg, text)
+		if err != nil {
+			return nil, err
+		}
+		labels = append(labels, labelValue{dep})
+	}
+	attr := record("attr", starlark.StringDict{
+		"tags":       record("attribute", starlark.StringDict{"value": r.tags.list()}),
+		"toolchains": record("attribute", starlark.StringDict{"value": starlark.NewList(labels)}),
+	})
+	ctx := record("propagation_ctx", starlark.StringDict{
+		"rule": record("rule", starlark.StringDict{"attr": attr, "kind": starlark.String(r.kind)}),
+	})
+	ctx.Freeze()
+	requested, err := starlark.Call(a.thread(l.String()), fn, starlark.Tuple{ctx}, nil)
+	if err != nil {
+		return nil, err
+	}
+	types, ok := requested.(*starlark.List)
+	if !ok {
+		return nil, fmt.Errorf("toolchains_aspects must return a list, got %s", requested.Type())
+	}
+	if types.Len() == 0 {
+		return emptyDict, nil
+	}
+	result := starlark.NewDict(types.Len())
+	for value := range types.Elements() {
+		typ, ok := value.(labelValue)
+		if !ok || r.kind != "genrule" || !slices.Contains(labels, value) {
+			return nil, fmt.Errorf("%s: unsupported aspect toolchain %s", l, value)
+		}
+		selected, err := a.requiredToolchain(typ.label)
+		if err != nil {
+			return nil, err
+		}
+		if selected.impl.name == "" {
+			return nil, fmt.Errorf("cannot apply an aspect to built-in toolchain %s", typ)
+		}
+		edge := a.dependency(selected.impl, selected.target)
+		if err := a.applyAspects(edge, selected.target, starlark.NewList([]starlark.Value{def})); err != nil {
+			return nil, fmt.Errorf("%s: %w", selected.impl, err)
+		}
+		// ctx.rule.toolchains exposes the aspect's providers, not private
+		// providers of the toolchain implementation.
+		extra := starlark.NewDict(0)
+		for k, v := range edge.providers {
+			if selected.target.providers[k] == nil {
+				if err := extra.SetKey(v.(providerInstance).Constructor(), v); err != nil {
+					return nil, err
+				}
+			}
+		}
+		if err := result.SetKey(typ, extra); err != nil {
+			return nil, err
+		}
+	}
+	result.Freeze()
+	return result, nil
+}
+
+// Provider-only aspects decorate this edge, not the cached target
 // or other attributes that depend on it. Each sees the original providers.
 func (a *analyzer) applyAspects(d *dependency, child target, aspects *starlark.List) error {
 	switch child.class {
@@ -206,10 +283,14 @@ func (a *analyzer) applyAspects(d *dependency, child target, aspects *starlark.L
 		if err != nil {
 			return err
 		}
+		tools, err := a.aspectToolchains(l, r, def)
+		if err != nil {
+			return err
+		}
 		actions := ruleActions{analyzer: a, owner: l}
 		ctx := record("aspect_ctx", starlark.StringDict{
 			"label":                 labelValue{l},
-			"rule":                  record("rule", starlark.StringDict{"kind": starlark.String(child.class), "attr": attrs}),
+			"rule":                  record("rule", starlark.StringDict{"kind": starlark.String(child.class), "attr": attrs, "toolchains": tools}),
 			"expand_location":       starlark.NewBuiltin("expand_location", actions.expandLocation),
 			"expand_make_variables": starlark.NewBuiltin("expand_make_variables", actions.expandMakeVariables),
 		})

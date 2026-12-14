@@ -816,7 +816,7 @@ With this file in `docs/BUILD`, `fazel build //docs:manual` writes
 | Computed private label and label-list defaults, `values` constraints for strings and integers, forward references in `select` | Configurable attributes as inputs to rule transitions |
 | Starlark rule and attribute transitions, named splits, `ctx.split_attr`, `ctx.build_setting_value`, `flag_values`, native `cpu`, `compilation_mode`, `platform_suffix`, `platforms` and `test_arg`, host settings and local host execution priority | Arbitrary execution platforms, command-line overrides for Starlark settings and transitions inside exec configurations |
 | Custom `rule` implementations with label, label-keyed dictionary, output, string, string list, boolean and integer attributes, `provider` fields and initializers, `DefaultInfo`, named output groups and transitive file or provider depsets | Arbitrary depset elements and orders other than default and postorder |
-| Direct provider-only aspects with `ctx.label`, `ctx.rule.kind`, binary argument and location attributes, Make and location expansion, `required_providers` and `provides`; `config_common.FeatureFlagInfo` in `flag_values` | General rule attribute inspection, aspect propagation, aspect actions and toolchain aspects |
+| Provider-only aspects with `ctx.label`, `ctx.rule.kind`, binary argument and location attributes, Make and location expansion, `required_providers`, `provides` and dynamic `toolchains_aspects` on genrules; `config_common.FeatureFlagInfo` in `flag_values` | General rule attribute inspection, attribute propagation, aspect actions and C++ feature configuration |
 | Starlark `executable` and `test` rules, `ctx.outputs.executable`, `args`, `DefaultInfo`, `ctx.runfiles`, `merge`, `merge_all` and `ctx.expand_location` with explicit targets | Runfiles symlink maps and full test attributes |
 | `ctx.bin_dir.path`, `ctx.configuration.default_shell_env`, `ctx.actions.write`, `expand_template`, `declare_file`, `run_shell`, `run`, `FilesToRunProvider` tools and target `_validation` outputs | Resource-aware scheduling and full action APIs |
 | `Args.use_param_file`, `set_param_file_format` and `ctx.actions.write` with `Args`, including generated directory inputs | Custom `--min_param_file_size` and persistent workers |
@@ -964,11 +964,12 @@ loads the upstream 0.5.2 extension with uploads disabled, declares a
 `bazel_env.bzl` 0.11.1 environment and runs `//:format`. Loading this macro
 uses the SHA-512-pinned `rules_coreutils` 1.0.2 archive. A separate
 [integration test](integration/transitions_test.go) distinguishes a Node
-toolchain type from a concrete filegroup and builds a tools-only environment
-with upstream `chmod` and `sha256sum` toolchains. It compares nine products
-across five configurations against Bazel 9.3.3. A fresh HTTP worker restores
-seven actions and executes the upstream `no-cache` action. Environments
-that expose toolchain directories still require toolchain aspects.
+toolchain type from a concrete filegroup. It builds the `$(NODE_PATH)` launcher
+through the resolved `rules_nodejs` toolchain and runs a formatter environment
+with upstream `chmod` and `sha256sum` toolchains. Twelve products across five
+configurations match Bazel 9.3.3. A fresh HTTP worker restores ten actions and
+executes the upstream `no-cache` action. Repository-root symlinks for toolchain
+directories are still unsupported.
 
 ## How cache reuse works
 

@@ -48,8 +48,15 @@ var platformCommon = record("platform_common", starlark.StringDict{
 	"ToolchainInfo":        toolchainInfo,
 })
 
-// The toolchains attribute names provider targets in the current configuration,
-// unlike tools, whose executable dependencies transition to the exec platform.
+// A toolchain type resolves to a configured implementation. Keep its
+// identity for aspects, but expose only ToolchainInfo through ctx.toolchains.
+type resolvedToolchain struct {
+	info   starlark.Value
+	impl   label
+	target target
+}
+
+// The toolchains attribute can name concrete provider targets or types.
 func (a *analyzer) templateVariables(pkg string, deps stringList) (map[string]string, error) {
 	if len(deps) == 0 {
 		return nil, nil
@@ -64,6 +71,13 @@ func (a *analyzer) templateVariables(pkg string, deps stringList) (map[string]st
 		if err != nil {
 			return nil, err
 		}
+		if t.class == "toolchain_type" {
+			selected, err := a.requiredToolchain(l)
+			if err != nil {
+				return nil, err
+			}
+			t = selected.target
+		}
 		info := t.providers[templateVariableInfo.key]
 		if info == nil {
 			return nil, fmt.Errorf("%s does not provide TemplateVariableInfo", l)
@@ -77,6 +91,22 @@ func (a *analyzer) templateVariables(pkg string, deps stringList) (map[string]st
 		}
 	}
 	return vars, nil
+}
+
+func (a *analyzer) requiredToolchain(l label) (*resolvedToolchain, error) {
+	want, err := a.followAliases(l)
+	if err != nil {
+		return nil, err
+	}
+	r, err := a.resolver()
+	if err != nil {
+		return nil, err
+	}
+	selected, err := a.toolchain(r, want)
+	if err == nil && selected == nil {
+		return nil, fmt.Errorf("no compatible registered toolchain for %s", want)
+	}
+	return selected, err
 }
 
 var configCommon = record("config_common", starlark.StringDict{
@@ -163,9 +193,9 @@ func (c *toolchainContext) Get(key starlark.Value) (starlark.Value, bool, error)
 	}
 	t, err := c.a.toolchain(c.a.repos, v.(labelValue).label)
 	if t == nil {
-		t = starlark.None
+		return starlark.None, true, err
 	}
-	return t, true, err
+	return t.info, true, err
 }
 
 func (a *analyzer) resolveToolchains(pkg string, types toolchainRequirements) (starlark.Value, error) {
@@ -247,21 +277,21 @@ func (a *analyzer) followAliases(l label) (label, error) {
 
 // Registration order breaks ties among toolchains compatible with the
 // local execution platform and the configured target platform.
-func (a *analyzer) toolchain(r *resolver, want label) (starlark.Value, error) {
+func (a *analyzer) toolchain(r *resolver, want label) (*resolvedToolchain, error) {
 	if selected := a.selected[want]; selected != nil {
 		return selected, nil
 	}
 	selected, err := a.findToolchain(r, want)
 	if err == nil && selected != nil {
 		if a.selected == nil {
-			a.selected = make(map[label]starlark.Value)
+			a.selected = make(map[label]*resolvedToolchain)
 		}
 		a.selected[want] = selected
 	}
 	return selected, err
 }
 
-func (a *analyzer) findToolchain(r *resolver, want label) (starlark.Value, error) {
+func (a *analyzer) findToolchain(r *resolver, want label) (*resolvedToolchain, error) {
 	for i, m := range r.modules {
 		parent := ""
 		if i != 0 && len(m.toolchains) != 0 {
@@ -284,12 +314,13 @@ func (a *analyzer) findToolchain(r *resolver, want label) (starlark.Value, error
 		// The Nix shell stands in for Bazel's built-in local_config_sh.
 		// An explicit workspace registration takes precedence.
 		if i == 0 && want == (label{"external/bazel_tools/tools/sh", "toolchain_type"}) {
-			return starlarkstruct.FromStringDict(toolchainInfo, starlark.StringDict{"path": starlark.String(os.Getenv("FAZEL_SCRIPT_SHELL"))}), nil
+			info := starlarkstruct.FromStringDict(toolchainInfo, starlark.StringDict{"path": starlark.String(os.Getenv("FAZEL_SCRIPT_SHELL"))})
+			return &resolvedToolchain{info: info}, nil
 		}
 		// Bazel 9's built-in test toolchain constrains execution to the
 		// target platform and supplies an empty ToolchainInfo.
 		if i == 0 && r.separator == "+" && want == (label{"external/bazel_tools/tools/test", "default_test_toolchain_type"}) {
-			return starlarkstruct.FromStringDict(toolchainInfo, nil), nil
+			return &resolvedToolchain{info: starlarkstruct.FromStringDict(toolchainInfo, nil)}, nil
 		}
 		// Bazel 9 registers its platform-specific launchers before any
 		// dependency modules. On Linux these select the empty.sh tool.
@@ -300,7 +331,7 @@ func (a *analyzer) findToolchain(r *resolver, want label) (starlark.Value, error
 	return nil, nil
 }
 
-func (a *analyzer) registeredToolchain(parent, text string, want label) (starlark.Value, error) {
+func (a *analyzer) registeredToolchain(parent, text string, want label) (*resolvedToolchain, error) {
 	if strings.HasSuffix(text, "/...") {
 		base := strings.TrimSuffix(text, "...")
 		if !strings.HasSuffix(base, "//") {
@@ -362,7 +393,7 @@ func (a *analyzer) toolchainPackages(pkg string) ([]string, error) {
 	return packages, nil
 }
 
-func (a *analyzer) registeredPackage(l label, text string, want label, recursive bool) (starlark.Value, error) {
+func (a *analyzer) registeredPackage(l label, text string, want label, recursive bool) (*resolvedToolchain, error) {
 	f, err := a.load(l.pkg)
 	if err != nil {
 		return nil, err
@@ -441,7 +472,11 @@ candidate:
 		if info == nil {
 			return nil, fmt.Errorf("%s does not provide ToolchainInfo", text)
 		}
-		return info, nil
+		impl, err := a.parseLabel(l.pkg, rule.actual)
+		if err != nil {
+			return nil, err
+		}
+		return &resolvedToolchain{info: info, impl: impl, target: t}, nil
 	}
 	return nil, nil
 }
