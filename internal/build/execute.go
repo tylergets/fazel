@@ -92,7 +92,11 @@ func (e *executor) execute(ctx context.Context, a *action) (bool, error) {
 		store.Remote = ""
 	}
 	if e.platform != "" && !a.NoCache {
-		if a.Depfile != "" {
+		if a.Text != nil && len(a.Text.Content) >= largeLiteral && len(a.Inputs) == 0 {
+			// Literal writes have no tools or input files. Hash the payload
+			// directly instead of embedding a second JSON copy in the key.
+			key = cache.Key("write", []any{e.platform, a.Outputs, cache.Digest([]byte(a.Text.Content))})
+		} else if a.Depfile != "" {
 			manifest = cache.Key("includes", []any{e.platform, a, a.headers.digest, e.files[a.Inputs[0]].digest})
 			if mask, ok := store.Get(manifest); ok && len(mask) == 1+len(a.headers.names) && mask[0] == 1 {
 				key = e.objectKey(manifest, a, mask)

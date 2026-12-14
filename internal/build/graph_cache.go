@@ -1,6 +1,7 @@
 package build
 
 import (
+	"bytes"
 	"encoding/binary"
 	"encoding/json"
 	"slices"
@@ -16,10 +17,16 @@ type graphRecord struct {
 	HeaderSets     [][]byte                  `json:",omitempty"`
 	VirtualHeaders map[int]map[string]string `json:",omitempty"`
 	CompileHeaders map[int]int               `json:",omitempty"`
+	Literals       [][2]int                  `json:",omitempty"` // action index, byte count
 }
+
+// Avoid quoting and parsing entire generated files as JSON. The cache
+// checksum covers the metadata and the concatenated literal bytes together.
+const largeLiteral = 16 << 10
 
 func encodeGraph(g graph) ([]byte, error) {
 	record := graphRecord{graph: g}
+	rawSize := 0
 	var ids map[string]uint64
 	var sets map[string]int
 	pack := func(buf []byte, words []string) []byte {
@@ -42,10 +49,22 @@ func encodeGraph(g graph) ([]byte, error) {
 	}
 	for i := range g.Actions {
 		a := &g.Actions[i]
-		if len(a.Args) > 0 && a.Run == nil && (a.Args[0] == "gcc" || a.Args[0] == "ar") {
+		compile := len(a.Args) > 0 && a.Run == nil && (a.Args[0] == "gcc" || a.Args[0] == "ar")
+		literal := a.Text != nil && len(a.Text.Content) >= largeLiteral
+		if (compile || literal) && record.Commands == nil && record.Literals == nil {
+			record.Actions = slices.Clone(g.Actions)
+		}
+		if literal {
+			text := *a.Text
+			size := len(text.Content)
+			record.Literals = append(record.Literals, [2]int{i, size})
+			rawSize += size
+			text.Content = ""
+			record.Actions[i].Text = &text
+		}
+		if compile {
 			if record.Commands == nil {
 				record.Commands = make(map[int][]byte)
-				record.Actions = slices.Clone(g.Actions)
 			}
 			buf := binary.AppendUvarint(make([]byte, 0, 2*(len(a.Inputs)+len(a.Args))), uint64(len(a.Inputs)))
 			record.Commands[i] = pack(pack(buf, a.Inputs), a.Args)
@@ -74,12 +93,33 @@ func encodeGraph(g graph) ([]byte, error) {
 		record.CompileHeaders[i] = len(record.HeaderSets)
 		record.HeaderSets = append(record.HeaderSets, buf)
 	}
-	return json.Marshal(record)
+	data, err := json.Marshal(record)
+	if err != nil || rawSize == 0 {
+		return data, err
+	}
+	data = append(slices.Grow(data, rawSize+1), 0)
+	for _, literal := range record.Literals {
+		data = append(data, g.Actions[literal[0]].Text.Content...)
+	}
+	return data, nil
 }
 
 func decodeGraph(data []byte) (graph, bool) {
 	var record graphRecord
-	if json.Unmarshal(data, &record) != nil {
+	metadata, raw, _ := bytes.Cut(data, []byte{0})
+	if json.Unmarshal(metadata, &record) != nil {
+		return graph{}, false
+	}
+	prev := -1
+	for _, literal := range record.Literals {
+		i, n := literal[0], literal[1]
+		if i <= prev || i >= len(record.Actions) || record.Actions[i].Text == nil || n < largeLiteral || n > len(raw) {
+			return graph{}, false
+		}
+		record.Actions[i].Text.Content = string(raw[:n])
+		raw, prev = raw[n:], i
+	}
+	if len(raw) != 0 {
 		return graph{}, false
 	}
 	unpack := func(buf []byte) []string {
