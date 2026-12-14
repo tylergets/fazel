@@ -259,9 +259,17 @@ and output paths of all 8,192 variants for comparison with Bazel. Sharing
 BUILD bytecode and releasing resolved inputs reduced median cold analysis
 from **148.7 to 92.23 ms**, peak RSS from **56.74 to 40.62 MiB** and cold
 wall time from **159.4 to 101.1 ms**. Fresh warm builds took about 8 ms
-in both versions. To reproduce the nine alternating rounds, set
+in both versions. To reproduce the nine alternating rounds at `00bfa43`, set
 `FAZEL_BENCHMARK_BASELINE` to the absolute path of a `211d0ee` binary and
 run `BenchmarkSplitAnalysis` below.
+
+The same benchmark also measures the cost of restoring the generated file.
+Fazel now stores large literals as raw bytes alongside the JSON graph and
+hashes their contents directly. In 15 alternating rounds from `75eda46` to
+`0e49c48`, fresh warm analysis fell from **2.397 to 1.142 ms**, execution
+from **2.850 to 1.267 ms**, and wall time from **7.932 to 5.918 ms**.
+Cold wall time was 101.1 and 99.91 ms respectively. Use the same command
+with the `75eda46` baseline and `-benchtime=15x`.
 
 The [module extension benchmarks](EXTENSIONS_BENCHMARKS.md) include
 running the upstream Python package manager. Across three rounds at
