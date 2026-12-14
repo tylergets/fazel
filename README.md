@@ -68,7 +68,7 @@ head "$demo/flatbuffers/fazel-bin/monster_test_generated.h"
 The [upstream tests](integration/upstream_test.go) check paths, file types,
 SHA-256, executable bits and symlink destinations against Bazel 7.6.0 with
 `--dynamic_mode=off`, both cold and after restoring from a shared disk cache.
-The 22 workloads cover 525 products per cache state, including compiler objects.
+The 23 workloads cover 596 products per cache state, including compiler objects.
 They compare all 29 root products and 53 objects of
 RE2 2022-06-01, plus seven products and 32 objects of Brotli 1.1.0.
 Brotli's unrelated `dictionary`
@@ -104,6 +104,23 @@ cp -R "$MODULE_JAVA_SRC" "$demo/java"
 chmod u+w "$demo/java"
 (cd "$demo/java" && "$fazel" build --stats //:all)
 (cd "$demo/java" && "$fazel" run //:ProjectRunner)
+```
+
+The [Starlark interpreter](https://github.com/bazelbuild/bazel/tree/7.6.0/src/main/java/net/starlark/java)
+builds 124 Java sources from Bazel 7.6.0, including its own
+`StarlarkMethodProcessor`. [Nix](integration/starlark.nix) copies the original
+packages, supplies a root module and binds 17 JARs from Bazel’s Maven lockfile
+with `java_import`. AutoValue generates the implementation of `FileOptions`.
+The four test targets run 608 JUnit cases and the interpreter’s `.star` suite.
+
+```sh
+cp -R "$MODULE_STARLARK_SRC" "$demo/starlark"
+chmod u+w "$demo/starlark"
+(cd "$demo/starlark" && "$fazel" test \
+  //src/test/java/net/starlark/java/spelling:SpellCheckerTest \
+  //src/test/java/net/starlark/java/syntax:SyntaxTests \
+  //src/test/java/net/starlark/java/eval:EvalTests \
+  //src/test/java/net/starlark/java/eval:ScriptTest)
 ```
 
 For SQLite 3.49.1, a one-line consumer `MODULE.bazel` pulls in the official
@@ -273,6 +290,28 @@ cold wall time from **2.436 to 2.216 s**. Fresh warm builds fell from
 **200.8 to 128.2 ms**, unchanged rebuilds from **166.5 to 94.56 ms**.
 To reproduce at `ed82c89`, set `FAZEL_BENCHMARK_BASELINE` to the absolute
 path of a `0021396` binary and run `BenchmarkJavaFootprint` below.
+
+The [Starlark interpreter benchmark](STARLARK_BENCHMARKS.md) compares 71
+products, including the annotation processor built in the exec configuration
+and all five generated source JARs. These are three-run medians at `579db57`
+in fresh checkouts. Test execution is outside the timed builds.
+
+| Interpreter build | Fazel | Batch Bazel 7.6.0 | Fazel actions restored |
+| --- | ---: | ---: | ---: |
+| Cold | 6.617 s | 14.970 s | 0 of 23 |
+| Warm disk | 146 ms | 4.375 s | 23 of 23 |
+| Processor diagnostic edit | 4.430 s | 10.349 s | 18 of 23 |
+
+The edit changes the processor’s implementation. Its compiler and the four
+JavaBuilder actions that run it must rerun even though its API is unchanged.
+The remaining compilers and all six Turbine actions hit cache.
+
+Both configurations need the same 139.5 MB JDK platform JAR. Sharing its
+generator and storing repeated compiler arguments once reduced the local
+cache records from 280,040,721 to 140,448,519 bytes, including a graph that
+shrank from 130,365 to 50,077 bytes. Over five alternating rounds against
+`623d48a`, cold wall time changed little (6.742 to 6.708 s). The two copies
+of the generator previously ran in parallel.
 
 The [configuration benchmark](TRANSITIONS_BENCHMARKS.md) builds ten targets
 from six packages. All 11 products matched across four output trees, including
@@ -475,7 +514,8 @@ With this file in `docs/BUILD`, `fazel build //docs:manual` writes
 | Starlark `executable` and `test` rules, `ctx.outputs.executable`, `args`, `DefaultInfo`, `ctx.runfiles`, `merge`, `merge_all` and `ctx.expand_location` with explicit targets | Runfiles symlink maps and full test attributes |
 | `ctx.actions.write`, `expand_template`, `declare_file`, `symlink(target_file=…)`, `run_shell`, `run`, `args().add` and `add_all` | Parameter files, tree artifacts, unresolved symlinks and full action APIs |
 | Native `py_binary`, `py_library` and `py_test` with local Python 3, Bazel 7's launcher and the `rules_python` 0.25.0 `py_binary` macro | Custom Python runtimes, zip launchers and full `rules_python` support |
-| Bzlmod `rules_java` 7.11.1 `java_binary` and `java_library` with `.java` sources, `deps`, `runtime_deps`, `main_class`, `javacopts` and Java binaries as genrule tools | Other Java toolchains, `java_test`, annotation processors, resources and deploy JARs |
+| Bzlmod `rules_java` 7.11.1 binaries, libraries and tests with `.java` sources, `deps`, `runtime_deps`, `exports`, `javacopts`, `jvm_flags`, JUnit or a test main, and Java binaries as genrule tools | Other Java toolchains, resources and deploy JARs |
+| `java_import` with full JARs (Bazel `--nouse_ijars`), `java_plugin` with a processor class, `plugins` and `exported_plugins` | Interface JARs for imports, `generates_api` processors and full Starlark `JavaInfo` APIs |
 | `cc_library`, `cc_binary`, `cc_test` with Nix GCC; `include_prefix`, `strip_include_prefix`, `copts`, `--cxxopt`, `-c fastbuild`, `-c opt`, `-c dbg` | Custom C++ toolchains and full C++ rule attributes |
 | `filegroup`, multi-output `genrule`, `tools`, `cmd_bash`, `$(location)`, `$(execpath)`, `$(rootpath)`, `$(rlocationpath)` | Windows command variants |
 | Shell rules, `test_suite`, cross-package `config_setting`, `select` and the default Linux exec transition | Package groups and other language rulesets |
@@ -610,6 +650,7 @@ nix develop -c go test -count=1 -v ./...          # Run tests with verbose outpu
 ./scripts/benchmark.sh --logging 3                # glog and gflags only
 ./scripts/benchmark.sh --sqlite 3                 # SQLite shell and libraries from the registry
 ./scripts/benchmark.sh --java 3                   # Java tutorial, toolchain and launcher
+./scripts/benchmark.sh --starlark 3               # Bazel interpreter, Java tests and processor edit
 ./scripts/benchmark.sh --transitions 3            # C++ variants, wrapped test and split transitions
 ./scripts/benchmark.sh --exec 3                   # Target and exec generators
 ./scripts/benchmark.sh --providers 3              # Provider examples and 2,048 libraries
