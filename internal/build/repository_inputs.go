@@ -57,6 +57,14 @@ func (w *repoWork) trackSource(name, digest string) {
 			w.a.watched = make(map[string]string)
 		}
 		w.a.watched[name] = digest
+		if !w.module {
+			if w.inputs.Sources == nil {
+				w.inputs.Sources = make(map[string]string)
+			}
+			w.inputs.Sources[name] = digest
+		}
+	} else {
+		w.dynamicInputs = true
 	}
 	if digest == "" {
 		if w.a.graph.MissingFiles == nil {
@@ -70,10 +78,10 @@ func (w *repoWork) trackSource(name, digest string) {
 
 func (s repoSource) observe() (starlark.Bool, error) {
 	w := s.work
-	w.dynamicInputs = true
 	name := path.Join(s.label.pkg, s.label.name)
 	g := &w.a.graph
-	if g.Modules[name] != "" {
+	if digest := g.Modules[name]; digest != "" {
+		w.trackSource(name, digest)
 		return true, nil
 	}
 	data, err := os.ReadFile(s.filename)

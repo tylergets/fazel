@@ -958,9 +958,11 @@ travel with the analysis graph. A fresh worker can restore their files
 from the HTTP cache without running the extension or its tools again.
 For Bazel 9 rules that return `repo_metadata(reproducible = True)`, Fazel
 can also reuse pinned downloads and generated files across module edits.
-It checks the rule's loaded code, attributes, label mappings, tools and
-environment. Unchanged npm imports then need neither the original tarballs
-in the distdir nor another extraction on that worker.
+It checks the rule's loaded code, attributes, label mappings, tools,
+executable searches, environment and watched workspace files. An unchanged
+patched npm import can survive a compiler switch without the original
+tarball or another extraction on that worker. Editing the patch invalidates
+the import.
 
 Recursive patterns and globs skip directory prefixes listed in the main
 workspace’s `.bazelignore`. Editing it invalidates cached analysis.

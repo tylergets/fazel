@@ -81,17 +81,26 @@ func findRepoTool(search, name, cacheDir string) (string, string, error) {
 }
 
 func (w *repoWork) lookupTool(name string) (string, error) {
-	w.dynamicInputs = true
-	g := &w.a.graph
-	tool, digest, err := findRepoTool(repositoryToolPath(g.RepoEnv), name, w.a.store.Dir)
+	tool, digest, err := findRepoTool(repositoryToolPath(w.a.graph.RepoEnv), name, w.a.store.Dir)
 	if err != nil {
 		return "", err
 	}
+	w.trackTool(name, digest)
+	return tool, nil
+}
+
+func (w *repoWork) trackTool(name, digest string) {
+	g := &w.a.graph
 	if g.RepoWhich == nil {
 		g.RepoWhich = map[string]string{}
 	}
 	g.RepoWhich[name] = digest
-	return tool, nil
+	if !w.module {
+		if w.inputs.Which == nil {
+			w.inputs.Which = make(map[string]string)
+		}
+		w.inputs.Which[name] = digest
+	}
 }
 
 func (w *repoWork) which(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {

@@ -44,7 +44,8 @@ func (p *loader) repositoryKey(impl starlark.Callable, attrs starlark.StringDict
 		env[name] = environmentKey(name)
 	}
 	repositoryToolPath(env)
-	return cache.Key("repo-call-v4", []any{p.repoCode, fn.Position().String(), attrs.String(), environ, env})
+	// Older readers do not validate workspace reads and executable searches.
+	return cache.Key("repo-call-v5", []any{p.repoCode, fn.Position().String(), attrs.String(), environ, env})
 }
 
 func repositoryToolPath(env map[string]string) string {
@@ -69,6 +70,8 @@ type repoInputs struct {
 	Labels   []repoLabel
 	Tools    []repoToolInput
 	Env      map[string]string `json:",omitempty"`
+	Sources  map[string]string `json:",omitempty"` // workspace reads, including absent patches
+	Which    map[string]string `json:",omitempty"` // executable searches, including misses
 	Executed bool
 }
 
@@ -78,8 +81,8 @@ type repoRecord struct {
 }
 
 // Only retain successful, explicitly reproducible imports with pinned
-// downloads. Leave source reads, watches and executable searches
-// to the complete analysis graph's input validation.
+// downloads. External source reads and unpinned metadata still require
+// the complete analysis graph's input validation.
 func (w *repoWork) remember(key string, repo *repository) {
 	if key == "" || w.dynamicInputs || len(w.downloads) == 0 || len(repo.Generated) == 0 {
 		return
@@ -105,6 +108,23 @@ func (w *repoWork) reuse(key string) *repository {
 		}
 		w.a.graph.RepoEnv[name] = digest
 	}
+	// Recheck the patch before resolving its tools. A miss must not add
+	// stale watched paths to the new graph.
+	for name, want := range cached.Inputs.Sources {
+		data, err := os.ReadFile(name)
+		if os.IsNotExist(err) && want == "" {
+			continue
+		}
+		if err != nil || cache.Digest(data) != want {
+			return nil
+		}
+	}
+	for name, want := range cached.Inputs.Which {
+		_, got, err := findRepoTool(repositoryToolPath(w.a.graph.RepoEnv), name, w.a.store.Dir)
+		if err != nil || got != want {
+			return nil
+		}
+	}
 	// Resolve apparent names again so overrides take effect and sibling
 	// tool repositories are present in the new graph, including on HTTP.
 	for _, dep := range cached.Inputs.Labels {
@@ -129,6 +149,12 @@ func (w *repoWork) reuse(key string) *repository {
 	repo := &repository{Generated: cached.Files}
 	if err := repo.materializeGenerated(w.a.repositoryCache); err != nil {
 		return nil
+	}
+	for name, digest := range cached.Inputs.Sources {
+		w.trackSource(name, digest)
+	}
+	for name, digest := range cached.Inputs.Which {
+		w.trackTool(name, digest)
 	}
 	return repo
 }

@@ -883,6 +883,25 @@ func viteProducts(t testing.TB, dir, prefix string) map[string]fingerprint {
 	return main
 }
 
+func omitTarballs(t *testing.T, prefix string) {
+	t.Helper()
+	dist := t.TempDir()
+	original := os.Getenv("BAZEL_DISTDIR")
+	files, err := os.ReadDir(original)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, file := range files {
+		if strings.HasPrefix(file.Name(), prefix) && strings.HasSuffix(file.Name(), ".tgz") {
+			continue
+		}
+		if err := os.Symlink(filepath.Join(original, file.Name()), filepath.Join(dist, file.Name())); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("BAZEL_DISTDIR", dist)
+}
+
 func TestPatchedVite(t *testing.T) {
 	s := setup(t)
 	p := vitestProject
@@ -910,9 +929,14 @@ func TestPatchedVite(t *testing.T) {
 		}
 	}
 	dir := checkout()
-	if st := s.build(t, dir, local, targets...); st.Executed != 0 {
-		t.Fatalf("build after test: %+v", st)
-	}
+	t.Run("reuse patched import offline", func(t *testing.T) {
+		// Switching from test to build needs a new graph, but the same
+		// patch and repository tools must not need another Vite tarball.
+		omitTarballs(t, "vite-7.3.8")
+		if st := s.build(t, dir, local, targets...); st.Hit || st.Executed != 0 {
+			t.Fatalf("build after test: %+v", st)
+		}
+	})
 	remote := httptest.NewServer(cache.Store{Dir: local}.Handler())
 	defer remote.Close()
 	dir, local = checkout(), t.TempDir()
@@ -1078,21 +1102,7 @@ func checkRulesJS(t *testing.T, p project, command string) {
 		t.Run("reuse unchanged imports offline", func(t *testing.T) {
 			// The new release is available, but the original Vitest tarball
 			// is now only in the verified repository cache.
-			dist := t.TempDir()
-			original := os.Getenv("BAZEL_DISTDIR")
-			files, err := os.ReadDir(original)
-			if err != nil {
-				t.Fatal(err)
-			}
-			for _, file := range files {
-				if strings.HasPrefix(file.Name(), "vitest-") && strings.HasSuffix(file.Name(), ".tgz") {
-					continue
-				}
-				if err := os.Symlink(filepath.Join(original, file.Name()), filepath.Join(dist, file.Name())); err != nil {
-					t.Fatal(err)
-				}
-			}
-			t.Setenv("BAZEL_DISTDIR", dist)
+			omitTarballs(t, "vitest-")
 			local := t.TempDir()
 			offline := append([]string{"--repository_disable_download"}, p.targets...)
 			cmd := exec.CommandContext(t.Context(), s.binary, append([]string{"build", "--cache-dir=" + local}, offline...)...)

@@ -688,15 +688,21 @@ func TestRepositoryToolSearch(t *testing.T) {
 	s := setup(t)
 	dir, local, first, second := t.TempDir(), t.TempDir(), t.TempDir(), t.TempDir()
 	t.Setenv("FAZEL_TOOL_PATH", first+":"+second+":"+os.Getenv("FAZEL_TOOL_PATH"))
+	t.Setenv("BAZEL_DISTDIR", t.TempDir())
+	writeWorkspace(t, os.Getenv("BAZEL_DISTDIR"), map[string]string{"default.txt": "missing"})
 	writeWorkspace(t, dir, map[string]string{
 		"MODULE.bazel": `module(name="demo")
 find = use_repo_rule("//:find.bzl", "find")
 find(name="found")`,
-		"find.bzl": `def _impl(ctx):
+		"find.bzl": fmt.Sprintf(`def _impl(ctx):
+    ctx.download("https://example.invalid/default.txt", "fallback", sha256="%x")
     tool = ctx.which("fazel-probe")
+    suffix = ctx.path(Label("//:suffix"))
+    result = ctx.execute([tool]).stdout if tool else ctx.read("fallback")
     ctx.file("BUILD", 'exports_files(["result"])')
-    ctx.file("result", ctx.execute([tool]).stdout if tool else "missing")
-find = repository_rule(implementation=_impl)`,
+    ctx.file("result", result + (ctx.read(suffix) if suffix.exists else ""))
+    return ctx.repo_metadata(reproducible=True)
+find = repository_rule(implementation=_impl)`, sha256.Sum256([]byte("missing"))),
 		"BUILD": `genrule(name="check", srcs=["@found//:result"], outs=["answer"], cmd="cat $< > $@")`,
 	})
 	check := func(want string, warm bool) {
@@ -718,6 +724,10 @@ find = repository_rule(implementation=_impl)`,
 		check(step.text, false)
 	}
 	check("edited", true)
+	writeWorkspace(t, dir, map[string]string{"suffix": "!"})
+	check("edited!", false)
+	writeWorkspace(t, dir, map[string]string{"suffix": "?"})
+	check("edited?", false)
 }
 
 func TestDirectRepoRules(t *testing.T) {

@@ -334,14 +334,14 @@ func (w *repoWork) readFile(value starlark.Value, watch bool) ([]byte, error) {
 		if err != nil {
 			return nil, err
 		}
-		w.dynamicInputs = true
 		if watch {
 			w.trackSource(src.name, cache.Digest(data))
+		} else {
+			w.dynamicInputs = true
 		}
 		return data, nil
 	}
 	if l, ok := value.(labelValue); ok {
-		w.dynamicInputs = true
 		// A module can supply a tag without any of its source files having
 		// been loaded yet. Materialize it only if the extension reads it.
 		if repo, _ := splitRepository(l.pkg); repo != "" {
@@ -358,6 +358,8 @@ func (w *repoWork) readFile(value starlark.Value, watch bool) ([]byte, error) {
 		}
 		if watch {
 			w.trackSource(name, cache.Digest(data))
+		} else {
+			w.dynamicInputs = true
 		}
 		return data, nil
 	}
