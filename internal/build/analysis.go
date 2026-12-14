@@ -142,6 +142,7 @@ type analysisState struct {
 	cacheDir          string
 	repos             *resolver
 	listings          map[string][]fs.DirEntry
+	ignored           map[string]bool
 	modules           map[string]*starlark.Program
 	producers         map[string]*action // deferred outputs, including files passed through providers
 	graph             graph
@@ -190,6 +191,17 @@ func (a *analyzer) lookup(pkg string) (*packageFile, error) {
 	if f := a.files[pkg]; f != nil {
 		return f, nil
 	}
+	if a.ignoredPackage(pkg) {
+		return &packageFile{}, nil
+	}
+	f, err := a.readPackage(pkg)
+	if err == nil {
+		a.files[pkg] = f
+	}
+	return f, err
+}
+
+func (a *analyzer) readPackage(pkg string) (*packageFile, error) {
 	f := new(packageFile)
 	for _, base := range []string{"BUILD.bazel", "BUILD"} {
 		filename := path.Join(pkg, base)
@@ -203,7 +215,6 @@ func (a *analyzer) lookup(pkg string) (*packageFile, error) {
 		f.name, f.data, f.digest = filename, data, cache.Digest(data)
 		break
 	}
-	a.files[pkg] = f
 	return f, nil
 }
 
@@ -249,7 +260,7 @@ func (a *analyzer) matches(g graph) bool {
 		}
 		// Check the old mappings independently. A changed override must not
 		// leave cached package contents behind for the subsequent analysis.
-		a = newAnalyzer(&analysisState{graph: g}, a.opts)
+		a = newAnalyzer(&analysisState{graph: g, ignored: a.ignored}, a.opts)
 		for key, digest := range g.RepoEnv {
 			if environmentKey(key) != digest {
 				return false
@@ -301,27 +312,12 @@ func (a *analyzer) roots(targets []string) ([]label, error) {
 			if base == "" {
 				base = "."
 			}
-			err := fs.WalkDir(os.DirFS("."), base, func(name string, d fs.DirEntry, err error) error {
-				if err != nil || !d.IsDir() {
-					return err
-				}
-				if workspaceOutput(d.Name()) {
-					return fs.SkipDir
-				}
-				if name == "." {
-					name = ""
-				}
-				f, err := a.lookup(name)
-				if err != nil {
-					return err
-				}
-				if f.name != "" {
-					roots = append(roots, label{name, "all"})
-				}
-				return nil
-			})
+			packages, err := a.discover(base)
 			if err != nil {
 				return nil, err
+			}
+			for _, name := range packages {
+				roots = append(roots, label{name, "all"})
 			}
 			continue
 		}
@@ -345,11 +341,15 @@ func analyze(targets []string, store cache.Store, stats *Stats, opts Options) (g
 		cacheDir: store.Dir,
 		graph:    graph{Packages: make(map[string]string), Modules: make(map[string]string)},
 	}, opts)
+	ignoreDigest, err := a.readIgnore()
+	if err != nil {
+		return graph{}, err
+	}
 	roots, err := a.roots(targets)
 	if err != nil {
 		return graph{}, err
 	}
-	keyParts := []string{"graph-v23", opts.Mode, opts.Command, os.Getenv("FAZEL_SCRIPT_SHELL")}
+	keyParts := []string{"graph-v24", opts.Mode, opts.Command, os.Getenv("FAZEL_SCRIPT_SHELL"), ignoreDigest}
 	if len(opts.Cxxopts) > 0 {
 		keyParts = append(keyParts, cache.Key("cxxopt", opts.Cxxopts))
 	}

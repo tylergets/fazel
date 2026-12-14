@@ -81,7 +81,11 @@ func (a *analyzer) glob(g globRecord) ([]string, error) {
 					continue
 				}
 				// Use the same package boundary check as label resolution.
-				f, err := a.lookup(path.Join(g.Pkg, name))
+				child := path.Join(g.Pkg, name)
+				if a.ignored[child] {
+					continue
+				}
+				f, err := a.lookup(child)
 				if err != nil {
 					return err
 				}

@@ -143,7 +143,9 @@ func benchmarkFootprint(b *testing.B, label string, count int, populate func(str
 			tier = tool.prefix + tier
 			rss := cmd.ProcessState.SysUsage().(*syscall.Rusage).Maxrss
 			samples[tier+"-MiB"] = append(samples[tier+"-MiB"], rss)
+			samples[tier+"-analysis-ms"] = append(samples[tier+"-analysis-ms"], st.Analysis)
 			samples[tier+"-input-ms"] = append(samples[tier+"-input-ms"], st.Inputs)
+			samples[tier+"-execution-ms"] = append(samples[tier+"-execution-ms"], st.Execution)
 			samples[tier+"-wall-ms"] = append(samples[tier+"-wall-ms"], elapsed.Microseconds())
 			compareProducts(b, want, p.products(b, filepath.Join(workspace, "fazel-bin")))
 			b.Logf("%s: %.1f MiB peak RSS in %s", tier, float64(rss)/1024, elapsed)
