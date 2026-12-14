@@ -7,6 +7,23 @@ import (
 	"go.starlark.net/starlarkstruct"
 )
 
+var instrumentedFilesInfo = &provider{key: "InstrumentedFilesInfo"}
+
+// Fazel builds without coverage instrumentation. Rules still propagate
+// InstrumentedFilesInfo, with empty instrumented and metadata file sets.
+var coverageCommon = record("coverage_common", starlark.StringDict{
+	"instrumented_files_info": starlark.NewBuiltin("instrumented_files_info", func(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+		var ctx *ruleContext
+		var sources, deps, extensions stringList
+		if err := starlark.UnpackArgs(fn.Name(), args, kwargs, "ctx", &ctx, "source_attributes?", &sources, "dependency_attributes?", &deps, "extensions??", &extensions); err != nil {
+			return nil, err
+		}
+		return starlarkstruct.FromStringDict(instrumentedFilesInfo, starlark.StringDict{
+			"instrumented_files": new(fileSet), "metadata_files": new(fileSet),
+		}), nil
+	}),
+})
+
 // Aspect definitions can be loaded; applying one to a label is rejected
 // when the containing target is requested.
 func defineAspect(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
@@ -125,7 +142,7 @@ type dependencyRuntime struct {
 
 func (r *dependencyRuntime) file(name string) *ruleFile {
 	rel, _ := relativeFile(name, r.bin)
-	return &ruleFile{name, shortPath(rel)}
+	return &ruleFile{name: name, short: shortPath(rel)}
 }
 
 func (d *dependency) defaultInfo() starlark.Value {

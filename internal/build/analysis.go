@@ -12,6 +12,7 @@ import (
 
 	"fazel/internal/cache"
 	"go.starlark.net/starlark"
+	"go.starlark.net/starlarkstruct"
 )
 
 func (opts Options) binPrefix() string {
@@ -67,6 +68,7 @@ type action struct {
 	Link            linkKind        `json:",omitempty"`
 	NoCache         bool            `json:",omitempty"`
 	NoRemote        bool            `json:",omitempty"`
+	emitted         bool            // only on deferred actions during analysis
 	Args            []string        `json:",omitempty"`
 	Depfile         string          `json:",omitempty"`
 	Text            *textAction     `json:",omitempty"`
@@ -137,10 +139,8 @@ func (a *analyzer) materialize(t target) []string {
 
 func (a *analyzer) materializeFiles(files []string) {
 	for _, name := range files {
-		if act := a.producers[name]; act != nil {
-			for _, out := range act.Outputs {
-				delete(a.producers, out)
-			}
+		if act := a.producers[name]; act != nil && !act.emitted {
+			act.emitted = true
 			a.materializeFiles(act.Inputs)
 			a.graph.Actions = append(a.graph.Actions, *act)
 		}
@@ -406,7 +406,7 @@ func analyze(targets []string, store cache.Store, stats *Stats, opts Options) (g
 	if err != nil {
 		return graph{}, err
 	}
-	keyParts := []string{"graph-v36", opts.Mode, opts.Command, os.Getenv("FAZEL_SCRIPT_SHELL"), ignoreDigest}
+	keyParts := []string{"graph-v38", opts.Mode, opts.Command, os.Getenv("FAZEL_SCRIPT_SHELL"), ignoreDigest}
 	if len(opts.Cxxopts) > 0 {
 		keyParts = append(keyParts, cache.Key("cxxopt", opts.Cxxopts))
 	}
@@ -693,6 +693,11 @@ func (a *analyzer) resolveRule(l label, r *rule) (target, error) {
 		}
 	}
 	switch r.kind {
+	case "constraint_setting", "toolchain_type":
+		return target{}, nil
+	case "constraint_value":
+		info := starlarkstruct.FromStringDict(constraintValueInfo, starlark.StringDict{"label": labelValue{l}})
+		return target{providers: starlark.StringDict{constraintValueInfo.key: info}}, nil
 	case "proto_library", "cc_proto_library":
 		return a.resolveProto(l, r, srcs)
 	case "filegroup", "sh_library", "py_library", "package_group":

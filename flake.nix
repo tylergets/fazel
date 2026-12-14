@@ -48,6 +48,9 @@
       '';
       distdir = pkgs.linkFarm "bazel-7-distdir" ([
         javaArchive
+        # Registered by aspect_bazel_lib even for builds that only use Node.
+        (download "https://github.com/bats-core/bats-core/archive/v1.10.0.tar.gz"
+          "sha256-oan3h1qktqlIDKOE1YZfHM8bCx+urWtHqkfXlwmlxf0=")
         (archive "bazel-skylib" "1.6.1" "sha256-nziIakBUjG6WwQa3UvJCEw7hGqoGila6flb0UR8z5PI=")
         (archive "rules_cc" "0.0.9" "sha256-IDeHW5pEVtzkp50RKorohbvEqtlo5lh9ym5k86CQDN8=")
         (archive "rules_python" "0.24.0" "sha256-CoADsEQpTXhArH2dc+7wXWzraC11FngaTsYu6zRwJXg=")
@@ -65,6 +68,7 @@
         "rules_java/7.11.1" "rules_proto/5.3.0-21.7" "abseil-cpp/20230802.1"
         "abseil-cpp/20240722.0" "zlib/1.3.1.bcr.3" "rules_python/0.33.2"
         "rules_proto/6.0.0-rc1" "apple_support/1.15.1"
+        "aspect_rules_js/2.2.0" "aspect_bazel_lib/2.8.1" "rules_nodejs/6.3.0"
       ]);
       bazelTools = pkgs.runCommand "fazel-bazel-tools" {} ''
         mkdir -p "$out/tools"
@@ -116,6 +120,7 @@
         MODULE_ORTOOLS_SRC = proto.workspace;
         MODULE_GLOP_SRC = proto.glop;
         MODULE_CPSAT_SRC = proto.cpsat;
+        MODULE_JS_SRC = import ./integration/js.nix { inherit pkgs; };
         MODULE_DATA_SRC = "${examples}/bzlmod/03-introduce_dependencies_with_module_extension";
         MODULE_SHELL_SRC = "${examples}/bzlmod/04-local_config_and_register_toolchains";
         FAZEL_TOOL_PATH = toolPath;

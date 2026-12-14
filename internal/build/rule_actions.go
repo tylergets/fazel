@@ -12,7 +12,10 @@ import (
 
 // File values can travel through providers. Only the execution path enters
 // the action graph; Starlark cannot construct a File from a string.
-type ruleFile struct{ name, short string }
+type ruleFile struct {
+	name, short string
+	owner       label
+}
 
 func (*ruleFile) Type() string            { return "File" }
 func (f *ruleFile) String() string        { return f.name }
@@ -22,11 +25,22 @@ func (f *ruleFile) Hash() (uint32, error) { return starlark.String(f.name).Hash(
 func (f *ruleFile) Cmp(other starlark.Value, _ int) (int, error) {
 	return strings.Compare(f.name, other.(*ruleFile).name), nil
 }
-func (*ruleFile) AttrNames() []string { return []string{"basename", "path", "short_path"} }
+func (*ruleFile) AttrNames() []string {
+	return []string{"basename", "is_directory", "is_source", "owner", "path", "short_path"}
+}
 func (f *ruleFile) Attr(name string) (starlark.Value, error) {
 	switch name {
 	case "basename":
 		return starlark.String(path.Base(f.name)), nil
+	case "is_directory":
+		return starlark.False, nil
+	case "is_source":
+		return starlark.Bool(!strings.HasPrefix(f.name, "bazel-out/")), nil
+	case "owner":
+		if f.owner.name == "" {
+			return starlark.None, nil
+		}
+		return labelValue{f.owner}, nil
 	case "path":
 		return starlark.String(f.name), nil
 	case "short_path":
@@ -122,13 +136,24 @@ func (s *ruleActions) declare(name string) (*ruleFile, error) {
 		s.producers = make(map[string]*action)
 	}
 	s.producers[full] = nil
-	return &ruleFile{full, shortPath(short)}, nil
+	return &ruleFile{full, shortPath(short), s.owner}, nil
 }
 
 func (s *ruleActions) declareFile(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 	var name string
-	if err := starlark.UnpackArgs("declare_file", args, kwargs, "filename", &name); err != nil {
+	var sibling *ruleFile
+	if err := starlark.UnpackArgs("declare_file", args, kwargs, "filename", &name, "sibling??", &sibling); err != nil {
 		return nil, err
+	}
+	if sibling != nil {
+		if sibling.owner.pkg != s.owner.pkg || !validPath(name) {
+			return nil, fmt.Errorf("invalid sibling output %q beside %s", name, sibling)
+		}
+		base := sibling.short
+		if s.owner.pkg != "" {
+			base = strings.TrimPrefix(base, shortPath(s.owner.pkg)+"/")
+		}
+		name = path.Join(path.Dir(base), name)
 	}
 	return s.declare(name)
 }

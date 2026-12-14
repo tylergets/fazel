@@ -13,6 +13,7 @@ type globRecord struct {
 	Pkg              string
 	Include, Exclude stringList
 	Digest           string
+	Directories      bool `json:",omitempty"`
 }
 
 // Match ** as whole path segments, including zero directories.
@@ -76,8 +77,10 @@ func (a *analyzer) glob(g globRecord) ([]string, error) {
 		}
 		for _, entry := range entries {
 			name := path.Join(dir, entry.Name())
+			matches := func(p string) bool { return match(p, name) }
 			if entry.IsDir() {
-				if workspaceOutput(entry.Name()) || !slices.ContainsFunc(g.Include, func(p string) bool { return canDescend(p, name) }) {
+				descend := slices.ContainsFunc(g.Include, func(p string) bool { return canDescend(p, name) })
+				if workspaceOutput(entry.Name()) || (!descend && (!g.Directories || !slices.ContainsFunc(g.Include, matches))) {
 					continue
 				}
 				// Use the same package boundary check as label resolution.
@@ -89,14 +92,18 @@ func (a *analyzer) glob(g globRecord) ([]string, error) {
 				if err != nil {
 					return err
 				}
-				if f.name == "" {
+				if f.name != "" {
+					continue
+				}
+				if descend {
 					if err := walk(name); err != nil {
 						return err
 					}
 				}
-				continue
+				if !g.Directories {
+					continue
+				}
 			}
-			matches := func(p string) bool { return match(p, name) }
 			if slices.ContainsFunc(g.Include, matches) && !slices.ContainsFunc(g.Exclude, matches) {
 				found = append(found, name)
 			}

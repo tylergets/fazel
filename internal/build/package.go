@@ -7,8 +7,10 @@ import (
 	"path"
 	"regexp"
 	"strings"
+	"unicode/utf8"
 
 	"fazel/internal/cache"
+	"go.starlark.net/lib/json"
 	"go.starlark.net/starlark"
 	"go.starlark.net/starlarkstruct"
 	"go.starlark.net/syntax"
@@ -127,6 +129,7 @@ func (sl *stringList) Unpack(v starlark.Value) error {
 }
 
 type loader struct {
+	modulePkgs map[string]string
 	httpRules  starlark.StringDict
 	a          *analyzer
 	pkg        string
@@ -166,6 +169,9 @@ func (a *analyzer) newLoader(pkg string) *loader {
 		env[name] = starlark.NewBuiltin(name, p.builtin)
 	}
 	env["label_flag"] = starlark.NewBuiltin("label_flag", p.declare)
+	env["toolchain_type"] = starlark.NewBuiltin("toolchain_type", p.declare)
+	env["constraint_setting"] = starlark.NewBuiltin("constraint_setting", p.declare)
+	env["constraint_value"] = starlark.NewBuiltin("constraint_value", p.declare)
 	for _, name := range []string{"proto_library", "cc_proto_library", "proto_lang_toolchain", "java_proto_library", "java_lite_proto_library"} {
 		env[name] = starlark.NewBuiltin(name, p.declare)
 	}
@@ -179,7 +185,8 @@ func (a *analyzer) newLoader(pkg string) *loader {
 	delete(env, "bazel_version")
 	env["aspect"] = starlark.NewBuiltin("aspect", defineAspect)
 	env["testing"] = record("testing", starlark.StringDict{"ExecutionInfo": &provider{key: "ExecutionInfo"}})
-	env["coverage_common"] = record("coverage_common", nil)
+	env["coverage_common"] = coverageCommon
+	env["InstrumentedFilesInfo"] = instrumentedFilesInfo
 	env["RunEnvironmentInfo"] = &provider{key: "RunEnvironmentInfo"}
 	for _, name := range []string{"PyInfo", "PyRuntimeInfo", "JavaInfo", "JavaPluginInfo", "ProtoInfo", "OutputGroupInfo", "CcInfo", "CcToolchainConfigInfo", "DebugPackageInfo"} {
 		env[name] = &provider{key: name}
@@ -187,7 +194,9 @@ func (a *analyzer) newLoader(pkg string) *loader {
 	env["proto_common_do_not_use"] = record("proto_common", starlark.StringDict{"ProtoLangToolchainInfo": &provider{key: "ProtoLangToolchainInfo"}})
 	env["java_common"] = record("java_common", starlark.StringDict{"JavaRuntimeInfo": &provider{key: "JavaRuntimeInfo"}})
 	env["struct"] = starlark.NewBuiltin("struct", starlarkstruct.Make)
+	env["json"] = json.Module
 	env["rule"] = starlark.NewBuiltin("rule", p.defineRule)
+	env["repository_rule"] = starlark.NewBuiltin("repository_rule", (*resolver)(nil).repositoryRule(""))
 	env["transition"] = starlark.NewBuiltin("transition", defineTransition)
 	env["config"] = config
 	env["configuration_field"] = starlark.NewBuiltin("configuration_field", func(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
@@ -258,7 +267,7 @@ func (p *loader) program(name string, data []byte) (*starlark.Program, error) {
 		}
 		p.a.graph.Modules[name] = cache.Digest(data)
 	}
-	_, program, err := starlark.SourceProgram(name, data, p.env.Has)
+	program, err := compileStarlark(name, data, p.env.Has)
 	if err != nil {
 		return nil, err
 	}
@@ -267,6 +276,59 @@ func (p *loader) program(name string, data []byte) (*starlark.Program, error) {
 	}
 	p.a.modules[name] = program
 	return program, nil
+}
+
+// Bazel 7 strings can contain arbitrary bytes. Go Starlark only accepts
+// high octal and hex escapes in byte literals. On that specific parse error,
+// mask those escapes while parsing and decode the original literals as bytes,
+// keeping their string type (including one-byte indexing) in the program.
+func compileStarlark(name string, data []byte, has func(string) bool) (*starlark.Program, error) {
+	_, program, err := starlark.SourceProgram(name, data, has)
+	if err == nil || !strings.Contains(err.Error(), "non-ASCII") {
+		return program, err
+	}
+	high := regexp.MustCompile(`\\([23][0-7]{2}|x[89a-fA-F][0-9a-fA-F])`)
+	src := strings.ReplaceAll(string(data), "\r\n", "\n")
+	src = strings.ReplaceAll(src, "\r", "\n")
+	file, err := syntax.Parse(name, high.ReplaceAllString(src, `\000`), 0)
+	if err != nil {
+		return nil, err
+	}
+	lines := []int{0}
+	for i, c := range src {
+		if c == '\n' {
+			lines = append(lines, i+1)
+		}
+	}
+	syntax.Walk(file, func(n syntax.Node) bool {
+		lit, ok := n.(*syntax.Literal)
+		if !ok || err != nil || !strings.Contains(lit.Raw, `\000`) {
+			return err == nil
+		}
+		start := lines[lit.TokenPos.Line-1]
+		for col := int32(1); col < lit.TokenPos.Col; col++ {
+			_, size := utf8.DecodeRuneInString(src[start:])
+			start += size
+		}
+		raw := src[start : start+len(lit.Raw)]
+		if raw == lit.Raw {
+			return true
+		}
+		prefix := ""
+		if lit.Token == syntax.STRING && !strings.HasPrefix(raw, "r") {
+			prefix = "b"
+		}
+		var expr syntax.Expr
+		expr, err = syntax.ParseExpr(name, prefix+raw, 0)
+		if err == nil {
+			lit.Raw, lit.Value = raw, expr.(*syntax.Literal).Value
+		}
+		return err == nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return starlark.FileProgram(file, has)
 }
 
 func (p *loader) thread(filename, pkg string) *starlark.Thread {
@@ -279,8 +341,19 @@ func (p *loader) thread(filename, pkg string) *starlark.Thread {
 }
 
 func (p *loader) load(parent, text string) (starlark.StringDict, error) {
-	if p.httpRules != nil && text == "@bazel_tools//tools/build_defs/repo:http.bzl" {
-		return p.httpRules, nil
+	if text == "@bazel_tools//tools/build_defs/repo:http.bzl" {
+		if p.httpRules != nil {
+			return p.httpRules, nil
+		}
+		// A shared .bzl library can import repository helpers for its
+		// setup macros. Only extensions may invoke them in module mode.
+		repoOnly := func(_ *starlark.Thread, fn *starlark.Builtin, _ starlark.Tuple, _ []starlark.Tuple) (starlark.Value, error) {
+			return nil, fmt.Errorf("%s cannot be called from a BUILD file", fn.Name())
+		}
+		return starlark.StringDict{
+			"http_archive": starlark.NewBuiltin("http_archive", repoOnly),
+			"http_file":    starlark.NewBuiltin("http_file", repoOnly),
+		}, nil
 	}
 	l, err := p.a.parseLabel(parent, text)
 	if err != nil {
@@ -312,6 +385,10 @@ func (p *loader) load(parent, text string) (starlark.StringDict, error) {
 		return nil, err
 	}
 	p.modules[name] = nil
+	if p.modulePkgs == nil {
+		p.modulePkgs = make(map[string]string)
+	}
+	p.modulePkgs[name] = l.pkg
 	globals, err := program.Init(p.thread(name, l.pkg), p.env)
 	if err != nil {
 		return nil, err
@@ -367,6 +444,8 @@ func (p *loader) declare(_ *starlark.Thread, fn *starlark.Builtin, args starlark
 	var features stringList
 	params := []any{"name", &r.name}
 	switch r.kind {
+	case "constraint_value":
+		params = append(params, "constraint_setting", &r.actual)
 	case "toolchain":
 		params = append(params, "toolchain", &r.actual, "toolchain_type", &r.toolchainType,
 			"exec_compatible_with?", &r.execConstraints, "target_compatible_with?", &r.targetConstraints)
@@ -446,7 +525,7 @@ func (p *loader) declare(_ *starlark.Thread, fn *starlark.Builtin, args starlark
 	if r.kind == "sh_binary" || r.kind == "py_binary" || r.kind == "cc_binary" || r.kind == "java_binary" || strings.HasSuffix(r.kind, "_test") {
 		params = append(params, "args?", &r.args)
 	}
-	params = append(params, "visibility??", &r.visibility, "tags?", &r.tags, "data?", &r.data, "testonly?", &testonly, "features?", &features)
+	params = append(params, "visibility??", &r.visibility, "tags??", &r.tags, "data??", &r.data, "testonly??", &testonly, "features??", &features)
 	if err := starlark.UnpackArgs(fn.Name(), args, kwargs, params...); err != nil {
 		return nil, err
 	}
@@ -638,6 +717,10 @@ func (p *loader) builtin(thread *starlark.Thread, fn *starlark.Builtin, args sta
 					match = match && value == "gcc"
 				case "compilation_mode":
 					match = match && value == p.a.opts.Mode
+				case "stamp":
+					match = match && (value == "0" || value == "false")
+				case "enable_runfiles":
+					match = match && value == "auto"
 				case "define":
 					match = false // no --define values in the default configuration
 				default:
@@ -676,9 +759,10 @@ func (p *loader) builtin(thread *starlark.Thread, fn *starlark.Builtin, args sta
 		if err := unpack("include", &g.Include, "exclude?", &g.Exclude, "exclude_directories?", &excludeDirs, "allow_empty?", &allowEmpty); err != nil {
 			return nil, err
 		}
-		if excludeDirs != 1 {
-			return nil, fmt.Errorf("directory globs are unsupported")
+		if excludeDirs != 1 && excludeDirs != 0 {
+			return nil, fmt.Errorf("exclude_directories must be 0 or 1")
 		}
+		g.Directories = excludeDirs == 0
 		files, err := p.a.glob(g)
 		if err != nil {
 			return nil, err
@@ -701,7 +785,8 @@ func (p *loader) choose(choices *starlark.Dict, msg string) (starlark.Value, err
 	var fallback, selected starlark.Value
 	for _, item := range choices.Items() {
 		key, ok := starlark.AsString(item[0])
-		if !ok {
+		resolved, isLabel := item[0].(labelValue)
+		if !ok && !isLabel {
 			return nil, fmt.Errorf("invalid select key")
 		}
 		if key == "//conditions:default" {
@@ -710,9 +795,13 @@ func (p *loader) choose(choices *starlark.Dict, msg string) (starlark.Value, err
 		}
 		match := platformMatches(key)
 		if !strings.HasPrefix(key, "@platforms//") {
-			l, err := p.a.parseLabel(p.pkg, key)
-			if err != nil {
-				return nil, err
+			l := resolved.label
+			var err error
+			if !isLabel {
+				l, err = p.a.parseLabel(p.pkg, key)
+				if err != nil {
+					return nil, err
+				}
 			}
 			match, err = p.condition(l)
 			if err != nil {

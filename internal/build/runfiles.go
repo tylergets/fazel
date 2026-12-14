@@ -98,7 +98,10 @@ func (g *graph) runProgram(program string, opts Options) error {
 		return err
 	}
 	defer os.RemoveAll(dir)
-	root := filepath.Join(dir, "runfiles")
+	// Launchers discover their runfiles beside $0 and locate the execroot
+	// via the bazel-out component of the runfiles working directory.
+	launcher := filepath.Join(dir, program)
+	root := launcher + ".runfiles"
 	binPrefix := opts.binPrefix()
 	err = linkRunfiles(root, name, binPrefix, g.Runfiles[program], func(file string, generated bool) string {
 		src := g.Repositories.sourcePath(file)
@@ -113,7 +116,10 @@ func (g *graph) runProgram(program string, opts Options) error {
 	if err != nil {
 		return err
 	}
-	cmd := exec.Command(filepath.Join(workspace, outputPath(program)), append(g.ProgramArgs[program], opts.Args...)...)
+	if err := os.Symlink(filepath.Join(workspace, outputPath(program)), launcher); err != nil {
+		return err
+	}
+	cmd := exec.Command(launcher, append(g.ProgramArgs[program], opts.Args...)...)
 	repo := filepath.Join(root, name)
 	cmd.Dir = repo
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
@@ -154,6 +160,23 @@ func (g *graph) runProgram(program string, opts Options) error {
 		return script.Run()
 	}
 	return err
+}
+
+// Bazel builds the runfiles manifest in depset order. A direct file can
+// replace a transitive source at the same short path, e.g. a copy to bin.
+func runfilePaths(files []string, binPrefix string) []string {
+	positions := make(map[string]int, len(files))
+	out := files[:0]
+	for _, file := range files {
+		rel, _ := relativeFile(file, binPrefix)
+		if i, ok := positions[rel]; ok {
+			out[i] = file
+		} else {
+			positions[rel] = len(out)
+			out = append(out, file)
+		}
+	}
+	return out
 }
 
 func linkRunfiles(root, name, binPrefix string, files []string, source func(string, bool) string) error {

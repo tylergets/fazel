@@ -57,14 +57,18 @@ func environmentKey(name string) string {
 func (r *resolver) repositoryRule(prefix string) builtinFunc {
 	return func(thread *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 		var impl starlark.Callable
+		var doc string
 		var environ stringList
 		var local bool
 		schema := starlark.NewDict(0)
 		pkg := thread.Local("package")
-		if err := starlark.UnpackArgs("repository_rule", args, kwargs, "implementation", &impl, "environ?", &environ, "local?", &local, "attrs?", &schema); err != nil {
+		if err := starlark.UnpackArgs("repository_rule", args, kwargs, "implementation", &impl, "environ?", &environ, "local?", &local, "attrs?", &schema, "doc?", &doc); err != nil {
 			return nil, err
 		}
 		return starlark.NewBuiltin(impl.Name(), func(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+			if r == nil {
+				return nil, fmt.Errorf("repository rule %s cannot be called from a BUILD file", fn.Name())
+			}
 			values, err := repoAttributes(fn.Name(), schema, args, kwargs, true)
 			if err != nil {
 				return nil, err

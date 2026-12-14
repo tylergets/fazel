@@ -7,7 +7,6 @@ import (
 	"strings"
 
 	"fazel/internal/cache"
-	"go.starlark.net/lib/json"
 	"go.starlark.net/starlark"
 	"go.starlark.net/starlarkstruct"
 )
@@ -109,6 +108,9 @@ func (g *graph) workspace() (string, error) {
 }
 
 func (a *analyzer) parseLabel(pkg, text string) (label, error) {
+	if strings.HasPrefix(text, "@@//") {
+		return parseLabel("", text[2:])
+	}
 	if !strings.HasPrefix(text, "@") && !strings.HasPrefix(text, "//") {
 		return parseLabel(pkg, text)
 	}
@@ -515,7 +517,6 @@ func (r *resolver) extend(from string, imp repoImport) (string, error) {
 	if !r.extensions[key] {
 		r.extensions[key] = true
 		p := r.a.newLoader(parent)
-		p.env["json"] = json.Module
 		p.env["tag_class"] = starlark.NewBuiltin("tag_class", tagClass)
 		p.env["module_extension"] = starlark.NewBuiltin("module_extension", moduleExtension)
 		p.env["repository_rule"] = starlark.NewBuiltin("repository_rule", r.repositoryRule(prefix))

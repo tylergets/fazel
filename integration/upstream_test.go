@@ -49,6 +49,8 @@ var sqliteProject = project{"SQLite 3.49.1", "MODULE_SQLITE_SRC",
 	[]string{"@sqlite3//:sqlite3", "@sqlite3//:shell", "@sqlite3//:sqlite3ext"}, 5}
 
 var javaProject = project{"Bazel Java tutorial b3cd192", "MODULE_JAVA_SRC", []string{"//:all"}, 8}
+
+var jsProject = project{"Aspect rules_js 2.2.0", "MODULE_JS_SRC", []string{"//:checks", "//:empty"}, 7}
 var starlarkProject = project{"Bazel Starlark Java 7.6.0", "MODULE_STARLARK_SRC", []string{
 	"//src/test/java/net/starlark/java/spelling:SpellCheckerTest",
 	"//src/test/java/net/starlark/java/syntax:SyntaxTests",
@@ -156,6 +158,11 @@ func (p project) bazelTargets() []string {
 	}
 	if p.src == sqliteProject.src {
 		args = append(args, "--distdir="+filepath.Join(os.Getenv("BAZEL_REGISTRY"), "modules/sqlite3/3.49.1/overlay"))
+	}
+	if p.src == jsProject.src {
+		for _, mod := range []string{"aspect_rules_js/2.2.0", "aspect_bazel_lib/2.8.1", "rules_nodejs/6.3.0"} {
+			args = append(args, "--distdir="+filepath.Join(os.Getenv("BAZEL_REGISTRY"), "modules", mod, "patches"))
+		}
 	}
 	if p.src == glopProject.src || p.src == cpsatProject.src {
 		for _, mod := range []string{"rules_python/0.33.2", "rules_proto/6.0.0-rc1", "apple_support/1.15.1", "zlib/1.3.1.bcr.3"} {
@@ -370,7 +377,7 @@ func TestUpstream(t *testing.T) {
 	s := setup(t)
 	t.Setenv("USE_BAZEL_VERSION", "7.6.0")
 	t.Setenv("MY_SHELL_BIN_PATH", os.Getenv("BAZEL_SH"))
-	projects := append(slices.Clone(upstreamProjects), registryProject, generatorProject, providersProject, loggingProject, runtimeProject, variablesProject, filtersProject, wrappersProject, sqliteProject, transitionsProject, javaProject, starlarkProject, protoProject, glopProject, cpsatProject)
+	projects := append(slices.Clone(upstreamProjects), registryProject, generatorProject, providersProject, loggingProject, runtimeProject, variablesProject, filtersProject, wrappersProject, sqliteProject, transitionsProject, jsProject, javaProject, starlarkProject, protoProject, glopProject, cpsatProject)
 	for _, p := range append(projects, extensionProjects...) {
 		t.Run(p.name, func(t *testing.T) {
 			oracle := p.checkout(t)
@@ -389,6 +396,16 @@ func TestUpstream(t *testing.T) {
 					continue
 				}
 				switch p.src {
+				case jsProject.src:
+					var want []byte
+					for i, name := range []string{"checks", "empty"} {
+						launcher := filepath.Join(ref, name+"_", name)
+						want = append(want, run(t, launcher+".runfiles/_main", launcher, []string{"42", "0"}[i])...)
+					}
+					got := run(t, dir, s.binary, append([]string{"test", "--cache-dir", cacheDir}, p.targets...)...)
+					if string(want) != "total: 42\ntotal: 0\n" || !bytes.Equal(got, want) {
+						t.Fatalf("js_test: Bazel %q, Fazel %q", want, got)
+					}
 				case cpsatProject.src:
 					checkCPSAT(t, ref, false)
 					checkCPSAT(t, filepath.Join(dir, "fazel-bin"), false)

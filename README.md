@@ -68,12 +68,17 @@ head "$demo/flatbuffers/fazel-bin/monster_test_generated.h"
 The [upstream tests](integration/upstream_test.go) check paths, file types,
 SHA-256, executable bits and symlink destinations against Bazel 7.6.0 with
 `--dynamic_mode=off`, both cold and after restoring from a shared disk cache.
-The 26 workloads cover 1,501 products per cache state, including compiler objects.
+The 27 workloads cover 1,508 products per cache state, including compiler objects.
 They compare all 29 root products and 53 objects of
 RE2 2022-06-01, plus seven products and 32 objects of Brotli 1.1.0.
 Brotli's unrelated `dictionary`
 filegroup references an absent file, so both tools build the five C targets
 explicitly. The tests run RE2's `re2_test` and compare Brotli compression output.
+The [JavaScript fixture](integration/js.nix) uses upstream `aspect_rules_js`
+2.2.0 with Nix Node.js and coreutils registered through upstream toolchains.
+Two `js_test` targets share an entry point, JSON data and a `js_library`.
+The check compares seven outputs and runs both launchers with distinct arguments.
+
 Another test links a consumer against an external RE2 checkout through
 `local_repository`, compares the executable and all 23 objects with Bazel
 and runs the program.

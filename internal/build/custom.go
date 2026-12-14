@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"maps"
 	"path"
+	"reflect"
+	"slices"
 	"strings"
 
 	"go.starlark.net/starlark"
@@ -13,6 +15,7 @@ import (
 // Keep rule implementation functions in analysis only. The reusable graph
 // contains ordinary actions with fully resolved, workspace-relative paths.
 type customRule struct {
+	defPkg     string
 	cfg        *transition
 	incoming   starlark.StringDict
 	setting    starlark.Value
@@ -25,22 +28,29 @@ type customRule struct {
 }
 
 type inputAttr struct {
-	cfg      *transition
-	kind     string
-	labels   []starlark.Value
-	exec     bool
-	required []*provider
+	extensions stringList
+	cfg        *transition
+	kind       string
+	labels     []starlark.Value
+	exec       bool
+	required   []*provider
 }
 
 // Label(":tool") is relative to the defining .bzl package. Plain strings
 // supplied by a caller are relative to the consuming BUILD package.
 type labelValue struct{ label }
 
-func (labelValue) Type() string            { return "Label" }
+func (labelValue) Type() string { return "Label" }
+func (v labelValue) String() string {
+	repo, pkg := splitRepository(v.pkg)
+	return "@@" + repo + "//" + pkg + ":" + v.name
+}
 func (labelValue) Freeze()                 {}
 func (labelValue) Truth() starlark.Bool    { return true }
 func (v labelValue) Hash() (uint32, error) { return starlark.String(v.String()).Hash() }
-func (labelValue) AttrNames() []string     { return []string{"name", "package"} }
+func (labelValue) AttrNames() []string {
+	return []string{"name", "package", "repo_name", "workspace_name", "workspace_root"}
+}
 func (v labelValue) Attr(name string) (starlark.Value, error) {
 	switch name {
 	case "name":
@@ -48,6 +58,15 @@ func (v labelValue) Attr(name string) (starlark.Value, error) {
 	case "package":
 		_, pkg := splitRepository(v.pkg)
 		return starlark.String(pkg), nil
+	case "repo_name", "workspace_name":
+		repo, _ := splitRepository(v.pkg)
+		return starlark.String(repo), nil
+	case "workspace_root":
+		repo, _ := splitRepository(v.pkg)
+		if repo != "" {
+			return starlark.String("external/" + repo), nil
+		}
+		return starlark.String(""), nil
 	}
 	return nil, nil
 }
@@ -58,6 +77,13 @@ func (p *loader) labelValue(thread *starlark.Thread, _ *starlark.Builtin, args s
 		return nil, err
 	}
 	pkg, _ := thread.Local("package").(string)
+	// In a macro, Label() uses the repository mapping of the .bzl file
+	// containing the call, even when invoked by another module's BUILD.
+	if thread.CallStackDepth() > 1 {
+		if from, ok := p.modulePkgs[thread.CallFrame(1).Pos.Filename()]; ok {
+			pkg = from
+		}
+	}
 	l, err := p.a.parseLabel(pkg, text)
 	return labelValue{l}, err
 }
@@ -71,7 +97,9 @@ var attributes = func() starlark.Value {
 	for _, kind := range []string{"label", "label_list", "string", "string_dict", "string_list", "int", "bool", "output", "output_list"} {
 		fields[kind] = starlark.NewBuiltin(kind, func(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 			var doc string
-			var mandatory, single, executable bool
+			var mandatory, executable bool
+			allowEmpty := true
+			var single starlark.Value = starlark.False
 			var allowFiles starlark.Value
 			var required, aspects *starlark.List
 			var flags, allowRules stringList
@@ -79,6 +107,9 @@ var attributes = func() starlark.Value {
 			var cfg starlark.Value
 			var def starlark.Value
 			params := []any{"doc?", &doc, "mandatory?", &mandatory}
+			if strings.HasSuffix(kind, "_list") || kind == "string_dict" {
+				params = append(params, "allow_empty?", &allowEmpty)
+			}
 			if kind == "string" || kind == "int" {
 				params = append(params, "values?", &allowed)
 			}
@@ -106,8 +137,11 @@ var attributes = func() starlark.Value {
 					return nil, fmt.Errorf("executable label requires cfg='exec' or 'target'")
 				}
 				attrKind = "executable"
-			} else if kind == "label" && !single {
+			} else if kind == "label" && single == starlark.False {
 				attrKind = "files"
+			}
+			if single.Type() != "bool" && single.Type() != "list" {
+				return nil, fmt.Errorf("expected bool or list for allow_single_file")
 			}
 			if def == nil {
 				switch kind {
@@ -126,6 +160,12 @@ var attributes = func() starlark.Value {
 				}
 			}
 			fields := starlark.StringDict{"kind": starlark.String(attrKind), "mandatory": starlark.Bool(mandatory), "default": def, "exec": starlark.Bool(mode == "exec")}
+			if !allowEmpty {
+				fields["nonempty"] = starlark.True
+			}
+			if single.Type() == "list" {
+				fields["single_extensions"] = single
+			}
 			if tr != nil {
 				fields["transition"] = tr
 			}
@@ -197,6 +237,8 @@ func (p *loader) defineRule(thread *starlark.Thread, _ *starlark.Builtin, args s
 		required    []*provider
 		allowed     *starlark.List
 		compute     *starlark.Function
+		nonempty    bool
+		extensions  stringList
 		unsupported string
 	}
 	defPkg, _ := thread.Local("package").(string)
@@ -212,6 +254,14 @@ func (p *loader) defineRule(thread *starlark.Thread, _ *starlark.Builtin, args s
 		kind, _ := attr.Attr("kind")
 		exec, _ := attr.Attr("exec")
 		f := field{name: name, kind: string(kind.(starlark.String)), exec: bool(exec.Truth())}
+		if v, _ := attr.Attr("nonempty"); v != nil {
+			f.nonempty = true
+		}
+		if v, _ := attr.Attr("single_extensions"); v != nil {
+			if err := f.extensions.Unpack(v); err != nil {
+				return nil, err
+			}
+		}
 		if tr, _ := attr.Attr("transition"); tr != nil {
 			f.cfg = tr.(*transition)
 			hasTransition = true
@@ -280,20 +330,27 @@ func (p *loader) defineRule(thread *starlark.Thread, _ *starlark.Builtin, args s
 		if len(fragments) > 0 {
 			return nil, fmt.Errorf("unsupported rule fragments %v", fragments)
 		}
-		c := &customRule{impl: impl, cfg: cfg, toolchains: toolchains, provides: provides, values: starlark.StringDict{}, inputs: map[string]inputAttr{}}
+		c := &customRule{defPkg: defPkg, impl: impl, cfg: cfg, toolchains: toolchains, provides: provides, values: starlark.StringDict{}, inputs: map[string]inputAttr{}}
 		r := &rule{kind: "custom", custom: c, visibility: p.visibility, executable: executable || test}
 		if test {
 			r.kind = "custom_test"
 		}
 		var testonly starlark.Value
-		var licenses stringList
+		var licenses, features, environments stringList
 		params := make([]any, 0, 10+2*len(fields))
-		params = append(params, "name", &r.name, "visibility??", &r.visibility, "tags?", &r.tags, "testonly?", &testonly, "applicable_licenses?", &licenses)
+		params = append(params, "name", &r.name, "visibility??", &r.visibility, "tags??", &r.tags, "testonly??", &testonly, "applicable_licenses??", &licenses)
+		params = append(params, "compatible_with?", &environments, "exec_compatible_with?", &r.execConstraints,
+			"target_compatible_with?", &r.targetConstraints, "features?", &features)
 		if setting != nil {
 			params = append(params, "build_setting_default", &c.setting)
 		}
 		if r.executable {
 			params = append(params, "args?", &r.args)
+		}
+		size, timeout := "medium", ""
+		var flaky, local bool
+		if test {
+			params = append(params, "size??", &size, "timeout??", &timeout, "flaky??", &flaky, "local??", &local)
 		}
 		values := make([]starlark.Value, len(fields))
 		for i, f := range fields {
@@ -304,6 +361,21 @@ func (p *loader) defineRule(thread *starlark.Thread, _ *starlark.Builtin, args s
 		}
 		if err := starlark.UnpackArgs(fn.Name(), args, kwargs, params...); err != nil {
 			return nil, err
+		}
+		if r.executable {
+			c.values["testonly"] = starlark.Bool(test || testonly != nil && bool(testonly.Truth()))
+		}
+		if test {
+			if timeout == "" {
+				timeout = map[string]string{"small": "short", "medium": "moderate", "large": "long", "enormous": "eternal"}[size]
+			}
+			c.values["size"], c.values["timeout"] = starlark.String(size), starlark.String(timeout)
+			c.values["flaky"], c.values["local"] = starlark.Bool(flaky), starlark.Bool(local)
+		}
+		if len(environments) > 0 || !compatible(r.execConstraints) || !compatible(r.targetConstraints) {
+			r.selectErr = fmt.Errorf("incompatible rule constraints")
+		} else if err := checkFeatures(features, nil); err != nil {
+			r.selectErr = err
 		}
 		if setting != nil && settingKind(c.setting) != setting.kind {
 			return nil, fmt.Errorf("build_setting_default must be a %s", setting.kind)
@@ -352,6 +424,9 @@ func (p *loader) defineRule(thread *starlark.Thread, _ *starlark.Builtin, args s
 			if val == nil {
 				return nil, fmt.Errorf("missing attribute %s", name)
 			}
+			if f.nonempty && !bool(val.Truth()) {
+				return nil, fmt.Errorf("%s cannot be empty", name)
+			}
 			if f.allowed != nil {
 				if err := checkAllowed(name, val, f.allowed); err != nil {
 					return nil, err
@@ -360,7 +435,7 @@ func (p *loader) defineRule(thread *starlark.Thread, _ *starlark.Builtin, args s
 			c.values[name] = val
 			switch f.kind {
 			case "label", "files", "executable", "label_list":
-				in := inputAttr{kind: f.kind, exec: f.exec, required: f.required, cfg: f.cfg}
+				in := inputAttr{kind: f.kind, exec: f.exec, required: f.required, cfg: f.cfg, extensions: f.extensions}
 				var items starlark.Iterable = starlark.Tuple{val}
 				if f.kind == "label_list" {
 					list, ok := val.(*starlark.List)
@@ -489,7 +564,7 @@ func (a *analyzer) resolveCustom(l label, r *rule) (target, error) {
 			}
 			deps := make([]starlark.Value, 0, len(in.labels))
 			filesByAttr[key] = make([]*fileSet, 0, len(in.labels))
-			if in.kind == "label" {
+			if in.kind == "label" || in.kind == "executable" {
 				inputs[key] = starlark.None
 			}
 			if in.kind == "executable" {
@@ -515,7 +590,11 @@ func (a *analyzer) resolveCustom(l label, r *rule) (target, error) {
 						dep = v.label
 					} else {
 						var err error
-						dep, err = a.parseLabel(l.pkg, string(item.(starlark.String)))
+						from := l.pkg
+						if strings.HasPrefix(key, "_") {
+							from = c.defPkg
+						}
+						dep, err = a.parseLabel(from, string(item.(starlark.String)))
 						if err != nil {
 							return target{}, err
 						}
@@ -540,7 +619,7 @@ func (a *analyzer) resolveCustom(l label, r *rule) (target, error) {
 						set = &fileSet{}
 						for _, file := range child.files {
 							rel, _ := relativeFile(file, cfg.binPrefix())
-							set.direct = append(set.direct, &ruleFile{file, shortPath(rel)})
+							set.direct = append(set.direct, &ruleFile{file, shortPath(rel), dep})
 						}
 					}
 					d := &dependency{labelValue: labelValue{dep}, files: set, providers: child.providers}
@@ -563,9 +642,11 @@ func (a *analyzer) resolveCustom(l label, r *rule) (target, error) {
 							}
 							f = files[0].(*ruleFile)
 						}
-						if in.kind == "label" {
-							inputs[key] = f
-						} else {
+						inputs[key] = f
+						if in.extensions != nil && !slices.ContainsFunc(in.extensions, func(ext string) bool { return strings.HasSuffix(f.name, ext) }) {
+							return target{}, fmt.Errorf("%s requires a file matching %v, got %s", key, in.extensions, f)
+						}
+						if in.kind == "executable" {
 							if strings.HasPrefix(f.name, "bazel-out/") && (len(child.programs) != 1 || child.programs[0] != f.name) {
 								return target{}, fmt.Errorf("%s requires an executable: %s", key, dep)
 							}
@@ -617,7 +698,7 @@ func (a *analyzer) resolveCustom(l label, r *rule) (target, error) {
 	}
 	c.values.Freeze()
 	outputs.Freeze()
-	toolchains, err := a.resolveToolchains(l.pkg, c.toolchains)
+	toolchains, err := a.resolveToolchains(c.defPkg, c.toolchains)
 	if err != nil {
 		return target{}, err
 	}
@@ -650,8 +731,15 @@ func (a *analyzer) resolveCustom(l label, r *rule) (target, error) {
 		if a.producers == nil {
 			a.producers = make(map[string]*action)
 		}
-		if a.producers[name] != nil {
-			return target{}, fmt.Errorf("conflicting output %s", name)
+		if prev := a.producers[name]; prev != nil {
+			// Multiple rules may copy the same source into the output tree.
+			// Share only identical actions, including all inputs and outputs.
+			other := *prev
+			other.emitted = false
+			if !reflect.DeepEqual(&other, producer) {
+				return target{}, fmt.Errorf("conflicting output %s", name)
+			}
+			continue
 		}
 		a.producers[name] = producer
 	}
@@ -673,7 +761,7 @@ func (a *analyzer) resolveCustom(l label, r *rule) (target, error) {
 		return target{}, err
 	}
 	if r.executable && t.defaultSet != nil {
-		t.runfiles = t.defaultSet.appendNames(nil)
+		t.runfiles = runfilePaths(t.defaultSet.appendNames(nil), a.binPrefix())
 	}
 	if len(r.args) > 0 {
 		locations := make(map[label][]string)

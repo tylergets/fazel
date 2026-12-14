@@ -29,13 +29,36 @@ func (*ruleContext) Freeze()               {}
 func (*ruleContext) Truth() starlark.Bool  { return true }
 func (*ruleContext) Hash() (uint32, error) { return 0, fmt.Errorf("unhashable: ctx") }
 func (*ruleContext) AttrNames() []string {
-	return []string{"actions", "attr", "build_setting_value", "executable", "expand_location", "file", "files", "label", "outputs", "runfiles", "split_attr", "toolchains", "var", "workspace_name"}
+	return []string{"actions", "attr", "build_file_path", "build_setting_value", "configuration", "executable", "expand_location", "expand_make_variables", "file", "files", "label", "outputs", "runfiles", "split_attr", "target_platform_has_constraint", "toolchains", "var", "workspace_name"}
 }
 
 var runfilesBuiltin = starlark.NewBuiltin("runfiles", makeRunfiles)
 
 func (c *ruleContext) Attr(name string) (starlark.Value, error) {
 	switch name {
+	case "build_file_path":
+		return starlark.String(c.actions.analyzer.files[c.actions.owner.pkg].name), nil
+	case "configuration":
+		return record("configuration", starlark.StringDict{"coverage_enabled": starlark.False}), nil
+	case "target_platform_has_constraint":
+		return starlark.NewBuiltin(name, func(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+			var info *starlarkstruct.Struct
+			if err := starlark.UnpackArgs(fn.Name(), args, kwargs, "constraintValue", &info); err != nil {
+				return nil, err
+			}
+			if info.Constructor() != constraintValueInfo {
+				return nil, fmt.Errorf("expected ConstraintValueInfo")
+			}
+			v, _ := info.Attr("label")
+			l, ok := v.(labelValue)
+			if !ok {
+				return nil, fmt.Errorf("expected constraint label")
+			}
+			repo, pkg := splitRepository(l.pkg)
+			return starlark.Bool(platformMatches("@" + strings.TrimSuffix(repo, "~") + "//" + pkg + ":" + l.name)), nil
+		}), nil
+	case "expand_make_variables":
+		return starlark.NewBuiltin(name, c.actions.expandMakeVariables), nil
 	case "build_setting_value":
 		return c.setting, nil
 	case "split_attr":
@@ -199,6 +222,25 @@ func makeRunfiles(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, 
 }
 
 var locationPattern = regexp.MustCompile(`\$\((location|execpath|rootpath|rlocationpath)s? [^)]*\)`)
+
+func (s *ruleActions) expandMakeVariables(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+	var attr, input string
+	var extra *starlark.Dict
+	if err := starlark.UnpackArgs(fn.Name(), args, kwargs, "attribute_name", &attr, "command", &input, "additional_substitutions", &extra); err != nil {
+		return nil, err
+	}
+	vars := make(map[string]string, extra.Len())
+	for _, pair := range extra.Items() {
+		k, keyOK := starlark.AsString(pair[0])
+		v, valOK := starlark.AsString(pair[1])
+		if !keyOK || !valOK {
+			return nil, fmt.Errorf("%s requires string substitutions", attr)
+		}
+		vars[k] = v
+	}
+	result, err := s.analyzer.expand(input, s.owner.pkg, nil, nil, nil, vars)
+	return starlark.String(result), err
+}
 
 func (s *ruleActions) expandLocation(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 	var input string

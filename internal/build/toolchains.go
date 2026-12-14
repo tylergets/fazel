@@ -2,14 +2,17 @@ package build
 
 import (
 	"fmt"
+	"os"
 
 	"go.starlark.net/starlark"
 	"go.starlark.net/starlarkstruct"
 )
 
 var templateVariableInfo = &provider{key: "TemplateVariableInfo"}
+var constraintValueInfo = &provider{key: "ConstraintValueInfo"}
 
 var platformCommon = record("platform_common", starlark.StringDict{
+	"ConstraintValueInfo":  constraintValueInfo,
 	"TemplateVariableInfo": templateVariableInfo,
 	"ToolchainInfo": starlark.NewBuiltin("ToolchainInfo", func(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 		if len(args) != 0 {
@@ -174,6 +177,9 @@ func (a *analyzer) toolchain(r *resolver, want label) (starlark.Value, error) {
 		}
 		a.selected[want] = t.toolchain
 		return t.toolchain, nil
+	}
+	if want == (label{"external/bazel_tools/tools/sh", "toolchain_type"}) {
+		return record("ToolchainInfo", starlark.StringDict{"path": starlark.String(os.Getenv("FAZEL_SCRIPT_SHELL"))}), nil
 	}
 	return nil, nil
 }
