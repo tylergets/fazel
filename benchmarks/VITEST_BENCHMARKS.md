@@ -1,15 +1,15 @@
 # Vitest launcher builds with Bazel 9
 
-2026-12-14 18:08 UTC. Median seconds over 3 runs per tool and cache state. Each CLI invocation
+2026-12-14 18:14 UTC. Median seconds over 3 runs per tool and cache state. Each CLI invocation
 uses a fresh workspace from the sources pinned in [flake.lock](../flake.lock).
 Both tools use the [same fixture](../integration/js.nix). The harness checks file type, relative path, SHA-256,
 executable bits and any symlink targets after every build.
 
 | Package | Products | Cache | Fazel (s) | Bazel (s) | Bazel / Fazel |
 | --- | ---: | --- | ---: | ---: | ---: |
-| rules_js 3.6.1 + Vitest 3.2.6 | 18 | Cold | 0.992 | 8.084 | 8.15× |
-| rules_js 3.6.1 + Vitest 3.2.6 | 18 | Warm disk | 0.026 | 5.735 | 223.68× |
-| rules_js 3.6.1 + Vitest 3.2.6 | 18 | Test source edit | 0.030 | 5.710 | 188.64× |
+| rules_js 3.6.1 + Vitest 3.2.6 | 18 | Cold | 0.424 | 6.149 | 14.50× |
+| rules_js 3.6.1 + Vitest 3.2.6 | 18 | Warm disk | 0.010 | 4.200 | 415.32× |
+| rules_js 3.6.1 + Vitest 3.2.6 | 18 | Test source edit | 0.025 | 4.824 | 196.09× |
 
 ## Stage medians (ms)
 
@@ -21,9 +21,9 @@ Separate medians exclude some process overhead and need not sum to wall time.
 
 | Package | Cache | Fazel analysis | Inputs | Execution | Bazel init + patterns | Bazel load + build |
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
-| rules_js 3.6.1 + Vitest 3.2.6 | Cold | 965.182 | 1.672 | 14.916 | 3191.145 | 3243.254 |
-| rules_js 3.6.1 + Vitest 3.2.6 | Warm disk | 16.267 | 0.912 | 3.903 | 2032.405 | 2098.165 |
-| rules_js 3.6.1 + Vitest 3.2.6 | Test source edit | 16.407 | 1.293 | 8.471 | 2007.392 | 2138.681 |
+| rules_js 3.6.1 + Vitest 3.2.6 | Cold | 412.451 | 0.648 | 5.576 | 2424.987 | 2538.253 |
+| rules_js 3.6.1 + Vitest 3.2.6 | Warm disk | 5.267 | 0.633 | 1.440 | 1476.427 | 1774.186 |
+| rules_js 3.6.1 + Vitest 3.2.6 | Test source edit | 11.600 | 0.769 | 7.915 | 1643.518 | 2136.598 |
 
 ## Targets
 
