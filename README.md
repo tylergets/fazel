@@ -189,11 +189,11 @@ for dir in books dev; do
 done
 ```
 
-Five more workloads use [isolated upstream packages](flake.nix). Nix copies
+Six more workloads use [isolated upstream packages](flake.nix). Nix copies
 the BUILD files, `.bzl` files and sources unchanged, omitting unrelated
 workspace setup. The tests compare both FlatBuffers compilers, 46 objects and two headers,
-Bazel’s runfiles sources and libraries, Skylib’s template outputs and C++ test,
-four packages of Bazel rule examples, and a small `rules_nodejs` fixture
+Bazel’s runfiles sources and libraries, Skylib’s template outputs, C++ tests,
+native wrappers and file copies, four packages of Bazel rule examples, and a small `rules_nodejs` fixture
 genrule. The fixture measures startup and caching, not a Node.js build.
 
 ## Performance
@@ -210,15 +210,17 @@ These are three-run medians at `2824988` in fresh workspaces, with Bazel
 | Python enum generator and consumers | 331 ms | 3.870 s | 5 ms | 3.613 s |
 
 The [runtime and generator benchmarks](RUNTIME_BENCHMARKS.md) compare
-28 products across three workloads, including three shell symlinks. These
-are three-run medians at `5a890c0` with Bazel in batch mode. Timings
+55 products across four workloads, including links to sources and generated
+files. These are three-run medians at `5f20b54` with Bazel in batch mode. Timings
 include running the build tools and exclude running the finished programs.
+Skylib disables caching for six hard copies, so its warm builds repeat those actions.
 
 | Workload | Fazel cold | Bazel cold | Fazel warm | Bazel warm |
 | --- | ---: | ---: | ---: | ---: |
-| Executable and test rules | 259 ms | 3.572 s | 5 ms | 3.345 s |
-| Make variables | 273 ms | 3.366 s | 4 ms | 3.063 s |
-| Shell generators | 13 ms | 3.320 s | 5 ms | 3.309 s |
+| Executable and test rules | 252 ms | 3.635 s | 5 ms | 3.314 s |
+| Make variables | 268 ms | 3.349 s | 4 ms | 3.120 s |
+| Shell generators | 13 ms | 3.353 s | 5 ms | 3.311 s |
+| Skylib native wrappers and copies | 754 ms | 3.903 s | 12 ms | 3.122 s |
 
 The [module extension benchmarks](EXTENSIONS_BENCHMARKS.md) include
 running the upstream Python package manager. Across three rounds at
@@ -377,8 +379,8 @@ With this file in `docs/BUILD`, `fazel build //docs:manual` writes
 | `toolchains` with `TemplateVariableInfo` in genrules and C++ `copts`, `$(COMPILATION_MODE)` and `$(TARGET_CPU)` | Full Make variable expansion and `ctx.var` |
 | Computed private label and label-list defaults, `values` constraints for strings and integers, forward references in `select` | General custom configuration transitions |
 | Custom `rule` implementations with label, output, string, string list, boolean and integer attributes, custom `provider` fields, `DefaultInfo(files=…)` and transitive file depsets | Applying aspects, provider initializers, non-file depsets and orders other than default and postorder |
-| Starlark `executable` and `test` rules, `ctx.outputs.executable`, `DefaultInfo(executable=…, runfiles=…)`, `ctx.runfiles(files=…, transitive_files=…)` and `ctx.expand_location` with explicit targets | Runfiles symlink maps, `runfiles.merge` and full test attributes |
-| `ctx.actions.write`, `expand_template`, `declare_file`, `run_shell`, `run`, `args().add` and `add_all` | Parameter files, tree artifacts and full action APIs |
+| Starlark `executable` and `test` rules, `ctx.outputs.executable`, `args`, `DefaultInfo`, `ctx.runfiles`, `merge`, `merge_all` and `ctx.expand_location` with explicit targets | Runfiles symlink maps and full test attributes |
+| `ctx.actions.write`, `expand_template`, `declare_file`, `symlink(target_file=…)`, `run_shell`, `run`, `args().add` and `add_all` | Parameter files, tree artifacts, unresolved symlinks and full action APIs |
 | Native `py_binary`, `py_library` and `py_test` with local Python 3, Bazel 7's launcher and the `rules_python` 0.25.0 `py_binary` macro | Custom Python runtimes, zip launchers and full `rules_python` support |
 | `cc_library`, `cc_binary`, `cc_test` with Nix GCC; `include_prefix`, `strip_include_prefix`, `copts`, `--cxxopt`, `-c fastbuild`, `-c opt`, `-c dbg` | Custom C++ toolchains and full C++ rule attributes |
 | `filegroup`, multi-output `genrule`, `tools`, `cmd_bash`, `$(location)`, `$(execpath)`, `$(rootpath)`, `$(rlocationpath)` | Windows command variants |
@@ -392,6 +394,8 @@ Tests have `TEST_SRCDIR`, `TEST_WORKSPACE`
 and `TEST_TMPDIR` set. Declare runtime files with `data` and shell libraries
 with `deps`. Fazel uses `_main` for projects with `MODULE.bazel` and reads
 literal `workspace(name = "...")` declarations in legacy projects.
+In a binary or test’s `args`, `$(location …)` expands to a runfiles path.
+Fazel splits quoted arguments and passes them before any arguments after `--`.
 
 `genrule.tools` and Starlark labels with `cfg = "exec"` build under
 `fazel-out/k8-opt-exec-ST-…/bin/`. Their dependencies use `opt` and omit
@@ -399,7 +403,10 @@ target `--cxxopt` flags. Changing the target mode can reuse these cached
 tools. Requested targets still go under `fazel-bin/`.
 
 `ctx.actions.run` passes arguments directly to the executable. Tool runfiles
-participate in the action cache key and are staged on a cache miss. The Nix
+participate in the action cache key and are staged on a cache miss. Both
+`run` and `run_shell` honor `no-cache`, `no-remote` and `no-remote-cache`
+execution requirements. Links to sources and generated files are recreated
+in each checkout using their logical targets. The Nix
 package and shell set `FAZEL_PYTHON` to the interpreter used in Python launchers.
 
 Set `BAZEL_REGISTRY` to a local Bazel registry directory and `BAZEL_DISTDIR`
@@ -497,7 +504,7 @@ nix develop -c go test -count=1 -v ./...          # Run tests with verbose outpu
 ./scripts/benchmark.sh --logging 3                # glog and gflags only
 ./scripts/benchmark.sh --exec 3                   # Target and exec generators
 ./scripts/benchmark.sh --providers 3              # Provider examples and 2,048 libraries
-./scripts/benchmark.sh --runtime 3                # Executables, tests, Make variables and shell generators
+./scripts/benchmark.sh --runtime 3                # Executables, tests, generators and Skylib wrappers
 ./scripts/benchmark.sh --extensions 3             # Tagged module extensions and Python tools
 nix develop -c go test -run '^$' -bench '^BenchmarkMemory$' -benchtime=5x ./integration
 nix develop -c go test -run '^$' -bench '^BenchmarkSources$' -benchtime=5x ./integration
