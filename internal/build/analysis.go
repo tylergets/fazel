@@ -24,6 +24,7 @@ type action struct {
 	Args            []string    `json:",omitempty"`
 	Depfile         string      `json:",omitempty"`
 	Text            *textAction `json:",omitempty"`
+	Run             *runAction  `json:",omitempty"`
 }
 
 type graph struct {
@@ -82,15 +83,16 @@ func (a *analyzer) materializeFiles(producers map[string]*action, files []string
 }
 
 type analyzer struct {
-	cacheDir string
-	repos    *resolver
-	files    map[string]*packageFile
-	listings map[string][]fs.DirEntry
-	modules  map[string]*starlark.Program
-	done     map[label]target
-	active   map[label]bool
-	graph    graph
-	opts     Options
+	pythonInterpreter string
+	cacheDir          string
+	repos             *resolver
+	files             map[string]*packageFile
+	listings          map[string][]fs.DirEntry
+	modules           map[string]*starlark.Program
+	done              map[label]target
+	active            map[label]bool
+	graph             graph
+	opts              Options
 }
 
 func (a *analyzer) lookup(pkg string) (*packageFile, error) {
@@ -243,7 +245,7 @@ func analyze(targets []string, store cache.Store, stats *Stats, opts Options) (g
 	if err != nil {
 		return graph{}, err
 	}
-	keyParts := []string{"graph-v12", opts.Mode, opts.Command, os.Getenv("FAZEL_SCRIPT_SHELL")}
+	keyParts := []string{"graph-v13", opts.Mode, opts.Command, os.Getenv("FAZEL_SCRIPT_SHELL")}
 	if len(opts.Cxxopts) > 0 {
 		keyParts = append(keyParts, cache.Key("cxxopt", opts.Cxxopts))
 	}
@@ -474,13 +476,15 @@ func (a *analyzer) resolveRule(l label, r *rule) (target, error) {
 	if err != nil {
 		return target{}, err
 	}
-	runtimeFiles, err := get(append(r.data, r.shDeps...), true)
+	runtimeFiles, err := get(append(r.data, r.runtimeDeps...), true)
 	if err != nil {
 		return target{}, err
 	}
 	switch r.kind {
-	case "filegroup", "sh_library":
+	case "filegroup", "sh_library", "py_library":
 		return target{files: srcs, runfiles: runtimeFiles}, nil
+	case "py_binary", "py_test":
+		return a.python(l, r.main, srcs, runtimeFiles)
 	case "sh_binary", "sh_test":
 		if len(srcs) != 1 {
 			return target{}, fmt.Errorf("expected one script")

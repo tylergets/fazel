@@ -82,20 +82,48 @@ func (g *graph) runProgram(program string, opts Options) error {
 	}
 	defer os.RemoveAll(dir)
 	root := filepath.Join(dir, "runfiles")
+	binPrefix := opts.binPrefix()
+	err = linkRunfiles(root, name, binPrefix, g.Runfiles[program], func(file string, generated bool) string {
+		src := g.Repositories.sourcePath(file)
+		if generated {
+			src = outputPath(file)
+		}
+		if !filepath.IsAbs(src) {
+			src = filepath.Join(workspace, src)
+		}
+		return src
+	})
+	if err != nil {
+		return err
+	}
+	cmd := exec.Command(filepath.Join(workspace, outputPath(program)), opts.Args...)
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+	cmd.Env = append(os.Environ(), "RUNFILES_DIR="+root, "JAVA_RUNFILES="+root)
+	if opts.Command == "test" {
+		tmp := filepath.Join(dir, "tmp")
+		if err := os.Mkdir(tmp, 0700); err != nil {
+			return err
+		}
+		repo := filepath.Join(root, name)
+		cmd.Dir = repo
+		cmd.Env = append(cmd.Env, "PWD="+repo, "TEST_SRCDIR="+root, "TEST_WORKSPACE="+name,
+			"TEST_TMPDIR="+tmp, "TEST_BINARY="+strings.TrimPrefix(program, binPrefix))
+	} else {
+		cmd.Env = append(cmd.Env, "BUILD_WORKSPACE_DIRECTORY="+workspace, "BUILD_WORKING_DIRECTORY="+workspace)
+	}
+	return cmd.Run()
+}
+
+func linkRunfiles(root, name, binPrefix string, files []string, source func(string, bool) string) error {
 	repo := filepath.Join(root, name)
 	if err := os.MkdirAll(repo, 0755); err != nil {
 		return err
 	}
-	binPrefix := opts.binPrefix()
 	linked := make(map[string]bool)
-	for _, file := range g.Runfiles[program] {
+	for _, file := range files {
 		rel, generated := strings.CutPrefix(file, binPrefix)
 		if !validPath(rel) {
 			return fmt.Errorf("invalid runfile %q", rel)
-		}
-		src := g.Repositories.sourcePath(file)
-		if generated {
-			src = outputPath(file)
 		}
 		dest := filepath.Join(repo, rel)
 		if external, tail := splitRepository(rel); external != "" {
@@ -116,26 +144,9 @@ func (g *graph) runProgram(program string, opts Options) error {
 		if err := os.MkdirAll(filepath.Dir(dest), 0755); err != nil {
 			return err
 		}
-		if !filepath.IsAbs(src) {
-			src = filepath.Join(workspace, src)
-		}
-		if err := os.Symlink(src, dest); err != nil {
+		if err := os.Symlink(source(file, generated), dest); err != nil {
 			return err
 		}
 	}
-	cmd := exec.Command(filepath.Join(workspace, outputPath(program)), opts.Args...)
-	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
-	cmd.Env = append(os.Environ(), "RUNFILES_DIR="+root, "JAVA_RUNFILES="+root)
-	if opts.Command == "test" {
-		tmp := filepath.Join(dir, "tmp")
-		if err := os.Mkdir(tmp, 0700); err != nil {
-			return err
-		}
-		cmd.Dir = repo
-		cmd.Env = append(cmd.Env, "PWD="+repo, "TEST_SRCDIR="+root, "TEST_WORKSPACE="+name,
-			"TEST_TMPDIR="+tmp, "TEST_BINARY="+strings.TrimPrefix(program, binPrefix))
-	} else {
-		cmd.Env = append(cmd.Env, "BUILD_WORKSPACE_DIRECTORY="+workspace, "BUILD_WORKING_DIRECTORY="+workspace)
-	}
-	return cmd.Run()
+	return nil
 }

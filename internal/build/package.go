@@ -41,7 +41,8 @@ func parseLabel(pkg, text string) (label, error) {
 type rule struct {
 	kind, name, actual, cmd                          string
 	srcs, tools, outs, data, tests, tags, visibility stringList
-	shDeps                                           stringList
+	runtimeDeps                                      stringList
+	main                                             string
 	executable                                       bool
 	cc                                               *ccAttrs
 	custom                                           *customRule
@@ -105,7 +106,7 @@ type loader struct {
 func (a *analyzer) newLoader(pkg string) *loader {
 	p := &loader{a: a, pkg: pkg, rules: make(map[string]*rule), conditions: make(map[string]bool), modules: make(map[string]starlark.StringDict)}
 	env := starlark.StringDict{}
-	for _, kind := range []string{"filegroup", "genrule", "alias", "sh_binary", "sh_test", "sh_library", "test_suite", "cc_library", "cc_binary", "cc_test", "toolchain"} {
+	for _, kind := range []string{"filegroup", "genrule", "alias", "sh_binary", "sh_test", "sh_library", "py_binary", "py_library", "py_test", "test_suite", "cc_library", "cc_binary", "cc_test", "toolchain"} {
 		env[kind] = starlark.NewBuiltin(kind, p.declare)
 	}
 	for _, name := range []string{"package", "licenses", "exports_files", "config_setting", "select", "glob", "package_name"} {
@@ -117,6 +118,7 @@ func (a *analyzer) newLoader(pkg string) *loader {
 	env["attr"] = attributes
 	env["depset"] = starlark.NewBuiltin("depset", directFiles)
 	env["DefaultInfo"] = starlark.NewBuiltin("DefaultInfo", defaultInfo)
+	env["Label"] = starlark.NewBuiltin("Label", p.labelValue)
 	env["cc_common"] = starlarkstruct.FromStringDict(starlark.String("cc_common"), nil)
 	env["platform_common"] = platformCommon
 	p.env = env
@@ -134,9 +136,11 @@ func (a *analyzer) evaluate(pkg, filename string, data []byte) (map[string]*rule
 
 func (p *loader) thread(filename, pkg string) *starlark.Thread {
 	// A module under //pkg:sub/file.bzl still resolves :other.bzl in //pkg.
-	return &starlark.Thread{Name: filename, Load: func(_ *starlark.Thread, text string) (starlark.StringDict, error) {
+	thread := &starlark.Thread{Name: filename, Load: func(_ *starlark.Thread, text string) (starlark.StringDict, error) {
 		return p.load(pkg, text)
 	}}
+	thread.SetLocal("package", pkg)
+	return thread
 }
 
 func (p *loader) load(parent, text string) (starlark.StringDict, error) {
@@ -224,8 +228,11 @@ func (p *loader) declare(_ *starlark.Thread, fn *starlark.Builtin, args starlark
 		params = append(params, "actual", &r.actual)
 	case "test_suite":
 		params = append(params, "tests?", &r.tests)
-	case "sh_library", "sh_binary", "sh_test":
-		params = append(params, "deps?", &r.shDeps)
+	case "sh_library", "sh_binary", "sh_test", "py_library", "py_binary", "py_test":
+		params = append(params, "deps?", &r.runtimeDeps)
+		if r.kind == "py_binary" || r.kind == "py_test" {
+			params = append(params, "main?", &r.main)
+		}
 	case "cc_library", "cc_binary", "cc_test":
 		r.cc = new(ccAttrs)
 		params = append(params, r.cc.params()...)

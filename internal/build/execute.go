@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 
 	"fazel/internal/cache"
 )
@@ -201,6 +202,26 @@ func (e *executor) execute(ctx context.Context, a *action) (bool, error) {
 
 const genruleSetup = "external/bazel_tools/tools/genrule/genrule-setup.sh"
 
+type runfilesKey string
+
+// Only cache misses need a runfiles tree. Shared workers launching the
+// same tool must wait for its entire tree before entering the executable.
+func (e *executor) stageTool(dir, program, workspace string, files []string) error {
+	create := func() error {
+		base, err := filepath.Abs(dir)
+		if err != nil {
+			return err
+		}
+		return linkRunfiles(filepath.Join(base, program+".runfiles"), workspace, e.binPrefix, files,
+			func(file string, _ bool) string { return filepath.Join(base, file) })
+	}
+	if !e.local {
+		return create()
+	}
+	once, _ := e.tools.LoadOrStore(runfilesKey(program), sync.OnceValue(create))
+	return once.(func() error)()
+}
+
 func (e *executor) runAction(ctx context.Context, a *action, dir string) error {
 	if text := a.Text; text != nil {
 		content := text.Content
@@ -234,7 +255,19 @@ func (e *executor) runAction(ctx context.Context, a *action, dir string) error {
 	cmd := exec.CommandContext(ctx, tool, args[1:]...)
 	cmd.Dir = dir
 	cmd.Env = []string{e.pathEnv, "LC_ALL=C"}
-	if args[0] == "gcc" {
+	if a.Run != nil {
+		for program, files := range a.Run.Runfiles {
+			if err := e.stageTool(dir, program, a.Run.Workspace, files); err != nil {
+				return err
+			}
+		}
+		// run() defaults to an empty environment, not the client's PATH.
+		cmd.Env = []string{}
+		if a.Run.DefaultEnv {
+			cmd.Env = append(cmd.Env, e.pathEnv)
+		}
+		cmd.Env = append(cmd.Env, a.Run.Env...)
+	} else if args[0] == "gcc" {
 		// GCC embeds PWD in DWARF. Keep debug objects location independent.
 		cmd.Env = append(cmd.Env, "PWD=/proc/self/cwd")
 	}

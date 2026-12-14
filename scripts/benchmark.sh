@@ -3,7 +3,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 mode=all
-if [[ ${1:-} == --upstream || ${1:-} == --registry ]]; then
+if [[ ${1:-} == --upstream || ${1:-} == --registry || ${1:-} == --generator ]]; then
     mode=${1#--}
     shift
 fi
@@ -11,7 +11,7 @@ samples=${1:-20}
 upstream=${2:-3}
 if [[ $mode != all ]]; then upstream=${1:-3}; fi
 if [[ ! $samples =~ ^[1-9][0-9]*$ || ! $upstream =~ ^[1-9][0-9]*$ ]]; then
-    echo "usage: $0 [fixture runs] [upstream runs] | --upstream [runs] | --registry [runs]" >&2
+    echo "usage: $0 [fixture runs] [upstream runs] | --upstream [runs] | --registry [runs] | --generator [runs]" >&2
     exit 2
 fi
 
@@ -24,10 +24,10 @@ run() {
         -benchtime="${2}x" ./integration
 }
 
-if [[ $mode == registry ]]; then
-    run Registry "$upstream"
-    cp "$tmp/Registry.md" REGISTRY_BENCHMARKS.md
-    cat REGISTRY_BENCHMARKS.md
+if [[ $mode == registry || $mode == generator ]]; then
+    run "${mode^}" "$upstream"
+    cp "$tmp/${mode^}.md" "${mode^^}_BENCHMARKS.md"
+    cat "${mode^^}_BENCHMARKS.md"
     exit 0
 fi
 run Upstream "$upstream"

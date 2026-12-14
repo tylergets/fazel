@@ -39,6 +39,9 @@ var upstreamProjects = []project{
 var registryProject = project{"RE2 2023-09-01 + Abseil + GoogleTest", "MODULE_RE2_SRC",
 	[]string{"//:re2", "//:re2_test", "//:dfa_test", "//:parse_test", "//:set_test", "//:regexp_test"}, 166}
 
+var generatorProject = project{"Bazel enum generator b3cd192", "MODULE_GENERATORS_SRC",
+	[]string{"//generating_code:all", "//generating_code/gen:enum_maker"}, 6}
+
 func (p project) buildArgs() []string {
 	if p.src == registryProject.src {
 		// Abseil 20230802.0 uses uintptr_t without including cstdint on GCC 16.
@@ -51,6 +54,11 @@ func (p project) bazelTargets() []string {
 	args := []string{"--dynamic_mode=off"}
 	if p.src == "EXAMPLES_SRC" {
 		args = append(args, "--shell_executable="+os.Getenv("EXAMPLES_SHELL"))
+	}
+	if p.src == generatorProject.src {
+		// Select the pinned local interpreter instead of downloading Python.
+		args = append(args, "--extra_toolchains=@bazel_tools//tools/python:autodetecting_toolchain",
+			"--noincompatible_use_python_toolchains", "--python_path="+os.Getenv("FAZEL_PYTHON"))
 	}
 	if strings.HasPrefix(p.src, "MODULE_") {
 		args = append(args, moduleFlags()...)
@@ -95,7 +103,7 @@ func (p project) products(t testing.TB, root string) map[string]fingerprint {
 		if entry.IsDir() {
 			switch entry.Name() {
 			case "_objs":
-				if p.src != registryProject.src {
+				if p.src != registryProject.src && p.src != generatorProject.src {
 					return fs.SkipDir
 				}
 			case "_solib_k8", "_virtual_includes":
@@ -106,7 +114,7 @@ func (p project) products(t testing.TB, root string) map[string]fingerprint {
 			}
 			return nil
 		}
-		if p.src == registryProject.src && strings.HasSuffix(name, ".d") {
+		if (p.src == registryProject.src || p.src == generatorProject.src) && strings.HasSuffix(name, ".d") {
 			return nil // Bazel's compiler dependency manifests
 		}
 		if strings.HasSuffix(name, ".params") || strings.HasSuffix(name, ".repo_mapping") || strings.HasSuffix(name, ".runfiles_manifest") {
@@ -172,7 +180,7 @@ func TestUpstream(t *testing.T) {
 	s := setup(t)
 	t.Setenv("USE_BAZEL_VERSION", "7.6.0")
 	t.Setenv("MY_SHELL_BIN_PATH", os.Getenv("BAZEL_SH"))
-	for _, p := range append(slices.Clone(upstreamProjects), registryProject) {
+	for _, p := range append(slices.Clone(upstreamProjects), registryProject, generatorProject) {
 		t.Run(p.name, func(t *testing.T) {
 			ref := s.bazel(t, p.checkout(t), p.bazelTargets()...)
 			want := p.products(t, ref)
@@ -189,6 +197,32 @@ func TestUpstream(t *testing.T) {
 					continue
 				}
 				switch p.src {
+				case "MODULE_GENERATORS_SRC":
+					for _, name := range []string{"p_maybe", "c_maybe"} {
+						want := run(t, dir, filepath.Join(ref, "generating_code", name))
+						got := run(t, dir, s.binary, "run", "--cache-dir", cacheDir, "//generating_code:"+name)
+						if len(want) == 0 || !bytes.Equal(want, got) {
+							t.Fatalf("%s: Bazel %q, Fazel %q", name, want, got)
+						}
+					}
+					// A py_binary launcher has identical bytes after its source
+					// changes. The action must also track the tool's runfiles.
+					const src = "generating_code/gen/enum_maker.py"
+					data, err := os.ReadFile(filepath.Join(dir, src))
+					if err != nil {
+						t.Fatal(err)
+					}
+					edited := strings.ReplaceAll(string(data), "at = 0", "at = 10")
+					other := p.checkout(t)
+					for _, workspace := range []string{dir, other} {
+						writeWorkspace(t, workspace, map[string]string{src: edited})
+					}
+					changed := s.bazel(t, other, p.bazelTargets()...)
+					st := s.build(t, dir, cacheDir, p.targets...)
+					if !st.Hit || st.Executed != 3 || st.Restored != 2 {
+						t.Fatalf("expected generation, compilation and linking after tool edit: %+v", st)
+					}
+					compareProducts(t, p.products(t, changed), p.products(t, filepath.Join(dir, "fazel-bin")))
 				case "MODULE_RE2_SRC":
 					if st.Restored != p.count {
 						t.Fatalf("incomplete registry build restore: %+v", st)
@@ -286,6 +320,10 @@ func BenchmarkRegistry(b *testing.B) {
 	benchmarkProjects(b, []project{registryProject}, registryScope)
 }
 
+func BenchmarkGenerator(b *testing.B) {
+	benchmarkProjects(b, []project{generatorProject}, generatorScope)
+}
+
 func benchmarkProjects(b *testing.B, projects []project, scope string) {
 	s := setup(b)
 	b.Setenv("USE_BAZEL_VERSION", "7.6.0")
@@ -346,6 +384,9 @@ func benchmarkProjects(b *testing.B, projects []project, scope string) {
 						}
 						if p.src == registryProject.src && st.Restored+st.Executed != p.count {
 							b.Fatalf("incomplete registry build: %s", log)
+						}
+						if p.src == generatorProject.src && st.Restored+st.Executed != 5 {
+							b.Fatalf("incomplete generator build: %s", log)
 						}
 						row.faz = append(row.faz, elapsed)
 						row.analysis = append(row.analysis, time.Duration(st.Analysis)*time.Microsecond)
@@ -413,6 +454,19 @@ Separate medians exclude some process overhead and need not sum to wall time.
 	report.WriteString(benchmarkMethod)
 	saveReport(b, report.String())
 }
+
+const generatorScope = `- The full rules workspace from bazelbuild/examples at b3cd192 uses its
+  original MODULE.bazel, BUILD files, enum_maker.bzl and Python generator.
+  Both tools use the pinned local Python 3 interpreter. Bazel selects it with
+  --extra_toolchains=@bazel_tools//tools/python:autodetecting_toolchain,
+  --noincompatible_use_python_toolchains and --python_path.
+- The six products are values.h, values.py, the generator and consumer Python
+  launchers, the C++ object and its linked executable. This excludes runfiles,
+  compiler dependency files and link parameters.
+- Fazel executes five actions cold and restores all five warm. The generator
+  produces both source files in one action. Bazel creates launchers internally
+  and caches generation, compilation and linking on disk.
+`
 
 const registryScope = `- The full RE2 2023-09-01 checkout uses its original MODULE.bazel, BUILD files
   and sources. Bazel 7.6.0 and Fazel resolve dependencies from the pinned

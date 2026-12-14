@@ -3,6 +3,7 @@ package build
 import (
 	"fmt"
 	"path"
+	"slices"
 	"strings"
 
 	"go.starlark.net/starlark"
@@ -75,6 +76,7 @@ type ruleActions struct {
 	owner     label
 	producers map[string]*action
 	available map[*ruleFile]bool
+	toolFiles map[*ruleFile][]string
 }
 
 func (s *ruleActions) builtins() starlark.Value {
@@ -83,6 +85,7 @@ func (s *ruleActions) builtins() starlark.Value {
 		"expand_template": starlark.NewBuiltin("expand_template", s.text),
 		"declare_file":    starlark.NewBuiltin("declare_file", s.declareFile),
 		"run_shell":       starlark.NewBuiltin("run_shell", s.runShell),
+		"run":             starlark.NewBuiltin("run", s.run),
 		"args":            starlark.NewBuiltin("args", newArgs),
 	})
 }
@@ -142,26 +145,67 @@ func (s *ruleActions) inputPaths(inputs starlark.Iterable) ([]string, error) {
 	return unique(names), nil
 }
 
+func sequence(value starlark.Value) (starlark.Iterable, error) {
+	switch v := value.(type) {
+	case *starlark.List:
+		return v, nil
+	case starlark.Tuple:
+		return v, nil
+	case *starlarkstruct.Struct:
+		if v.Constructor() == starlark.String("depset") {
+			items, _ := v.Attr("files")
+			return items.(starlark.Tuple), nil
+		}
+	}
+	return nil, fmt.Errorf("expected list or depset, got %s", value.Type())
+}
+
 func newArgs(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 	if err := starlark.UnpackArgs("args", args, kwargs); err != nil {
 		return nil, err
 	}
 	values := starlark.NewList(nil)
 	var obj *starlarkstruct.Struct
-	add := func(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
-		var value starlark.Value
-		if err := starlark.UnpackArgs("add", args, kwargs, "value", &value); err != nil {
+	add := func(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+		var first, second starlark.Value
+		if err := starlark.UnpackArgs(fn.Name(), args, kwargs, "arg_name_or_value", &first, "value?", &second); err != nil {
 			return nil, err
 		}
-		if f, ok := value.(*ruleFile); ok {
-			value = starlark.String(f.name)
+		var flag starlark.Value
+		if second != nil {
+			if _, ok := starlark.AsString(first); !ok {
+				return nil, fmt.Errorf("expected argument name")
+			}
+			flag, first = first, second
 		}
-		if _, ok := starlark.AsString(value); !ok {
-			return nil, fmt.Errorf("expected string or File argument")
+		var items starlark.Iterable = starlark.Tuple{first}
+		if fn.Name() == "add_all" {
+			var err error
+			items, err = sequence(first)
+			if err != nil {
+				return nil, err
+			}
 		}
-		return obj, values.Append(value)
+		for value := range starlark.Elements(items) {
+			if flag != nil {
+				if err := values.Append(flag); err != nil {
+					return nil, err
+				}
+				flag = nil
+			}
+			if f, ok := value.(*ruleFile); ok {
+				value = starlark.String(f.name)
+			}
+			if _, ok := starlark.AsString(value); !ok {
+				return nil, fmt.Errorf("expected string or File argument")
+			}
+			if err := values.Append(value); err != nil {
+				return nil, err
+			}
+		}
+		return obj, nil
 	}
-	obj = record("Args", starlark.StringDict{"add": starlark.NewBuiltin("add", add), "values": values})
+	obj = record("Args", starlark.StringDict{"add": starlark.NewBuiltin("add", add), "add_all": starlark.NewBuiltin("add_all", add), "values": values})
 	return obj, nil
 }
 
@@ -182,22 +226,126 @@ func (s *ruleActions) runShell(_ *starlark.Thread, _ *starlark.Builtin, args sta
 	act := action{Inputs: names, Args: []string{"bash", "-c", command}}
 	if arguments != nil && arguments.Len() > 0 {
 		act.Args = append(act.Args, "")
-		for v := range arguments.Elements() {
-			if arg, ok := starlark.AsString(v); ok {
-				act.Args = append(act.Args, arg)
-				continue
-			}
-			obj, ok := v.(*starlarkstruct.Struct)
-			if !ok || obj.Constructor() != starlark.String("Args") {
-				return nil, fmt.Errorf("expected string or Args")
-			}
-			items, _ := obj.Attr("values")
-			var list stringList
-			if err := list.Unpack(items); err != nil {
-				return nil, err
-			}
-			act.Args = append(act.Args, list...)
+	}
+	if err := act.addArguments(arguments); err != nil {
+		return nil, err
+	}
+	return starlark.None, s.register(&act, outputs)
+}
+
+func (act *action) addArguments(arguments *starlark.List) error {
+	if arguments == nil {
+		return nil
+	}
+	for v := range arguments.Elements() {
+		if arg, ok := starlark.AsString(v); ok {
+			act.Args = append(act.Args, arg)
+			continue
 		}
+		obj, ok := v.(*starlarkstruct.Struct)
+		if !ok || obj.Constructor() != starlark.String("Args") {
+			return fmt.Errorf("expected string or Args")
+		}
+		items, _ := obj.Attr("values")
+		var list stringList
+		if err := list.Unpack(items); err != nil {
+			return err
+		}
+		act.Args = append(act.Args, list...)
+	}
+	return nil
+}
+
+// These fields, like the argv and the tool's own bytes, participate in the
+// action key. A changed runtime dependency must invalidate the generator.
+type runAction struct {
+	Env        []string            `json:",omitempty"`
+	DefaultEnv bool                `json:",omitempty"`
+	Workspace  string              `json:",omitempty"`
+	Runfiles   map[string][]string `json:",omitempty"`
+}
+
+func (s *ruleActions) run(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+	var executable starlark.Value
+	var inputs, tools starlark.Value = starlark.Tuple{}, starlark.Tuple{}
+	var outputs, arguments *starlark.List
+	var env *starlark.Dict
+	var progress, mnemonic string
+	act := action{Run: new(runAction)}
+	if err := starlark.UnpackArgs("run", args, kwargs, "outputs", &outputs, "executable", &executable,
+		"inputs?", &inputs, "tools?", &tools, "arguments?", &arguments, "mnemonic?", &mnemonic,
+		"progress_message?", &progress, "use_default_shell_env?", &act.Run.DefaultEnv, "env??", &env); err != nil {
+		return nil, err
+	}
+	if env != nil {
+		for _, pair := range env.Items() {
+			k, kok := starlark.AsString(pair[0])
+			v, vok := starlark.AsString(pair[1])
+			if !kok || !vok || k == "" || strings.ContainsAny(k, "=\x00") || strings.ContainsRune(v, 0) {
+				return nil, fmt.Errorf("invalid action environment entry %s", pair[0])
+			}
+			act.Run.Env = append(act.Run.Env, k+"="+v)
+		}
+		slices.Sort(act.Run.Env)
+	}
+	files, err := sequence(inputs)
+	if err != nil {
+		return nil, err
+	}
+	act.Inputs, err = s.inputPaths(files)
+	if err != nil {
+		return nil, err
+	}
+	addTool := func(value starlark.Value) error {
+		f, ok := value.(*ruleFile)
+		if !ok || !s.available[f] {
+			return fmt.Errorf("unavailable tool %s", value)
+		}
+		act.Inputs = append(act.Inputs, f.name)
+		if runtime := s.toolFiles[f]; len(runtime) > 0 {
+			if act.Run.Runfiles == nil {
+				ws, err := s.analyzer.graph.workspace()
+				if err != nil {
+					return err
+				}
+				act.Run.Workspace = ws
+				act.Run.Runfiles = make(map[string][]string)
+			}
+			act.Run.Runfiles[f.name] = runtime
+			act.Inputs = append(act.Inputs, runtime...)
+		}
+		return nil
+	}
+	items, err := sequence(tools)
+	if err != nil {
+		return nil, err
+	}
+	for tool := range starlark.Elements(items) {
+		if err := addTool(tool); err != nil {
+			return nil, err
+		}
+	}
+	switch v := executable.(type) {
+	case *ruleFile:
+		if err := addTool(v); err != nil {
+			return nil, err
+		}
+		name := v.name
+		if !strings.Contains(name, "/") {
+			name = "./" + name
+		}
+		act.Args = []string{name}
+	case starlark.String:
+		if v == "" {
+			return nil, fmt.Errorf("empty executable")
+		}
+		act.Args = []string{string(v)}
+	default:
+		return nil, fmt.Errorf("expected executable File or string, got %s", v.Type())
+	}
+	act.Inputs = unique(act.Inputs)
+	if err := act.addArguments(arguments); err != nil {
+		return nil, err
 	}
 	return starlark.None, s.register(&act, outputs)
 }
