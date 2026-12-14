@@ -131,6 +131,14 @@ in batch mode. These are three-run medians at `dc157c2`. Both Python launchers,
 both generated sources, the C++ object and the executable matched on every
 build. Reproduce with `./scripts/benchmark.sh --generator 3`.
 
+The [generated header benchmark](HEADERS_BENCHMARKS.md) adds a synthetic
+library with 256 C++ sources, 1,024 checked-in headers and one header from
+the same upstream generator. Sharing each ordered header list across compiler
+actions reduced median warm analysis from **36.4 ms to 3.6 ms** and warm
+wall time from **64 ms to 25 ms**. Cold builds went from 634 ms to 607 ms.
+These are separate three-run samples at `dc157c2` and `a673521`. All 259 files
+matched Bazel. Run `./scripts/benchmark.sh --headers 3` to reproduce the workload.
+
 On [RE2 with Abseil and GoogleTest](REGISTRY_BENCHMARKS.md), Fazel took
 **9.806 s cold and 40 ms warm**, versus Bazel’s **14.874 s and 3.323 s**.
 These are three-run medians in fresh workspaces at `231f493`, with Bazel

@@ -19,6 +19,64 @@ func writeWorkspace(t testing.TB, dir string, files map[string]string) {
 	}
 }
 
+// Exercise a source executable, explicit tool files and argument boundaries.
+// The upstream Python generator instead uses an executable target with runfiles.
+func TestRunAction(t *testing.T) {
+	s := setup(t)
+	files := map[string]string{
+		"WORKSPACE": "",
+		"pkg/BUILD": `load(":bundle.bzl", "bundle")
+bundle(name="bundle", srcs=["b", "a"], tool="write.py", prefix="prefix", out="result")`,
+		"pkg/bundle.bzl": `def _impl(ctx):
+    args = ctx.actions.args().add(ctx.outputs.out).add(ctx.file.prefix)
+    args.add_all(ctx.files.srcs)
+    ctx.actions.run(
+        executable = ctx.executable.tool,
+        inputs = depset(ctx.files.srcs),
+        tools = [ctx.file.prefix],
+        outputs = [ctx.outputs.out],
+        arguments = [args, "literal $HOME *", ""],
+        env = {"NOTE": "quoted value"},
+    )
+
+bundle = rule(implementation=_impl, attrs={
+    "srcs": attr.label_list(allow_files=True),
+    "tool": attr.label(executable=True, allow_files=True, cfg="exec"),
+    "prefix": attr.label(allow_single_file=True),
+    "out": attr.output(),
+})`,
+		"pkg/write.py": "#!" + os.Getenv("FAZEL_PYTHON") + `
+import os, sys
+from pathlib import Path
+_, out, prefix, first, second, literal, empty = sys.argv
+Path(out).write_text(repr([os.getenv("PATH"), os.environ["NOTE"], literal, empty,
+                           *[Path(f).read_text() for f in (prefix, first, second)]]))
+`,
+		"pkg/prefix": "start", "pkg/a": "first", "pkg/b": "second",
+	}
+	checkout := func() string {
+		dir := t.TempDir()
+		writeWorkspace(t, dir, files)
+		if err := os.Chmod(filepath.Join(dir, "pkg/write.py"), 0755); err != nil {
+			t.Fatal(err)
+		}
+		return dir
+	}
+	cache := t.TempDir()
+	for _, prefix := range []string{"start", "changed"} {
+		files["pkg/prefix"] = prefix
+		want := s.bazel(t, checkout(), "//pkg:bundle")
+		for _, strategy := range []string{"isolated", "local"} {
+			dir := checkout()
+			st := s.build(t, dir, cache, "--spawn_strategy="+strategy, "//pkg:bundle")
+			if st.Executed != 1 {
+				t.Fatalf("stale action for tool input %q: %+v", prefix, st)
+			}
+			compare(t, want, dir, "pkg")
+		}
+	}
+}
+
 // A single expanded argument over Linux's exec limit must run as a script.
 // $0 makes Bazel's choice of script path visible in the declared product.
 func TestLargeGenrule(t *testing.T) {
