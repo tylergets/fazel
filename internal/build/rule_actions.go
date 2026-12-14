@@ -7,7 +7,6 @@ import (
 	"strings"
 
 	"go.starlark.net/starlark"
-	"go.starlark.net/starlarkstruct"
 )
 
 // File values can travel through providers. Only the execution path enters
@@ -298,95 +297,6 @@ func sequence(value starlark.Value) (starlark.Iterable, error) {
 	return nil, fmt.Errorf("expected list or depset, got %s", value.Type())
 }
 
-func newArgs(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
-	if err := starlark.UnpackArgs("args", args, kwargs); err != nil {
-		return nil, err
-	}
-	values := starlark.NewList(nil)
-	var obj *starlarkstruct.Struct
-	add := func(thread *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
-		var first, second starlark.Value
-		expand := true
-		var before string
-		var mapper starlark.Callable
-		params := []any{"arg_name_or_value", &first, "value?", &second}
-		if fn.Name() == "add_all" {
-			params = append(params, "expand_directories?", &expand, "before_each?", &before, "map_each??", &mapper)
-		}
-		if err := starlark.UnpackArgs(fn.Name(), args, kwargs, params...); err != nil {
-			return nil, err
-		}
-		var flag starlark.Value
-		if second != nil {
-			if _, ok := starlark.AsString(first); !ok {
-				return nil, fmt.Errorf("expected argument name")
-			}
-			flag, first = first, second
-		}
-		var items starlark.Iterable = starlark.Tuple{first}
-		if fn.Name() == "add_all" {
-			var err error
-			items, err = sequence(first)
-			if err != nil {
-				return nil, err
-			}
-		}
-		// A mapper can drop every item, in which case the flag is omitted.
-		emit := func(value starlark.Value) error {
-			if _, ok := starlark.AsString(value); !ok {
-				if mapper != nil {
-					return fmt.Errorf("map_each must return a string, list of strings or None, got %s", value.Type())
-				}
-				return fmt.Errorf("expected string or File argument")
-			}
-			if flag != nil {
-				if err := values.Append(flag); err != nil {
-					return err
-				}
-				flag = nil
-			}
-			if before != "" {
-				if err := values.Append(starlark.String(before)); err != nil {
-					return err
-				}
-			}
-			return values.Append(value)
-		}
-		for value := range starlark.Elements(items) {
-			f, file := value.(*ruleFile)
-			if file && f.directory && expand {
-				return nil, fmt.Errorf("directory arguments require add_all with expand_directories=False")
-			}
-			if mapper != nil {
-				mapped, err := starlark.Call(thread, mapper, starlark.Tuple{value}, nil)
-				if err != nil {
-					return nil, err
-				}
-				if mapped == starlark.None {
-					continue
-				}
-				if list, ok := mapped.(*starlark.List); ok {
-					for item := range list.Elements() {
-						if err := emit(item); err != nil {
-							return nil, err
-						}
-					}
-					continue
-				}
-				value = mapped
-			} else if file {
-				value = starlark.String(f.name)
-			}
-			if err := emit(value); err != nil {
-				return nil, err
-			}
-		}
-		return obj, nil
-	}
-	obj = record("Args", starlark.StringDict{"add": starlark.NewBuiltin("add", add), "add_all": starlark.NewBuiltin("add_all", add), "values": values})
-	return obj, nil
-}
-
 func (s *ruleActions) runShell(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 	var outputs, arguments *starlark.List
 	var inputs, tools starlark.Value = starlark.Tuple{}, starlark.Tuple{}
@@ -451,29 +361,6 @@ func (act *action) requirements(req *starlark.Dict) error {
 		default:
 			return fmt.Errorf("unsupported execution requirement %q", key)
 		}
-	}
-	return nil
-}
-
-func (act *action) addArguments(arguments *starlark.List) error {
-	if arguments == nil {
-		return nil
-	}
-	for v := range arguments.Elements() {
-		if arg, ok := starlark.AsString(v); ok {
-			act.Args = append(act.Args, arg)
-			continue
-		}
-		obj, ok := v.(*starlarkstruct.Struct)
-		if !ok || obj.Constructor() != starlark.String("Args") {
-			return fmt.Errorf("expected string or Args")
-		}
-		items, _ := obj.Attr("values")
-		var list stringList
-		if err := list.Unpack(items); err != nil {
-			return err
-		}
-		act.Args = append(act.Args, list...)
 	}
 	return nil
 }

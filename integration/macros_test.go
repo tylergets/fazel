@@ -130,6 +130,10 @@ def _impl(ctx):
     args.add_all(ctx.files.srcs)
     args.add_all("--files", depset(ctx.files.srcs), map_each = _describe, before_each = "-i")
     args.add_all("--skip", [ctx.files.srcs[1]], map_each = _describe)
+    args.add(ctx.file.prefix, format = "--prefix=%%/%s")
+    args.add_all("--inputs", ctx.files.srcs * 2, format_each = "l=%s", before_each = "-src", uniquify = True, terminate_with = "--")
+    args.add_joined("--paths", depset(ctx.files.srcs), join_with = ":", format_each = "/%s", format_joined = "[%s]")
+    args.add_joined("--empty", [], join_with = ",", omit_if_empty = False)
     ctx.actions.run(
         executable = ctx.executable.tool,
         inputs = depset(ctx.files.srcs),
