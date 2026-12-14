@@ -159,7 +159,7 @@ func analyze(targets []string, store cache.Store, stats *Stats, opts Options) (g
 	if err != nil {
 		return graph{}, err
 	}
-	keyParts := []string{opts.Mode, opts.Command}
+	keyParts := []string{"graph-v3", opts.Mode, opts.Command}
 	for _, l := range roots {
 		f, err := a.lookup(l.pkg)
 		if err != nil {
@@ -200,6 +200,7 @@ func analyze(targets []string, store cache.Store, stats *Stats, opts Options) (g
 			if err != nil {
 				return graph{}, fmt.Errorf("%s: %w", l, err)
 			}
+			a.materialize(t)
 			if opts.Command == "test" && (f.rules[name] == nil || !f.rules[name].isTest()) {
 				continue
 			}
@@ -328,6 +329,7 @@ func (a *analyzer) resolveRule(l label, r *rule) (target, error) {
 			if err != nil {
 				return nil, err
 			}
+			a.materialize(t)
 			locations[dep] = t.files
 			files = append(files, t.files...)
 		}

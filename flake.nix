@@ -11,9 +11,25 @@
       tools = with pkgs; [ bash coreutils python3 nodejs ruby stdenv.cc binutils gnused gnugrep gawk findutils ];
       testTools = with pkgs; [ bazel git ] ++ tools;
       toolPath = pkgs.lib.makeBinPath tools;
+      # Bazel's default WORKSPACE toolchains need these archives even for
+      # dependency-free C/C++ projects. Keep Nix checks fully offline.
+      archive = name: version: hash:
+        let file = "${name}-${version}.tar.gz"; in {
+          name = file;
+          path = pkgs.fetchurl {
+            url = "https://github.com/bazelbuild/${name}/releases/download/${version}/${file}";
+            inherit hash;
+          };
+        };
+      distdir = pkgs.linkFarm "bazel-7-distdir" [
+        (archive "bazel-skylib" "1.6.1" "sha256-nziIakBUjG6WwQa3UvJCEw7hGqoGila6flb0UR8z5PI=")
+        (archive "rules_cc" "0.0.9" "sha256-IDeHW5pEVtzkp50RKorohbvEqtlo5lh9ym5k86CQDN8=")
+        (archive "rules_python" "0.24.0" "sha256-CoADsEQpTXhArH2dc+7wXWzraC11FngaTsYu6zRwJXg=")
+      ];
       env = {
         CGO_ENABLED = "0";
         BAZEL_SH = "${pkgs.bash}/bin/bash";
+        BAZEL_DISTDIR = "${distdir}";
         FAZEL_TOOL_PATH = toolPath;
         RE2_SRC = "${re2}";
         BROTLI_SRC = "${brotli}";
@@ -22,7 +38,7 @@
         pname = "fazel";
         version = "0.1.0";
         src = ./.;
-        vendorHash = "sha256-Dj4nkBhdthG8bIqBVPnFz8JyjsN5VeZ7v6wFt4hkqoY=";
+        vendorHash = "sha256-nyHyR8Z6MoK4jVuK8JRGJd8Jz1FKkXzcf089yp1vbHo=";
         inherit env;
         subPackages = [ "cmd/fazel" ];
         nativeBuildInputs = [ pkgs.makeWrapper ];

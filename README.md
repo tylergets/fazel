@@ -1,9 +1,9 @@
 # Fazel
 
-Fazel is an experimental Go build tool for Bazel `BUILD` files. It shares
-analysis and outputs across Git worktrees. Build a target in one checkout, switch to another,
-and Fazel can restore the outputs without evaluating a `BUILD` file or running a
-shell command. No build daemon needs to stay alive.
+Fazel is an experimental Go build tool for Bazel `BUILD` files. It compiles C and
+C++ projects and runs shell actions. Build a target in one checkout, switch to
+another, and Fazel can restore the outputs without evaluating a `BUILD` file or
+running a compiler. No build daemon needs to stay alive.
 
 Fazel currently supports a [subset of Bazel](#bazel-compatibility) on x86-64 Linux.
 The focus is the first build in a fresh worktree.
@@ -29,7 +29,7 @@ cat "$demo/second/fazel-bin/todo/tasks.txt"
 ```
 
 The first build assembles the CLI and runs it to create a task list. The second
-restores both files from the cache:
+restores both files from the cache. Look for these fields in the second run:
 
 ```json
 {"analysis_hit":true,"build_evaluations":0,"executed_actions":0,"action_hits":2}
@@ -39,25 +39,42 @@ In your own workspace, run `fazel build //package:target` from the workspace
 root. Outputs go under `fazel-bin/`. By default, all your worktrees share
 `$XDG_CACHE_HOME/fazel` (normally `~/.cache/fazel`).
 
+## Compile an upstream project
+
+The Nix shell provides pinned source trees for RE2 and Brotli. Fazel reads their
+original BUILD files and invokes GCC, the archiver and linker directly. Bazel
+is used as the reference in tests.
+
+```sh
+nix develop
+go build -o fazel ./cmd/fazel
+fazel="$PWD/fazel"
+demo=$(mktemp -d)
+cp -R "$RE2_SRC" "$demo/re2"
+cp -R "$BROTLI_SRC" "$demo/brotli"
+chmod u+w "$demo/re2" "$demo/brotli"
+(cd "$demo/re2" && "$fazel" build --stats //:all && "$fazel" test //:re2_test)
+(cd "$demo/brotli" && "$fazel" run //:brotli -- --version)
+```
+
+The [upstream tests](integration/upstream_test.go) check SHA-256 and executable
+bits against Bazel 7.6.0 with `--dynamic_mode=off`, both cold and after restoring
+from a shared disk cache. They compare all 29 root products of RE2 2022-06-01
+and all seven compiled products of Brotli 1.1.0. Brotli's unrelated `dictionary`
+filegroup references an absent file, so both tools build the five C targets
+explicitly. The tests run RE2's `re2_test` and compare Brotli compression output.
+
 ## Performance
 
-On a generated [100,001-target catalog](scripts/generate_catalog.py), Bazel
-finished the cold build first. In a fresh worktree with a warm disk cache,
-Fazel restored the same files in less than half the time.
+[BENCHMARKS.md](BENCHMARKS.md) records the genrule suite and 100,001-target
+catalog. To compare just the two compiled packages, run
+`./scripts/benchmark.sh --upstream 3`. This writes `UPSTREAM_BENCHMARKS.md`.
 
-| Fresh worktree | Fazel | Bazel 7.6.0 |
-| --- | ---: | ---: |
-| Cold | 109.99 s | 89.24 s |
-| Warm disk cache | 6.19 s | 13.56 s |
-
-These are single runs on an AMD Ryzen 9 7940HS. Each build produced 99,000
-product records, 1,000 department bundles and one combined CSV. The benchmark
-compared every file, including intermediates. Bazel ran in batch mode with a
-new JVM and output base for each worktree.
-
-[Full benchmark results](BENCHMARKS.md) include 20-run medians and p95s for
-the smaller suite, a loopback HTTP cache, and an unchanged rebuild with Bazel's
-server already running.
+On the catalog, a paired cold run with immediate cleanup took **132.599 s**
+with a private execution tree per action and **40.207 s** with a shared tree
+per build. Both ran the same 100,001 Bash commands and produced identical files.
+This is a single staging comparison, separate from the Bazel measurements.
+Repeat with `nix develop -c python3 scripts/benchmark_staging.py --rounds 3`.
 
 ## Bazel compatibility
 
@@ -79,10 +96,11 @@ With this file in `docs/BUILD`, `fazel build //docs:manual` writes
 
 | Supported | Outside the current subset |
 | --- | --- |
-| Main-repository labels and explicit `srcs` | External repositories, Bzlmod and `glob` |
-| `filegroup` and single-output `genrule` | `.bzl` loads, custom rules and language rulesets |
-| Public and private visibility | Package groups |
-| `$@`, `$<`, `$(SRCS)` and `$$` | Other Make variables and location expansions |
+| `build`, `run`, `test`, `//:all`, `//...`, `--jobs` | Query commands, full test runner and runfiles support |
+| Main-repository `.bzl` macros, `native`, `glob`, `package`, `exports_files`, `alias` | External repositories, Bzlmod, user-defined rules and providers |
+| `cc_library`, `cc_binary`, `cc_test` with the pinned GCC toolchain | Toolchain resolution, cross-compilation and full C++ rule attributes |
+| `filegroup`, multi-output `genrule`, `tools`, `cmd_bash`, `$(location)`, `$(execpath)`, `$(rootpath)` | Complete Make variable expansion |
+| Shell rules, explicit `test_suite`, basic `config_setting` and `select` | Transitions, package groups and other language rulesets |
 
 The [compatibility suite](integration/bazel_test.go) builds 16 fixtures with
 both tools in separate Git worktrees. It compares paths, file types, executable
@@ -93,14 +111,23 @@ and [reproducible ZIP packager](integration/testdata/release).
 ## How cache reuse works
 
 **Analysis.** Fazel stores the action graph using workspace-relative paths.
-For the same target list, it checks the contents of every relevant `BUILD`
-file and the package boundaries in the current checkout. An uncommitted change
-to a dependency's `BUILD` file can invalidate the graph.
+For the same command, compilation mode and target list, Fazel checks the
+transitive BUILD and `.bzl` contents, glob results and package boundaries.
+An uncommitted change to a dependency can invalidate the graph.
 
 **Execution.** An edit to a source file can reuse analysis. Fazel checks each
 action's expanded command, input paths, bytes, executable bits, platform and
 tool paths before reusing its output. The Nix package and dev shell set
 `FAZEL_TOOL_PATH`. Without it, Fazel uses `PATH` and disables action caching.
+
+**Disk usage.** By default, actions share one fresh execution tree per build.
+Inputs are staged lazily and generated files stay available to later actions.
+Fazel retains these trees to keep deletion off the critical path. `fazel gc`
+removes inactive execution trees, leaving analysis, action caches and
+`fazel-bin/` intact. Use `fazel gc --older-than=24h` to keep recent trees,
+`build --cleanup=immediate` to remove a tree at exit, or
+`build --spawn_strategy=isolated` for a private directory per action.
+`--stats` reports analysis, input and execution microseconds and staged file counts.
 
 **Shared cache.** The optional HTTP server keeps its records on disk, so it can
 restart between builds. Clients check local storage first, then the remote
@@ -120,7 +147,7 @@ fazel build --remote-cache http://127.0.0.1:8077 --cache-dir "$(mktemp -d)" --st
 
 Use only trusted workspaces, servers and writers. The server speaks Fazel's own
 HTTP protocol, accepts unauthenticated writes and can supply commands to run.
-Genrules run in temporary directories without an OS sandbox. Cacheable commands
+Genrules run without an OS sandbox. Cacheable commands
 should be deterministic and use only declared inputs and pinned tools.
 
 ## Development
@@ -129,6 +156,7 @@ should be deterministic and use only declared inputs and pinned tools.
 nix flake check                                  # Build and run compatibility checks
 nix develop -c go test -count=1 -v ./...          # Run tests with verbose output
 ./scripts/benchmark.sh 20                         # Regenerate BENCHMARKS.md
+./scripts/benchmark.sh --upstream 3               # Compiled C/C++ packages only
 ```
 
 The regular suite uses a two-department catalog with 201 rules. The benchmark

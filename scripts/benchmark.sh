@@ -2,9 +2,16 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
+mode=all
+if [[ ${1:-} == --upstream ]]; then
+    mode=upstream
+    shift
+fi
 samples=${1:-20}
-if [[ ! $samples =~ ^[1-9][0-9]*$ ]]; then
-    echo "usage: $0 [positive sample count]" >&2
+compiled=${2:-3}
+if [[ $mode == upstream ]]; then compiled=${1:-3}; fi
+if [[ ! $samples =~ ^[1-9][0-9]*$ || ! $compiled =~ ^[1-9][0-9]*$ ]]; then
+    echo "usage: $0 [fixture runs] [compiled runs] | --upstream [compiled runs]" >&2
     exit 2
 fi
 
@@ -17,6 +24,10 @@ run() {
         -benchtime="${2}x" ./integration
 }
 
+run Upstream "$compiled"
+cp "$tmp/Upstream.md" UPSTREAM_BENCHMARKS.md
+cat UPSTREAM_BENCHMARKS.md
+if [[ $mode == upstream ]]; then exit 0; fi
 run Comparison "$samples"
 run Catalog 1
 cat "$tmp/Comparison.md" "$tmp/Catalog.md" > BENCHMARKS.md

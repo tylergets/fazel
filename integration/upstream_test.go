@@ -1,0 +1,213 @@
+package integration_test
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+)
+
+type project struct {
+	name, src string
+	targets   []string
+	count     int
+}
+
+var upstreamProjects = []project{
+	{"RE2 2022-06-01", "RE2_SRC", []string{"//:all"}, 29},
+	// //:dictionary refers to a missing dictionary.bin in the release.
+	// Select all five C/C++ targets explicitly, including the header library.
+	{"Brotli 1.1.0", "BROTLI_SRC", []string{"//:brotli_inc", "//:brotlicommon", "//:brotlidec", "//:brotlienc", "//:brotli"}, 7},
+}
+
+func (p project) checkout(t testing.TB) string {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.CopyFS(dir, os.DirFS(os.Getenv(p.src))); err != nil {
+		t.Fatalf("copy %s (run inside nix develop): %v", p.src, err)
+	}
+	return dir
+}
+
+// The two packages put all deliverables directly under bin. Do not compare
+// Bazel's link parameter files, workspace-specific runfiles or depfiles.
+type fingerprint struct {
+	hash [32]byte
+	exec os.FileMode
+}
+
+func (p project) products(t testing.TB, root string) map[string]fingerprint {
+	t.Helper()
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	files := map[string]fingerprint{}
+	for _, entry := range entries {
+		name := entry.Name()
+		if entry.IsDir() || strings.HasSuffix(name, ".params") || strings.HasSuffix(name, ".repo_mapping") || strings.HasSuffix(name, ".runfiles_manifest") {
+			continue
+		}
+		info, err := entry.Info()
+		if err != nil || !info.Mode().IsRegular() {
+			t.Fatalf("%s: expected regular file: %v", name, err)
+		}
+		data, err := os.ReadFile(filepath.Join(root, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		files[name] = fingerprint{sha256.Sum256(data), info.Mode() & 0111}
+	}
+	if len(files) != p.count {
+		t.Fatalf("%s: got %d artifacts, want %d: %v", p.name, len(files), p.count, entries)
+	}
+	return files
+}
+
+func compareProducts(t testing.TB, want, got map[string]fingerprint) {
+	t.Helper()
+	for file, ref := range want {
+		if actual, ok := got[file]; !ok || actual != ref {
+			t.Fatalf("%s differs: want %x, got %x", file, ref.hash, actual.hash)
+		}
+	}
+}
+
+func TestUpstream(t *testing.T) {
+	s := setup(t)
+	for _, p := range upstreamProjects {
+		t.Run(p.name, func(t *testing.T) {
+			ref := s.bazel(t, p.checkout(t), append([]string{"--dynamic_mode=off"}, p.targets...)...)
+			want := p.products(t, ref)
+			cacheDir := t.TempDir()
+			for _, warm := range []bool{false, true} {
+				dir := p.checkout(t)
+				st := s.build(t, dir, cacheDir, p.targets...)
+				if st.Hit != warm || (warm && (st.Executed != 0 || st.Restored == 0)) {
+					t.Fatalf("warm=%v: %+v", warm, st)
+				}
+				compareProducts(t, want, p.products(t, filepath.Join(dir, "fazel-bin")))
+				t.Logf("%d artifacts match Bazel; executed=%d restored=%d", len(want), st.Executed, st.Restored)
+				if !warm {
+					continue
+				}
+				if p.src == "RE2_SRC" {
+					log := run(t, dir, s.binary, "test", "--cache-dir", cacheDir, "//:re2_test")
+					if !strings.HasSuffix(strings.TrimSpace(string(log)), "PASS") {
+						t.Fatalf("RE2 failed: %s", log)
+					}
+				} else {
+					encoded := run(t, dir, s.binary, "run", "--cache-dir", cacheDir, "//:brotli", "--", "-c", "LICENSE")
+					expected := run(t, dir, filepath.Join(ref, "brotli"), "-c", "LICENSE")
+					if !bytes.Equal(encoded, expected) || len(encoded) == 0 {
+						t.Fatal("compressed output differs")
+					}
+				}
+			}
+		})
+	}
+}
+
+func BenchmarkUpstream(b *testing.B) {
+	s := setup(b)
+	install := b.TempDir()
+	// Exclude one-time unpacking of Bazel itself from both cold and warm.
+	run(b, s.repo, "bazel", "--batch", "--nohome_rc", "--output_user_root="+install, "version")
+	type sample struct{ faz, baz []time.Duration }
+	results := make([][2]sample, len(upstreamProjects))
+	for b.Loop() {
+		for i, p := range upstreamProjects {
+			bazelCache, fazelCache := b.TempDir(), b.TempDir()
+			var want map[string]fingerprint
+			for tier := range 2 {
+				row := &results[i][tier]
+				tools := []string{"bazel", "fazel"}
+				if len(row.baz)%2 == 1 {
+					slices.Reverse(tools)
+				}
+				for _, tool := range tools {
+					dir := p.checkout(b)
+					program := s.binary
+					args := append([]string{"build", "--stats", "--cache-dir=" + fazelCache}, p.targets...)
+					if tool == "bazel" {
+						program = "bazel"
+						args = append(bazelArgs(install, true, "--dynamic_mode=off", "--disk_cache="+bazelCache), p.targets...)
+					}
+					cmd := exec.CommandContext(b.Context(), program, args...)
+					cmd.Dir = dir
+					start := time.Now()
+					log, err := cmd.CombinedOutput()
+					elapsed := time.Since(start)
+					if err != nil {
+						b.Fatalf("%s: %v\n%s", cmd, err, log)
+					}
+					if tool == "bazel" {
+						disk := bytes.Contains(log, []byte("disk cache hit"))
+						local := bytes.Contains(log, []byte(" local."))
+						if disk != (tier == 1) || local != (tier == 0) {
+							b.Fatalf("unexpected Bazel action summary: %s", log)
+						}
+						row.baz = append(row.baz, elapsed)
+					} else {
+						var st stats
+						if json.Unmarshal(log, &st) != nil || st.Hit != (tier == 1) || (st.Executed == 0) != (tier == 1) || (st.Restored > 0) != (tier == 1) {
+							b.Fatalf("unexpected Fazel action summary: %s", log)
+						}
+						row.faz = append(row.faz, elapsed)
+					}
+					got := p.products(b, filepath.Join(dir, tool+"-bin"))
+					if want == nil {
+						want = got
+					} else if !reflect.DeepEqual(want, got) {
+						compareProducts(b, want, got)
+					}
+					b.Logf("%s tier=%d %s %s: %d artifacts", p.name, tier, tool, elapsed, len(got))
+				}
+			}
+		}
+	}
+	var report strings.Builder
+	fmt.Fprintf(&report, `# Full C and C++ package benchmarks
+
+%s UTC. Median seconds over %d runs per tool and cache state. Each CLI invocation
+uses a fresh copy of the unmodified sources pinned in [flake.lock](flake.lock).
+The harness checks SHA-256 and executable bits for all listed products after every build.
+
+| Package | Products | Cache | Fazel (s) | Bazel (s) | Bazel / Fazel |
+| --- | ---: | --- | ---: | ---: | ---: |
+`, time.Now().UTC().Format("2006-01-02 15:04"), len(results[0][0].faz))
+	median := func(v []time.Duration) float64 {
+		slices.Sort(v)
+		return (v[(len(v)-1)/2] + v[len(v)/2]).Seconds() / 2
+	}
+	for i, p := range upstreamProjects {
+		for tier, cacheName := range []string{"Cold", "Warm disk"} {
+			row := results[i][tier]
+			faz, baz := median(row.faz), median(row.baz)
+			fmt.Fprintf(&report, "| %s | %d | %s | %.3f | %.3f | %.2f× |\n", p.name, p.count, cacheName, faz, baz, baz/faz)
+		}
+	}
+	report.WriteString(`
+- RE2: the full root package (//:all), including 20 test binaries, the benchmark
+  executable and four libraries in both static and shared form.
+- Brotli: the CLI and all four C library targets, including one header-only
+  library. The release's separate dictionary filegroup references a missing
+  dictionary.bin and is excluded from both builds.
+- Both tools use the pinned Nix GCC toolchain. Bazel 7.6.0 uses batch mode,
+  local execution, static dependency linking (--dynamic_mode=off) and a new
+  output base. Bazel itself is pre-extracted. Rule archives are available offline.
+- Each round uses new disk caches for cold builds. Warm builds reuse only
+  the respective tool's disk cache. Tool order alternates across rounds.
+  Timing includes analysis, compilation, linking and writing outputs, but
+  excludes source copying, artifact checks and running the test binaries.
+`)
+	saveReport(b, report.String())
+}

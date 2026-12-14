@@ -65,6 +65,7 @@ func bazelArgs(root string, batch bool, flags ...string) []string {
 		args = append(args, "--batch")
 	}
 	args = append(args, "build", "--noenable_bzlmod", "--spawn_strategy=local",
+		"--distdir="+os.Getenv("BAZEL_DISTDIR"), "--repository_disable_download",
 		"--action_env=PATH="+os.Getenv("FAZEL_TOOL_PATH"), "--remote_download_outputs=all")
 	return append(args, flags...)
 }
@@ -196,6 +197,8 @@ func writeReport(b *testing.B, cases []*scenario, actions int) {
 	n := len(cases[0].bazelTimes)
 	var report strings.Builder
 	fmt.Fprintf(&report, `# Fazel vs. Bazel
+
+See [compiled package results](UPSTREAM_BENCHMARKS.md) for full RE2 and Brotli builds.
 
 ## Compatibility suite
 

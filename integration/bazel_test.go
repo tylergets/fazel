@@ -63,12 +63,7 @@ func (s suite) checkout(t testing.TB) string {
 
 func (s suite) bazel(t *testing.T, dir string, targets ...string) string {
 	t.Helper()
-	args := []string{
-		"--batch", "--nohome_rc", "--output_user_root=" + t.TempDir(),
-		"build", "--noenable_bzlmod", "--spawn_strategy=local",
-		"--action_env=PATH=" + os.Getenv("FAZEL_TOOL_PATH"),
-	}
-	run(t, dir, "bazel", append(args, targets...)...)
+	run(t, dir, "bazel", bazelArgs(t.TempDir(), true, targets...)...)
 	root, err := filepath.EvalSymlinks(filepath.Join(dir, "bazel-bin"))
 	if err != nil {
 		t.Fatal(err)

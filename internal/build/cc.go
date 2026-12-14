@@ -26,6 +26,16 @@ func (c *ccAttrs) params() []any {
 type ccInfo struct {
 	headers, flags, objects, linkopts []string
 	deps                              []*ccInfo
+	outputs                           []action
+}
+
+// A binary links the original objects, so producing a library's standalone
+// .a and .so is necessary only when something requests those files.
+func (a *analyzer) materialize(t target) {
+	if t.cc != nil {
+		a.graph.Actions = append(a.graph.Actions, t.cc.outputs...)
+		t.cc.outputs = nil
+	}
 }
 
 // Reverse postorder gives dependents before dependencies, even in diamonds.
@@ -128,19 +138,36 @@ func (a *analyzer) compile(l label, r *rule, srcs, hdrs []string) (target, error
 			archive := binPrefix + path.Join(l.pkg, "lib"+l.name+".a")
 			t.files = []string{archive}
 			args := append([]string{"ar", "rcsD", archive}, info.objects...)
-			a.graph.Actions = append(a.graph.Actions, action{Inputs: info.objects, Outputs: t.files, Args: args})
+			info.outputs = append(info.outputs, action{Inputs: info.objects, Outputs: []string{archive}, Args: args})
+			if opts.linkstatic == nil || !opts.linkstatic.Truth() {
+				shared := binPrefix + path.Join(l.pkg, "lib"+l.name+".so")
+				t.files = append(t.files, shared)
+				info.outputs = append(info.outputs, a.link(shared, info, true))
+			}
 		}
 		return t, nil
 	}
 	bin := binPrefix + path.Join(l.pkg, l.name)
-	args := []string{"gcc", "-o", bin}
+	a.graph.Actions = append(a.graph.Actions, a.link(bin, info, false))
+	return target{files: []string{bin}, programs: []string{bin}}, nil
+}
+
+func (a *analyzer) link(bin string, info *ccInfo, shared bool) action {
+	args := []string{"gcc"}
+	if shared {
+		args = append(args, "-shared")
+	}
+	args = append(args, "-o", bin)
 	if a.opts.Mode != "dbg" {
 		args = append(args, "-Wl,-S")
 	}
 	args = append(args, "-fuse-ld=gold", "-Wl,-no-as-needed", "-Wl,-z,relro,-z,now", "-pass-exit-codes")
 	args = append(args, info.objects...)
 	objects := slices.Clone(info.objects)
-	order := info.linkOrder()
+	var order []*ccInfo
+	if !shared {
+		order = info.linkOrder()
+	}
 	for _, dep := range order {
 		if len(dep.objects) == 0 {
 			continue
@@ -155,6 +182,5 @@ func (a *analyzer) compile(l label, r *rule, srcs, hdrs []string) (target, error
 		args = append(args, dep.linkopts...)
 	}
 	args = append(args, "-Wl,--push-state,-as-needed", "-lstdc++", "-Wl,--pop-state", "-Wl,--push-state,-as-needed", "-lm", "-Wl,--pop-state")
-	a.graph.Actions = append(a.graph.Actions, action{Inputs: objects, Outputs: []string{bin}, Args: args})
-	return target{files: []string{bin}, programs: []string{bin}}, nil
+	return action{Inputs: objects, Outputs: []string{bin}, Args: args}
 }
