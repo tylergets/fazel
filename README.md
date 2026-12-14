@@ -93,7 +93,7 @@ This graph needs `flag_alias`, so the oracle is Bazel 9.3.3. Both variants
 compare 18 outputs cold, in a fresh workspace and on an empty HTTP cache
 worker.
 
-The [npm import fixture](integration/npm.nix) uses the upstream `npm_import`
+The [npm import benchmark](benchmarks/NPM_BENCHMARKS.md) uses upstream `npm_import`
 extension tags for all 51 distinct Linux x86-64 glibc packages in the same
 lockfile. It compares 51 tarballs, 51 extracted manifests and the generated
 Vitest `package_json.bzl`. Changing `@vitest/pretty-format` from 3.2.7 to
