@@ -800,7 +800,7 @@ Toolchains can expose thousands of optional files. For SDKs extracted by
 repository rules, Fazel hashes just the files needed by requested outputs,
 actions and runtime trees.
 
-Single-output actions stream local cache hits of 64 KiB or more through
+Single-file actions stream local cache hits of 64 KiB or more through
 reusable buffers. Cache writes and HTTP transfers use a 1 MiB streaming
 threshold. An existing file can stay
 in place if its mode, size and checksum match. The HTTP server accepts
@@ -808,6 +808,12 @@ records up to 4 GiB including the checksum, verifies uploads as they arrive
 and publishes them atomically. Cache format `v3` hashes the payload first
 and appends the lookup key to the same hash state. Upgrade the server and
 clients together. Older entries remain on disk but won't hit.
+
+Directory outputs use one record per tree, ordered by relative path. Fazel
+sizes the record before reading the files and computes its downstream digest
+and cache checksum in one pass. Restoration builds a fresh directory and
+swaps it into place atomically on Linux, removing stale members. Relative
+links are separate outputs and keep their original spelling in runfiles.
 
 Java compilation uses Turbine header JARs as inputs to dependent compilers.
 The [Java library test](integration/java_test.go) edits a generated method

@@ -10,8 +10,8 @@ import (
 	"sync"
 )
 
-// Output describes one raw (unframed) action output. When needed, Digest
-// receives the content hash used by downstream actions.
+// Output describes one action payload. Leave Path empty for an encoded
+// tree: return the bytes and compute Digest without streaming to a file.
 type Output struct {
 	Path   string
 	Mode   os.FileMode
@@ -30,11 +30,11 @@ func (s Store) local(key string, dest *Output) ([]byte, bool) {
 	}
 	// Even medium-sized objects benefit from computing the intermediate
 	// digest and record checksum together when restoring a local build.
-	if dest != nil && info.Size()-sha256.Size >= 64<<10 {
+	if dest != nil && dest.Path != "" && info.Size()-sha256.Size >= 64<<10 {
 		return nil, dest.restore(f, key, info.Size()-sha256.Size)
 	}
 	data := make([]byte, info.Size())
-	if _, err := io.ReadFull(f, data); err != nil || !valid(key, data) {
+	if _, err := io.ReadFull(f, data); err != nil || !valid(key, data, dest) {
 		return nil, false
 	}
 	return data[sha256.Size:], true

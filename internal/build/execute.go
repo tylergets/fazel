@@ -118,19 +118,22 @@ func (e *executor) execute(ctx context.Context, a *action, stageJobs int) (bool,
 	if a.Link != 0 || a.LinkTarget != "" {
 		return e.publishLink(a, key, store)
 	}
+	var dest *cache.Output
 	if key != "" {
-		var dest *cache.Output
-		if e.local && len(a.Outputs) == 1 && !a.Directory {
+		if (e.local || a.Directory) && len(a.Outputs) == 1 {
 			name := a.Outputs[0]
 			out := e.files[name]
-			dest = &cache.Output{Path: outputPath(name), Mode: out.mode}
+			dest = &cache.Output{}
+			if !a.Directory {
+				dest.Path, dest.Mode = outputPath(name), out.mode
+			}
 			if len(out.producer.children) != 0 {
 				dest.Digest = &out.digest
 			}
 		}
 		if data, ok := store.GetOutput(key, dest); ok {
 			if a.Directory {
-				return true, e.publishTree(a.Outputs[0], data)
+				return true, e.publishTree(a.Outputs[0], data, true)
 			}
 			if data == nil {
 				return true, nil // streamed directly to the output path
@@ -138,6 +141,10 @@ func (e *executor) execute(ctx context.Context, a *action, stageJobs int) (bool,
 			if files := decodeOutputs(data, len(a.Outputs)); files != nil {
 				return true, e.publish(a, files, "")
 			}
+		}
+		if dest != nil && dest.Digest != nil {
+			// Verification can fail after hashing a partial or corrupt record.
+			*dest.Digest = ""
 		}
 	}
 	// A terminal write needs neither a shell nor a private execution tree.
@@ -192,10 +199,10 @@ func (e *executor) execute(ctx context.Context, a *action, stageJobs int) (bool,
 		if err != nil {
 			return false, err
 		}
-		if key != "" {
-			store.Put(key, data)
+		if dest != nil {
+			store.PutWithDigest(key, data, dest.Digest)
 		}
-		return false, e.publishTree(name, data)
+		return false, e.publishTree(name, data, false)
 	}
 	if manifest != "" {
 		mask, err := a.dependencies(dir)
@@ -463,7 +470,9 @@ func (e *executor) publish(a *action, files [][]byte, dir string) error {
 		// Only downstream actions need an input digest. Local misses already
 		// have the file in the execution tree and never need the bytes again.
 		if len(out.producer.children) > 0 {
-			out.digest = cache.Digest(data)
+			if out.digest == "" {
+				out.digest = cache.Digest(data)
+			}
 			if !e.local {
 				out.data = data
 			}

@@ -3,6 +3,7 @@ package build
 import (
 	"encoding/binary"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -21,33 +22,67 @@ func packTree(dir string) ([]byte, error) {
 	if !info.IsDir() {
 		return nil, fmt.Errorf("expected directory output %s", dir)
 	}
-	var data []byte
+	// Size the payload once. npm trees can have several multi-megabyte
+	// bundles mixed with hundreds of tiny declarations; append growth
+	// would repeatedly copy all preceding bundles.
+	type member struct {
+		name string
+		size int64
+	}
+	var members []member
+	var total int64
 	root := os.DirFS(dir)
 	err = fs.WalkDir(root, ".", func(name string, entry fs.DirEntry, err error) error {
 		if err != nil || name == "." {
 			return err
 		}
-		data = binary.AppendUvarint(data, uint64(len(name)))
-		data = append(data, name...)
-		if entry.IsDir() {
-			data = append(data, 0)
-			return nil
+		var size int64
+		if !entry.IsDir() {
+			info, err := entry.Info()
+			if err != nil {
+				return err
+			}
+			if !info.Mode().IsRegular() {
+				return fmt.Errorf("unsupported directory output member %s", name)
+			}
+			size = info.Size() + 1
 		}
-		if !entry.Type().IsRegular() {
-			return fmt.Errorf("unsupported directory output member %s", name)
-		}
-		content, err := fs.ReadFile(root, name)
-		if err != nil {
-			return err
-		}
-		if err := os.Chmod(filepath.Join(dir, name), 0555); err != nil {
-			return err
-		}
-		data = binary.AppendUvarint(data, uint64(len(content))+1)
-		data = append(data, content...)
+		members = append(members, member{name, size})
+		total += int64(len(name)+2*binary.MaxVarintLen64) + size
 		return nil
 	})
-	return data, err
+	if err != nil {
+		return nil, err
+	}
+	data := make([]byte, 0, total)
+	for _, m := range members {
+		data = binary.AppendUvarint(data, uint64(len(m.name)))
+		data = append(data, m.name...)
+		data = binary.AppendUvarint(data, uint64(m.size))
+		if m.size == 0 {
+			continue
+		}
+		f, err := os.Open(filepath.Join(dir, m.name))
+		if err != nil {
+			return nil, err
+		}
+		// Include one spare byte to reject a file that grew after stat.
+		start := len(data)
+		data = data[:start+int(m.size)]
+		n, err := io.ReadFull(f, data[start:])
+		if err == io.ErrUnexpectedEOF || err == io.EOF {
+			err = f.Chmod(0555)
+		}
+		f.Close()
+		if err != nil {
+			return nil, err
+		}
+		if int64(n) != m.size-1 {
+			return nil, fmt.Errorf("directory member %s changed during capture", m.name)
+		}
+		data = data[:start+n]
+	}
+	return data, nil
 }
 
 // Restore only into a new directory. No member can be a link or replace
@@ -94,12 +129,16 @@ func unpackTree(dir string, data []byte) error {
 	return nil
 }
 
-func (e *executor) publishTree(name string, data []byte) error {
+func (e *executor) publishTree(name string, data []byte, hit bool) error {
 	out := e.files[name]
 	if len(out.producer.children) > 0 {
 		out.mode = os.ModeDir | 0555
-		out.digest = cache.Digest(data)
-		out.data = data
+		if out.digest == "" {
+			out.digest = cache.Digest(data)
+		}
+		if hit || !e.local {
+			out.data = data
+		}
 	}
 	dest := outputPath(name)
 	parent := filepath.Dir(dest)

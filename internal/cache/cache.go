@@ -54,14 +54,24 @@ func bindKey(h hash.Hash, key string) []byte {
 	return h.Sum(nil)
 }
 
-func checksum(key string, data []byte) []byte {
+func checksum(key string, data []byte, digest *string) []byte {
 	h := sha256.New()
 	h.Write(data)
+	if digest != nil {
+		*digest = hex.EncodeToString(h.Sum(nil))
+	}
 	return bindKey(h, key)
 }
 
-func valid(key string, entry []byte) bool {
-	return len(entry) >= sha256.Size && bytes.Equal(entry[:sha256.Size], checksum(key, entry[sha256.Size:]))
+func valid(key string, entry []byte, dest *Output) bool {
+	if len(entry) < sha256.Size {
+		return false
+	}
+	var digest *string
+	if dest != nil {
+		digest = dest.Digest
+	}
+	return bytes.Equal(entry[:sha256.Size], checksum(key, entry[sha256.Size:], digest))
 }
 
 // A transfer can take longer than the connection deadline for a large
@@ -110,7 +120,7 @@ func (s Store) GetOutput(key string, dest *Output) ([]byte, bool) {
 	}
 	data := make([]byte, resp.ContentLength)
 	_, err = io.ReadFull(resp.Body, data)
-	if err != nil || !valid(key, data) {
+	if err != nil || !valid(key, data, dest) {
 		return nil, false
 	}
 	_ = WriteFile(s.path(key), data, 0600)
@@ -118,7 +128,13 @@ func (s Store) GetOutput(key string, dest *Output) ([]byte, bool) {
 }
 
 func (s Store) Put(key string, data []byte) {
-	sum := checksum(key, data)
+	s.PutWithDigest(key, data, nil)
+}
+
+// PutWithDigest also returns the payload's digest before binding the record
+// to its action key, avoiding a second pass over large intermediates.
+func (s Store) PutWithDigest(key string, data []byte, digest *string) {
+	sum := checksum(key, data, digest)
 	if err := writeAtomic(s.path(key), 0600, func(f *os.File) error {
 		if len(data) < 4096 {
 			_, err := f.Write(append(sum, data...))
@@ -231,7 +247,7 @@ func (s Store) Handler() http.Handler {
 			var err error
 			if r.ContentLength >= 0 && r.ContentLength < 4096 {
 				data := make([]byte, r.ContentLength)
-				if _, err = io.ReadFull(r.Body, data); err != nil || !valid(key, data) {
+				if _, err = io.ReadFull(r.Body, data); err != nil || !valid(key, data, nil) {
 					err = errInvalidRecord
 				} else {
 					err = WriteFile(s.path(key), data, 0600)
