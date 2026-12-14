@@ -313,6 +313,21 @@ All three produced identical files. These are single samples.
 Run `nix develop -c python3 scripts/benchmark_staging.py --rounds 3` to
 compare isolated and shared staging, then measure deferred cleanup separately.
 
+The [recursive discovery benchmark](integration/discovery_test.go) builds
+`//...` across 128 packages and 4,096 non-package leaf directories. Fazel
+now scans directories with up to eight workers and skips probing for missing
+BUILD files. Over seven alternating rounds with eight jobs, all 128 products
+matched Bazel. Timings exclude creating the Git worktrees.
+
+| Workspace and cache | Analysis before → after | Wall time before → after |
+| --- | ---: | ---: |
+| Fresh, cold | 79.70 → 13.96 ms | 116.4 → 51.83 ms |
+| Fresh, warm disk | 75.45 → 11.83 ms | 86.63 → 24.53 ms |
+| Unchanged, warm disk | 59.32 → 9.79 ms | 63.57 → 13.01 ms |
+
+To reproduce at `5ea34dd`, set `FAZEL_BENCHMARK_BASELINE` to the absolute
+path of a binary from `5a890c0` and run `BenchmarkDiscovery` below.
+
 The [memory benchmark](integration/memory_test.go) builds 128 files of 2 MiB
 and feeds them into a final action. Streaming large outputs reduced peak
 memory in all three scenarios. These are medians over five alternating
@@ -416,6 +431,8 @@ registry metadata and patches, extension code, repository tool contents
 and declared `repository_rule(environ = …)` values. Generated repositories
 travel with the analysis graph. A fresh worker can restore their files
 from the HTTP cache without running the extension or its tools again.
+Recursive patterns and globs skip directory prefixes listed in the main
+workspace’s `.bazelignore`. Editing it invalidates cached analysis.
 Within each request, packages that load the same macro reuse its compiled
 Starlark program. Globs share directory listings and skip unrelated subtrees.
 
@@ -484,6 +501,7 @@ nix develop -c go test -count=1 -v ./...          # Run tests with verbose outpu
 ./scripts/benchmark.sh --extensions 3             # Tagged module extensions and Python tools
 nix develop -c go test -run '^$' -bench '^BenchmarkMemory$' -benchtime=5x ./integration
 nix develop -c go test -run '^$' -bench '^BenchmarkSources$' -benchtime=5x ./integration
+nix develop -c go test -run '^$' -bench '^BenchmarkDiscovery$' -benchtime=7x ./integration
 ```
 
 The regular suite uses a two-department catalog with 201 rules. The benchmark
