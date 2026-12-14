@@ -295,7 +295,12 @@ func (r *resolver) declarations(m *module, repo, filename string, data []byte) e
 			if err := unpack(key, &name, "path", &dir); err != nil {
 				return nil, err
 			}
-			if dir == "" || !validRepo(name) || repo != "" {
+			// Only the root module controls overrides. Dependencies may
+			// refer to development checkouts absent from their releases.
+			if repo != "" {
+				return starlark.None, nil
+			}
+			if dir == "" || !validRepo(name) {
 				return nil, fmt.Errorf("invalid local repository @%s", name)
 			}
 			if key == "name" {

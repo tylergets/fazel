@@ -142,7 +142,14 @@ func TestSingleVersionOverride(t *testing.T) {
 	add("shared", "1.0", "", map[string]string{
 		"BUILD": `exports_files(["value"])`, "value": "pinned\n",
 	})
-	const deps = "bazel_dep(name=\"shared\", version=\"3.0\")\n# end\n"
+	// aspect_bazel_lib 2.22.5 overrides its own external_test_repo. Neither
+	// that dev-only checkout nor an override of a real dep applies here.
+	const deps = `bazel_dep(name="shared", version="3.0")
+# end
+bazel_dep(name="external_test_repo", version="0.0.0", dev_dependency=True)
+local_path_override(module_name="external_test_repo", path="./lib/tests/external_test_repo")
+local_path_override(module_name="shared", path="./unused")
+`
 	add("bridge", "0.9", deps, nil)
 	// Neither requested version of shared exists. The root pin must take
 	// effect before reading metadata, even through an aliased transitive dep.
