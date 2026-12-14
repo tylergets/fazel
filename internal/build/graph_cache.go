@@ -16,6 +16,7 @@ type graphRecord struct {
 	Words          []string                  `json:",omitempty"`
 	Commands       map[int][]byte            `json:",omitempty"`
 	HeaderSets     [][]byte                  `json:",omitempty"`
+	HeaderDigests  []string                  `json:",omitempty"`
 	VirtualHeaders map[int]map[string]string `json:",omitempty"`
 	CompileHeaders map[int]int               `json:",omitempty"`
 	Literals       [][2]int                  `json:",omitempty"` // action index, byte count
@@ -96,6 +97,7 @@ func encodeGraph(g graph) ([]byte, error) {
 		}
 		record.CompileHeaders[i] = len(record.HeaderSets)
 		record.HeaderSets = append(record.HeaderSets, buf)
+		record.HeaderDigests = append(record.HeaderDigests, headers.digest)
 	}
 	data, err := json.Marshal(record)
 	if err != nil || rawSize == 0 {
@@ -155,12 +157,17 @@ func decodeGraph(data []byte) (graph, bool) {
 		record.Actions[i].Args = words[count:]
 	}
 	sets := make([]*compileHeaders, len(record.HeaderSets))
+	if len(record.HeaderDigests) != len(sets) {
+		return graph{}, false
+	}
 	for i, buf := range record.HeaderSets {
 		inputs := unpack(buf)
-		if len(inputs) == 0 {
+		if len(inputs) == 0 || len(record.HeaderDigests[i]) != 64 {
 			return graph{}, false
 		}
-		sets[i] = newCompileHeaders(inputs, record.VirtualHeaders[i])
+		// The graph checksum covers both the ordered paths and the digest.
+		// Avoid JSON encoding and hashing the expanded header paths again.
+		sets[i] = &compileHeaders{names: inputs, virtual: record.VirtualHeaders[i], digest: record.HeaderDigests[i]}
 	}
 	for i := range record.Actions {
 		a := &record.Actions[i]

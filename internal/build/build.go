@@ -210,7 +210,8 @@ func (e *executor) schedule(actions []action, jobs int, stats *Stats) error {
 			ready <- t
 		}
 	}
-	queueCompiles(ready, compiles, jobs)
+	sortCompiles(compiles, jobs)
+	var nextCompile atomic.Int64
 	ctx, cancel := context.WithCancelCause(context.Background())
 	defer cancel(nil)
 	var remaining atomic.Int64
@@ -218,28 +219,48 @@ func (e *executor) schedule(actions []action, jobs int, stats *Stats) error {
 	var workers sync.WaitGroup
 	for range min(jobs, len(tasks)) {
 		workers.Go(func() {
+			// A generator can release costly compiles while independent
+			// objects are queued. Leave the smaller objects to fill gaps.
+			more := len(compiles) != 0
 			for {
-				select {
-				case <-ctx.Done():
-					return
-				case t, ok := <-ready:
-					if !ok {
+				var t *task
+				if more {
+					select {
+					case <-ctx.Done():
 						return
-					}
-					hit, err := e.execute(ctx, t.a)
-					if err != nil {
-						cancel(fmt.Errorf("%s: %w", t.a.Outputs[0], err))
-						return
-					}
-					t.hit = hit
-					for _, child := range t.children {
-						if child.pending.Add(-1) == 0 {
-							ready <- child
+					case t = <-ready:
+					default:
+						i := int(nextCompile.Add(1) - 1)
+						if i < len(compiles) {
+							t = compiles[i].task
+						} else {
+							more = false
 						}
 					}
-					if remaining.Add(-1) == 0 {
-						close(ready)
+				}
+				if !more {
+					select {
+					case <-ctx.Done():
+						return
+					case t = <-ready:
 					}
+				}
+				if t == nil {
+					return
+				}
+				hit, err := e.execute(ctx, t.a)
+				if err != nil {
+					cancel(fmt.Errorf("%s: %w", t.a.Outputs[0], err))
+					return
+				}
+				t.hit = hit
+				for _, child := range t.children {
+					if child.pending.Add(-1) == 0 {
+						ready <- child
+					}
+				}
+				if remaining.Add(-1) == 0 {
+					close(ready)
 				}
 			}
 		})

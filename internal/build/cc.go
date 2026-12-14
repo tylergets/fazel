@@ -60,14 +60,11 @@ func (e *executor) compileWeight(a *action) int {
 	return size + 256*len(a.headers.names)
 }
 
-func queueCompiles(ready chan<- *task, compiles []compileTask, jobs int) {
+func sortCompiles(compiles []compileTask, jobs int) {
 	if len(compiles) > jobs {
 		slices.SortStableFunc(compiles, func(a, b compileTask) int {
 			return cmp.Compare(b.weight, a.weight)
 		})
-	}
-	for _, c := range compiles {
-		ready <- c.task
 	}
 }
 
