@@ -64,6 +64,12 @@ var runtimeProject = project{"Bazel executable and test rules b3cd192", "MODULE_
 
 var variablesProject = project{"Bazel Make variables b3cd192", "VARIABLES_SRC", []string{"//testapp:all"}, 10}
 
+var transitionsProject = project{"Bazel configuration transitions b3cd192", "MODULE_TRANSITIONS_SRC", []string{
+	"//cc_binary_selectable_copts:app_with_feature1", "//cc_binary_selectable_copts:app_with_feature2",
+	"//cc_test:my-test", "//transition_on_native_flag:all", "//multi_arch_binary:foo",
+	"//attaching_transitions_to_rules:tee", "//read_attr_in_transition:do-transition", "//read_attr_in_transition:dont-do-transition",
+}, 11}
+
 var filtersProject = project{"Bazel shell generators b3cd192", "MODULE_FILTERS_SRC",
 	[]string{"//computed_dependencies:hash", "//computed_dependencies:hash_no_space", "//computed_dependencies:hash_no_comments", "//actions_run:sh"}, 9}
 
@@ -107,7 +113,7 @@ func (p project) buildArgs() []string {
 
 func (p project) bazelTargets() []string {
 	args := []string{"--dynamic_mode=off"}
-	if p.src == "EXAMPLES_SRC" || p.name == runtimeProject.name {
+	if p.src == "EXAMPLES_SRC" || p.name == runtimeProject.name || p.src == transitionsProject.src {
 		args = append(args, "--shell_executable="+os.Getenv("EXAMPLES_SHELL"))
 	}
 	if p.usesPython() {
@@ -168,8 +174,8 @@ func (p project) products(t testing.TB, root string) map[string]fingerprint {
 	t.Helper()
 	workspace := filepath.Dir(root)
 	files := p.scan(t, root, workspace)
-	if p.compareExec() {
-		// Keep the complete exec configuration name in the comparison.
+	if p.compareExec() || p.src == transitionsProject.src {
+		// Keep complete configuration names, including option fingerprints.
 		// Bazel's bin symlink points into bazel-out/<target config>/bin.
 		out := filepath.Join(filepath.Dir(root), "fazel-out")
 		if filepath.Base(root) != "fazel-bin" {
@@ -179,13 +185,19 @@ func (p project) products(t testing.TB, root string) map[string]fingerprint {
 			}
 			out = filepath.Dir(filepath.Dir(real))
 		}
-		dirs, err := filepath.Glob(filepath.Join(out, "*-exec-*", "bin"))
-		if err != nil || len(dirs) != 1 {
-			t.Fatalf("%s: expected one exec tree, got %v: %v", p.name, dirs, err)
+		pattern, count := "*-exec-*", 1
+		if p.src == transitionsProject.src {
+			pattern, count = "*-ST-*", 3
 		}
-		config := filepath.Base(filepath.Dir(dirs[0]))
-		for name, product := range p.scan(t, dirs[0], workspace) {
-			files[filepath.Join("exec", config, "bin", name)] = product
+		dirs, err := filepath.Glob(filepath.Join(out, pattern, "bin"))
+		if err != nil || len(dirs) != count {
+			t.Fatalf("%s: expected %d configured trees, got %v: %v", p.name, count, dirs, err)
+		}
+		for _, dir := range dirs {
+			config := filepath.Base(filepath.Dir(dir))
+			for name, product := range p.scan(t, dir, workspace) {
+				files[filepath.Join("bazel-out", config, "bin", name)] = product
+			}
 		}
 	}
 	if len(files) != p.count {
@@ -304,7 +316,7 @@ func TestUpstream(t *testing.T) {
 	s := setup(t)
 	t.Setenv("USE_BAZEL_VERSION", "7.6.0")
 	t.Setenv("MY_SHELL_BIN_PATH", os.Getenv("BAZEL_SH"))
-	projects := append(slices.Clone(upstreamProjects), registryProject, generatorProject, providersProject, loggingProject, runtimeProject, variablesProject, filtersProject, wrappersProject, sqliteProject)
+	projects := append(slices.Clone(upstreamProjects), registryProject, generatorProject, providersProject, loggingProject, runtimeProject, variablesProject, filtersProject, wrappersProject, sqliteProject, transitionsProject)
 	for _, p := range append(projects, extensionProjects...) {
 		t.Run(p.name, func(t *testing.T) {
 			oracle := p.checkout(t)
@@ -323,6 +335,28 @@ func TestUpstream(t *testing.T) {
 					continue
 				}
 				switch p.src {
+				case "MODULE_TRANSITIONS_SRC":
+					for _, name := range []string{"app_with_feature1", "app_with_feature2"} {
+						want := run(t, oracle, filepath.Join(ref, "cc_binary_selectable_copts", name))
+						got := run(t, dir, s.binary, "run", "--cache-dir", cacheDir, "//cc_binary_selectable_copts:"+name)
+						if !bytes.Equal(want, got) {
+							t.Fatalf("%s: Bazel %q, Fazel %q", name, want, got)
+						}
+					}
+					got := run(t, dir, s.binary, "test", "--cache-dir", cacheDir, "//cc_test:my-test")
+					if !bytes.Contains(got, []byte("MYTEST ARGV[1]: x\nMYTEST ARGV[2]: y\nMYTEST ARGV[3]: z\nMYTEST ARGV[4]: new arg\n")) || bytes.Contains(got, []byte("ARGV[5]")) {
+						t.Fatalf("unexpected transitioned test arguments: %s", got)
+					}
+					for target, reason := range map[string]string{
+						"//read_attr_in_transition:will-break":                     "do_transition",
+						"//cc_binary_selectable_copts:app_forgets_to_set_features": "You must explicitly set which features you want!",
+					} {
+						cmd := exec.CommandContext(t.Context(), s.binary, "build", "--cache-dir", cacheDir, target)
+						cmd.Dir = dir
+						if log, err := cmd.CombinedOutput(); err == nil || !bytes.Contains(log, []byte(reason)) {
+							t.Fatalf("%s: expected failure mentioning %q: %v %s", target, reason, err, log)
+						}
+					}
 				case "MODULE_FILTERS_SRC":
 					// Change just the source, leaving the shell tools cached.
 					// Both links must be staged in the new execution tree.
@@ -497,6 +531,18 @@ func BenchmarkRegistry(b *testing.B) {
 
 func BenchmarkLogging(b *testing.B) {
 	benchmarkProjects(b, []project{loggingProject}, loggingScope)
+}
+
+func BenchmarkTransitions(b *testing.B) {
+	benchmarkProjects(b, []project{transitionsProject}, `- Build ten targets from six packages in the original bazelbuild/examples
+  configurations workspace. Skylib 1.7.1 supplies the build setting rules.
+  The CPU and provider examples run during analysis and produce no files.
+- Compare two wrapper binaries plus nine products in three transitioned
+  output trees, including their configuration fingerprints. A shared C++
+  library compiles twice with different feature defines. The test wrapper
+  transitions test_arg. Both tools use the pinned shell PATH for run_shell.
+  Running the binaries and test is outside the build timings.
+`)
 }
 
 func BenchmarkSQLite(b *testing.B) {

@@ -34,13 +34,17 @@ func executionBin(platform string) string {
 }
 
 func (a *analyzer) binPrefix() string {
+	if a.prefix != "" {
+		return a.prefix
+	}
 	if a == a.exec {
 		return a.graph.ExecPrefix
 	}
 	return a.opts.binPrefix()
 }
 
-// File.short_path, rootpath and runfiles strip either configuration.
+// File.short_path, rootpath and runfiles strip the producing configuration,
+// which may differ from the consumer's after a transition.
 func relativeFile(file, prefix string) (string, bool) {
 	if rel, ok := strings.CutPrefix(file, prefix); ok {
 		return rel, true
@@ -48,10 +52,11 @@ func relativeFile(file, prefix string) (string, bool) {
 	if !strings.HasPrefix(file, "bazel-out/") {
 		return file, false
 	}
-	if rel, ok := strings.CutPrefix(file, legacyExec); ok {
+	dir, rel, ok := strings.Cut(strings.TrimPrefix(file, "bazel-out/"), "/bin/")
+	if ok && validRepo(dir) {
 		return rel, true
 	}
-	return strings.CutPrefix(file, moduleExec)
+	return file, false
 }
 
 type action struct {
@@ -136,7 +141,7 @@ func (a *analyzer) materializeFiles(files []string) {
 	}
 }
 
-// Both configurations write to one topologically ordered graph and share
+// All configurations write to one topologically ordered graph and share
 // unconfigured repository, directory and compiled Starlark state.
 type analysisState struct {
 	pythonInterpreter string
@@ -148,6 +153,8 @@ type analysisState struct {
 	producers         map[string]*action // deferred outputs, including files passed through providers
 	graph             graph
 	exec              *analyzer
+	configs           map[string]*analyzer
+	evaluations       int
 }
 
 type analyzer struct {
@@ -157,6 +164,8 @@ type analyzer struct {
 	active   map[label]bool
 	selected map[label]starlark.Value
 	opts     Options
+	settings starlark.StringDict
+	prefix   string
 }
 
 func newAnalyzer(state *analysisState, opts Options) *analyzer {
@@ -350,7 +359,7 @@ func analyze(targets []string, store cache.Store, stats *Stats, opts Options) (g
 	if err != nil {
 		return graph{}, err
 	}
-	keyParts := []string{"graph-v25", opts.Mode, opts.Command, os.Getenv("FAZEL_SCRIPT_SHELL"), ignoreDigest}
+	keyParts := []string{"graph-v26", opts.Mode, opts.Command, os.Getenv("FAZEL_SCRIPT_SHELL"), ignoreDigest}
 	if len(opts.Cxxopts) > 0 {
 		keyParts = append(keyParts, cache.Key("cxxopt", opts.Cxxopts))
 	}
@@ -404,18 +413,10 @@ func analyze(targets []string, store cache.Store, stats *Stats, opts Options) (g
 	if opts.Command == "run" && len(a.graph.Programs) != 1 {
 		return graph{}, fmt.Errorf("run requires one executable")
 	}
-	if a.exec != nil {
+	if a.exec != nil || len(a.configs) > 1 {
 		a.graph.Sources = unique(a.graph.Sources)
 	}
-	for _, cfg := range []*analyzer{a, a.exec} {
-		if cfg != nil {
-			for _, f := range cfg.files {
-				if f.rules != nil {
-					stats.BuildEvaluations++
-				}
-			}
-		}
-	}
+	stats.BuildEvaluations = a.evaluations
 	data, err := encodeGraph(a.graph)
 	if err != nil {
 		return graph{}, err
@@ -437,6 +438,7 @@ func (a *analyzer) load(pkg string) (*packageFile, error) {
 			return nil, fmt.Errorf("package configuration cycle at //%s", pkg)
 		}
 		f.loading = true
+		a.evaluations++
 		f.rules, f.conditions, err = a.evaluate(pkg, f.name, f.data)
 		f.loading = false
 		if err != nil {
@@ -486,13 +488,33 @@ func (a *analyzer) resolve(l label, from string) (target, error) {
 	if from != l.pkg && (r == nil || !r.visible(l.pkg, from)) {
 		return target{}, fmt.Errorf("%s is not visible to //%s", l, from)
 	}
+	// Apply a rule transition exactly once on the incoming edge. Its own
+	// implementation and all outgoing attributes see the resulting settings.
+	if r != nil && r.custom != nil && r.custom.cfg != nil {
+		branches, err := a.transition(r.custom.cfg, r.custom.incoming, true)
+		if err != nil {
+			return target{}, fmt.Errorf("%s: %w", l, err)
+		}
+		if cfg := branches[0].cfg; cfg != a {
+			a = cfg
+			f, err = a.load(l.pkg)
+			if err != nil {
+				return target{}, err
+			}
+			r = f.rules[l.name]
+		}
+	}
 	if r != nil && r.name != l.name {
-		_, err := a.resolve(label{l.pkg, r.name}, from)
+		_, err := a.resolveConfigured(label{l.pkg, r.name}, r)
 		if err != nil {
 			return target{}, err
 		}
 		return target{files: []string{a.binPrefix() + path.Join(l.pkg, l.name)}}, nil
 	}
+	return a.resolveConfigured(l, r)
+}
+
+func (a *analyzer) resolveConfigured(l label, r *rule) (target, error) {
 	if t, ok := a.done[l]; ok {
 		return t, nil
 	}
@@ -502,6 +524,7 @@ func (a *analyzer) resolve(l label, from string) (target, error) {
 	a.active[l] = true
 	defer delete(a.active, l)
 	var t target
+	var err error
 	if r == nil || r.kind == "source" {
 		if err := a.checkBoundary(l); err != nil {
 			return target{}, err
@@ -518,6 +541,17 @@ func (a *analyzer) resolve(l label, from string) (target, error) {
 			return target{}, fmt.Errorf("%s: %w", l, err)
 		}
 		if a.opts.Command != "build" && len(t.programs) == 1 && r.kind != "alias" && r.kind != "test_suite" {
+			if v := a.settings[testArgOption]; r.isTest() && v != nil {
+				var args stringList
+				if err := args.Unpack(v); err != nil {
+					return target{}, err
+				}
+				if a.graph.ProgramArgs == nil {
+					a.graph.ProgramArgs = make(map[string][]string)
+				}
+				program := t.programs[0]
+				a.graph.ProgramArgs[program] = append(a.graph.ProgramArgs[program], args...)
+			}
 			if a.graph.Runfiles == nil {
 				a.graph.Runfiles = make(map[string][]string)
 			}
@@ -529,6 +563,9 @@ func (a *analyzer) resolve(l label, from string) (target, error) {
 }
 
 func (a *analyzer) resolveRule(l label, r *rule) (target, error) {
+	if r.selectErr != nil {
+		return target{}, r.selectErr
+	}
 	if r.custom != nil {
 		return a.resolveCustom(l, r)
 	}
@@ -621,6 +658,9 @@ func (a *analyzer) resolveRule(l label, r *rule) (target, error) {
 		a.graph.Actions = append(a.graph.Actions, action{Inputs: srcs, Outputs: []string{out}, Link: shellLink})
 		return target{files: []string{out}, programs: []string{out}, runfiles: unique(append(runtimeFiles, srcs...))}, nil
 	case "cc_binary", "cc_library", "cc_test":
+		if a.cpu() != "k8" {
+			return target{}, fmt.Errorf("no C++ toolchain for CPU %s", a.cpu())
+		}
 		hdrs, err := get(append(r.cc.hdrs, r.cc.textual...), false)
 		if err != nil {
 			return target{}, err

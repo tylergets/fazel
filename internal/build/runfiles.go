@@ -123,8 +123,9 @@ func (g *graph) runProgram(program string, opts Options) error {
 		if err := os.Mkdir(tmp, 0700); err != nil {
 			return err
 		}
+		binary, _ := relativeFile(program, binPrefix)
 		cmd.Env = append(cmd.Env, "TEST_SRCDIR="+root, "TEST_WORKSPACE="+name,
-			"TEST_TMPDIR="+tmp, "TEST_BINARY="+strings.TrimPrefix(program, binPrefix))
+			"TEST_TMPDIR="+tmp, "TEST_BINARY="+binary)
 	} else {
 		cmd.Env = append(cmd.Env, "BUILD_WORKSPACE_DIRECTORY="+workspace, "BUILD_WORKING_DIRECTORY="+workspace)
 	}

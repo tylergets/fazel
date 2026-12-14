@@ -13,6 +13,8 @@ import (
 // Provider-only libraries usually access just ctx.attr and ctx.files. Bind
 // the action methods only when an implementation actually uses ctx.actions.
 type ruleContext struct {
+	split                  *starlarkstruct.Struct
+	setting                starlark.Value
 	actions                *ruleActions
 	methods                starlark.Value
 	attr, file, executable *starlarkstruct.Struct
@@ -27,13 +29,30 @@ func (*ruleContext) Freeze()               {}
 func (*ruleContext) Truth() starlark.Bool  { return true }
 func (*ruleContext) Hash() (uint32, error) { return 0, fmt.Errorf("unhashable: ctx") }
 func (*ruleContext) AttrNames() []string {
-	return []string{"actions", "attr", "executable", "expand_location", "file", "files", "label", "outputs", "runfiles", "toolchains", "workspace_name"}
+	return []string{"actions", "attr", "build_setting_value", "executable", "expand_location", "file", "files", "label", "outputs", "runfiles", "split_attr", "toolchains", "var", "workspace_name"}
 }
 
 var runfilesBuiltin = starlark.NewBuiltin("runfiles", makeRunfiles)
 
 func (c *ruleContext) Attr(name string) (starlark.Value, error) {
 	switch name {
+	case "build_setting_value":
+		return c.setting, nil
+	case "split_attr":
+		if c.split == nil {
+			return record("split_attr", nil), nil
+		}
+		return c.split, nil
+	case "var":
+		a := c.actions.analyzer
+		vars := starlark.NewDict(4)
+		bin := starlark.String(strings.TrimSuffix(a.binPrefix(), "/"))
+		vars.SetKey(starlark.String("TARGET_CPU"), starlark.String(a.cpu()))
+		vars.SetKey(starlark.String("COMPILATION_MODE"), starlark.String(a.opts.Mode))
+		vars.SetKey(starlark.String("BINDIR"), bin)
+		vars.SetKey(starlark.String("GENDIR"), bin)
+		vars.Freeze()
+		return vars, nil
 	case "attr":
 		return c.attr, nil
 	case "files":

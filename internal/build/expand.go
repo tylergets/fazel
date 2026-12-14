@@ -97,7 +97,7 @@ func (c *makeContext) expand(cmd string, depth int) (string, error) {
 				result.WriteString(c.opts.Mode)
 				continue
 			case "TARGET_CPU":
-				result.WriteString("k8")
+				result.WriteString(c.cpu())
 				continue
 			}
 			kind, text, _ := strings.Cut(token, " ")

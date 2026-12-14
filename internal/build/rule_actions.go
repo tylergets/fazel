@@ -255,7 +255,9 @@ func (s *ruleActions) runShell(_ *starlark.Thread, _ *starlark.Builtin, args sta
 		return nil, err
 	}
 	if tools.Truth() {
-		act.Run = &runAction{DefaultEnv: useEnv}
+		// The pinned shell supplies the tool PATH even with an empty
+		// action environment. Adding tools must not change shell lookup.
+		act.Run = &runAction{DefaultEnv: true}
 		if err := s.addTools(&act, tools); err != nil {
 			return nil, err
 		}

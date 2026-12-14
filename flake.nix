@@ -97,6 +97,7 @@
         RE2_SRC = "${re2}";
         MODULE_RE2_SRC = "${re2Modules}";
         MODULE_GENERATORS_SRC = "${generators}/rules";
+        MODULE_TRANSITIONS_SRC = "${generators}/configurations";
         MODULE_LOGGING_SRC = "${generators}/bzlmod/01-depend_on_bazel_module";
         # Run the three targets in SQLite's upstream BCR presubmit as a consumer.
         MODULE_SQLITE_SRC = pkgs.writeTextDir "MODULE.bazel" ''

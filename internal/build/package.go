@@ -40,6 +40,7 @@ func parseLabel(pkg, text string) (label, error) {
 }
 
 type rule struct {
+	selectErr                                        error
 	kind, name, actual, cmd                          string
 	srcs, tools, outs, data, tests, tags, visibility stringList
 	runtimeDeps                                      stringList
@@ -113,6 +114,7 @@ type pendingRule struct {
 }
 
 var errForwardCondition = errors.New("unknown or cyclic select condition")
+var errNoMatch = errors.New("no matching select condition")
 
 // A BUILD file may declare config_setting or an alias after its consumers.
 // Retain only the declarations that still need a local condition.
@@ -146,6 +148,8 @@ func (a *analyzer) newLoader(pkg string) *loader {
 	}
 	env["struct"] = starlark.NewBuiltin("struct", starlarkstruct.Make)
 	env["rule"] = starlark.NewBuiltin("rule", p.defineRule)
+	env["transition"] = starlark.NewBuiltin("transition", defineTransition)
+	env["config"] = config
 	env["attr"] = attributes
 	env["provider"] = starlark.NewBuiltin("provider", defineProvider)
 	env["depset"] = starlark.NewBuiltin("depset", newFileSet)
@@ -254,16 +258,38 @@ func (p *loader) declare(_ *starlark.Thread, fn *starlark.Builtin, args starlark
 	if len(args) != 0 {
 		return nil, fmt.Errorf("%s requires named arguments", fn.Name())
 	}
+	r := &rule{kind: fn.Name()}
 	for _, pair := range kwargs {
 		if expr, ok := pair[1].(*selectExpr); ok {
 			value, err := expr.resolve(p)
+			if errors.Is(err, errNoMatch) {
+				// A dependency in this package may only be reachable through
+				// a transition. Report the failure only if this variant is used.
+				r.selectErr = err
+				continue
+			}
 			if err != nil {
 				return p.deferRule(fn, kwargs, err)
 			}
 			pair[1] = value
 		}
 	}
-	r := &rule{kind: fn.Name()}
+	if r.selectErr != nil {
+		for _, pair := range kwargs {
+			switch pair[0] {
+			case starlark.String("name"):
+				r.name, _ = starlark.AsString(pair[1])
+			case starlark.String("visibility"):
+				r.visibility.Unpack(pair[1])
+			case starlark.String("tags"):
+				r.tags.Unpack(pair[1])
+			}
+		}
+		if r.visibility == nil {
+			r.visibility = p.visibility
+		}
+		return starlark.None, p.add(r.name, r)
+	}
 	var bash, size, timeout, message string
 	var testonly, bindir starlark.Value
 	var features stringList
@@ -476,7 +502,9 @@ func (p *loader) builtin(thread *starlark.Thread, fn *starlark.Builtin, args sta
 				key, _ := starlark.AsString(item[0])
 				value, _ := starlark.AsString(item[1])
 				switch key {
-				case "cpu", "host_cpu":
+				case "cpu":
+					match = match && value == p.a.cpu()
+				case "host_cpu":
 					match = match && value == "k8"
 				case "compiler", "@bazel_tools//tools/cpp:compiler":
 					match = match && value == "gcc"
@@ -485,7 +513,14 @@ func (p *loader) builtin(thread *starlark.Thread, fn *starlark.Builtin, args sta
 				case "define":
 					match = false // no --define values in the default configuration
 				default:
-					return nil, fmt.Errorf("unsupported configuration %q", key)
+					if dict != flags {
+						return nil, fmt.Errorf("unsupported configuration %q", key)
+					}
+					v, err := p.flagValue(key)
+					if err != nil {
+						return p.deferRule(fn, kwargs, err)
+					}
+					match = match && settingText(v) == value
 				}
 			}
 		}
@@ -499,12 +534,8 @@ func (p *loader) builtin(thread *starlark.Thread, fn *starlark.Builtin, args sta
 		if err := unpack("choices", &choices, "no_match_error?", &msg); err != nil {
 			return nil, err
 		}
-		if !strings.HasSuffix(thread.Name, ".bzl") {
-			v, err := p.choose(choices, msg)
-			if !errors.Is(err, errForwardCondition) {
-				return v, err
-			}
-		}
+		// Keep selects symbolic until declaration, even for earlier conditions:
+		// incoming transitions may not read configurable attributes.
 		return &selectExpr{Struct: record("select", nil), choices: choices, message: msg}, nil
 	case "glob":
 		g := globRecord{Pkg: p.pkg}
@@ -567,7 +598,7 @@ func (p *loader) choose(choices *starlark.Dict, msg string) (starlark.Value, err
 		return selected, nil
 	}
 	if fallback == nil {
-		return nil, fmt.Errorf("no matching select condition: %s", msg)
+		return nil, fmt.Errorf("%w: %s", errNoMatch, msg)
 	}
 	return fallback, nil
 }

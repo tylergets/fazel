@@ -131,10 +131,10 @@ func Run(targets []string, store cache.Store, opts Options) (Stats, error) {
 }
 
 func outputPath(name string) string {
-	if strings.HasPrefix(name, "bazel-out/k8-opt-exec-") {
+	dir, rel, _ := strings.Cut(name, "/bin/")
+	if dir != "bazel-out/k8-fastbuild" && dir != "bazel-out/k8-opt" && dir != "bazel-out/k8-dbg" {
 		return filepath.Join("fazel-out", strings.TrimPrefix(name, "bazel-out/"))
 	}
-	_, rel, _ := strings.Cut(name, "/bin/")
 	return filepath.Join("fazel-bin", rel)
 }
 
