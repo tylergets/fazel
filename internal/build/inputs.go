@@ -86,6 +86,8 @@ func (e *executor) readSource(in *artifact, name string, retained *atomic.Int64)
 					var digest string
 					if file.Link != "" {
 						digest = "link:" + file.Link
+					} else if file.Metadata != nil {
+						digest = file.Metadata.Digest
 					} else if file.Download != nil {
 						digest = file.Download.SHA256
 					} else {

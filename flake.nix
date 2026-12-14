@@ -86,6 +86,12 @@
           "sha256-O8T8rUl0OZGPX1bUmH3kcJqZ2go1XmvsE6cnhTKwHTg=")
         (download "https://github.com/astral-sh/ruff/releases/download/0.17.6/ruff-x86_64-unknown-linux-musl.tar.gz"
           "sha256-PI1aQmRVjfixWHzjJAm2WAabah71v+TSeUMesdtioYM=")
+        (let url = "https://github.com/opentofu/opentofu/releases/download/v1.11.6/tofu_1.11.6_SHA256SUMS";
+         in (download url "sha256-RS43luxN9JA4EwxOmH+in2HQU3N83DmUO0rFWmVY+9k=") // {
+           name = "metadata-${builtins.hashString "sha256" url}";
+         })
+        (download "https://github.com/opentofu/opentofu/releases/download/v1.11.6/tofu_1.11.6_linux_amd64.zip"
+          "sha256-aAJr43b4kQoxhkWsxl8h2os5q4aUbLDdbNFu8XBfNLM=")
         (download "https://github.com/bazel-contrib/bazel-lib/releases/download/v3.7.0/spawn_binary-linux_amd64"
           "sha256-//VjMd78HBkaYgY8gSy8YA+0LKWCTtpP1B5gGoBNNrQ=")
         (download "https://github.com/bazel-contrib/bazel-lib/releases/download/v3.7.0/copy_directory-linux_amd64"

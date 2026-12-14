@@ -215,11 +215,13 @@ both actions and runs the formatter in the new checkout.
 `TestBashRunfiles` runs an upstream `rules_shell` 0.10.0 script both
 directly and as a genrule tool. It sources Bazel 7's bundled Bash library
 or Bazel 9's `rules_shell` wrapper and its companion POSIX library.
-`TestGofumpt` uses `rules_multitool` to run gofumpt 0.12.0 and Ruff 0.17.6
-from a shell formatter in a pnpm workspace. The Ruff toolchain links the
-executable from a verified archive with `repository_ctx.symlink`. Both
-loader modes match Bazel's formatted Go and Python files with downloads
-disabled and all npm tarballs removed, including on fresh HTTP workers. Fazel
+`TestGofumpt` runs gofumpt 0.12.0 and Ruff 0.17.6 through `rules_multitool`
+and OpenTofu 1.11.6 through `rules_tf` 0.0.10 in a pnpm workspace. Ruff
+uses `repository_ctx.symlink`. The OpenTofu rule reads its release checksums
+and runs `tofu providers mirror` after extraction with an empty provider list.
+The offline Bazel oracle gets an extra pin for the checksum list. Both Fazel
+loader modes match Bazel's formatted Go, Python and Terraform files with
+downloads disabled and all npm tarballs removed, including on fresh HTTP workers. Fazel
 evaluates the adjacent `ts_project`'s version select only when compiling it.
 
 Set `USE_BAZEL_VERSION=9.3.3` to select Bazel 9 module names, built-in
@@ -770,7 +772,7 @@ With this file in `docs/BUILD`, `fazel build //docs:manual` writes
 | `bazel_dep`, local registry selection with `max_compatibility_level`, `local_path_override`, `single_version_override`, `use_extension`, `use_repo`, `override_repo`, `use_repo_rule`, pinned `http_file` and `http_archive` | Simultaneous versions of a module, root archive and Git overrides, network registries |
 | `tag_class`, label and label-list tags, `module_ctx.modules`, dev dependencies, `repository_rule` attributes, `path`, `workspace_root`, `which`, `execute`, `read`, `delete`, generated files and `symlink` to files within the repository | Arbitrary absolute host commands and links to other repositories or directories |
 | `repository_ctx.download` and `module_ctx.download` with SHA-256 or SHA-256/384/512 integrity pins, `block = False` and `wait()`; automatic public npm, GitHub release asset and pinned registry archive downloads | Arbitrary network downloads |
-| `repository_ctx.download_and_extract` with SHA-256/384/512 pins, `canonical_id`, `stripPrefix`, additional archives in separate new directories, reads, file writes and `repository_ctx.template` | Overlapping extractions, extraction after writes and running commands after extraction |
+| `repository_ctx.download_and_extract` with SHA-256/384/512 pins, `canonical_id`, `stripPrefix`, additional archives in separate new directories, reads, file writes and `repository_ctx.template` | Overlapping extractions and extraction into a writable command tree |
 | Root and dependency `register_toolchains` labels, `:all` and recursive `...` patterns, toolchain type aliases, Linux x86-64 constraints, `ToolchainInfo` and `ctx.toolchains` | Cross-compilation |
 | `toolchains` with `TemplateVariableInfo` in genrules and C++ `copts`, `ctx.var` for `COMPILATION_MODE`, `TARGET_CPU`, `BINDIR` and `GENDIR` | Full Make variable expansion |
 | Computed private label and label-list defaults, `values` constraints for strings and integers, forward references in `select` | Configurable attributes as inputs to rule transitions |
@@ -839,8 +841,11 @@ Module extensions can read `module_ctx.facts` from the root `MODULE.bazel.lock`.
 Fazel tracks the lockfile as an analysis input and leaves it untouched. When
 pins aren't known yet, `module_ctx.download` also accepts small, non-executable
 GitHub release JSON files, Rust `.tar.xz.sha256` files, versioned Node.js
-`SHASUMS256.txt` files and the Go release index from `go.dev`. Fazel caches
-this metadata locally by URL. For offline builds, put it in the distdir
+`SHASUMS256.txt` files and the Go release index from `go.dev`. Both module
+and repository rules can fetch versioned OpenTofu `SHA256SUMS` files from
+the project's GitHub releases. Fazel checks the list for duplicate entries
+and verifies the ZIP against the SHA-256 selected by the rule. Fazel caches
+metadata locally by URL. For offline builds, put it in the distdir
 as `metadata-<hex SHA-256 of the URL>`.
 
 With `bazel_dep(repo_name = None, ...)`, a version participates in selection
@@ -875,6 +880,12 @@ and applies them before the ordered, checksummed patches. It publishes
 verified trees under the local cache’s `repositories/` directory. A fresh cache
 needs the archives even when restoring analysis over HTTP. For `http_file`,
 Fazel checks the SHA-256 of the input on every build.
+
+Repository rules can write top-level files before extracting an archive into
+a separate directory. After extraction, `repository_ctx.execute` runs in a
+private tree. Commands can add files and directories. Fazel rejects changes
+to existing files and records the additions so fresh workers can reconstruct
+the repository without rerunning the command.
 
 Extension and repository rules can read source labels, including the
 `node_version_from_nvmrc` tag in `rules_nodejs`. Fazel checks the file

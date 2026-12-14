@@ -22,6 +22,29 @@ import (
 // filename such as manifest.json. Never send it to the remote action cache.
 var rustChecksum = regexp.MustCompile(`^https://static\.rust-lang\.org/dist/([0-9]{4}-[0-9]{2}-[0-9]{2}/)?[a-zA-Z0-9_.+-]+\.tar\.xz\.sha256$`)
 var nodeChecksums = regexp.MustCompile(nodeDist + `SHASUMS256\.txt$`)
+var tofuChecksums = regexp.MustCompile(`^https://github\.com/opentofu/opentofu/releases/download/v([0-9]+\.[0-9]+\.[0-9]+)/tofu_([0-9]+\.[0-9]+\.[0-9]+)_SHA256SUMS$`)
+
+func tofuRelease(raw string) string {
+	if m := tofuChecksums.FindStringSubmatch(raw); m != nil && m[1] == m[2] {
+		return m[1]
+	}
+	return ""
+}
+
+func validateTofuChecksums(version string, data []byte) error {
+	seen := map[string]bool{}
+	for line := range strings.SplitSeq(strings.TrimSpace(string(data)), "\n") {
+		sum, name, ok := strings.Cut(line, "  ")
+		if !ok || len(sum) != 64 || !strings.HasPrefix(name, "tofu_"+version+"_") || !validPath(name) || path.Base(name) != name || seen[name] {
+			return fmt.Errorf("invalid OpenTofu %s checksum list", version)
+		}
+		if _, err := hex.DecodeString(sum); err != nil {
+			return fmt.Errorf("invalid OpenTofu checksum for %s", name)
+		}
+		seen[name] = true
+	}
+	return nil
+}
 
 const goReleaseIndex = "https://go.dev/dl/?mode=json&include=all"
 
@@ -42,10 +65,14 @@ func (c repositoryCache) localMetadata(raw string) ([]byte, error) {
 func (c repositoryCache) moduleMetadata(raw string) (_ []byte, err error) {
 	checksum := rustChecksum.MatchString(raw)
 	node := nodeChecksums.MatchString(raw)
-	if !checksum && !node && raw != goReleaseIndex && (releaseURL(raw) == "" || !strings.HasSuffix(raw, ".json")) {
+	tofu := tofuRelease(raw)
+	if !checksum && !node && tofu == "" && raw != goReleaseIndex && (releaseURL(raw) == "" || !strings.HasSuffix(raw, ".json")) {
 		return nil, fmt.Errorf("module download requires sha256 or integrity")
 	}
 	if data, err := c.localMetadata(raw); !os.IsNotExist(err) {
+		if err == nil && tofu != "" {
+			err = validateTofuChecksums(tofu, data)
+		}
 		return data, err
 	}
 	if c.offline {
@@ -77,7 +104,11 @@ func (c repositoryCache) moduleMetadata(raw string) (_ []byte, err error) {
 	if len(data) > limit {
 		return nil, fmt.Errorf("module metadata too large: %s", raw)
 	}
-	if checksum || node {
+	if tofu != "" {
+		if err := validateTofuChecksums(tofu, data); err != nil {
+			return nil, err
+		}
+	} else if checksum || node {
 		for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
 			sum, name, _ := strings.Cut(line, " ")
 			if _, err := hex.DecodeString(sum); err != nil || len(sum) != 64 || node && !validPath(strings.TrimSpace(name)) {
@@ -145,9 +176,10 @@ func (w *repoWork) download(_ *starlark.Thread, fn *starlark.Builtin, args starl
 			return nil, err
 		}
 	} else {
-		if !w.module || executable || !public {
+		if executable || !public || !w.module && tofuRelease(raw) == "" {
 			return nil, fmt.Errorf("download %s requires exactly one of sha256 and integrity", path.Base(raw))
 		}
+		w.dynamicInputs = true
 		fetch := startDownload(w, block, func() ([]byte, error) { return w.a.moduleMetadata(raw) })
 		complete = func() (starlark.Value, error) {
 			data, err := fetch()
@@ -167,6 +199,12 @@ func (w *repoWork) download(_ *starlark.Thread, fn *starlark.Builtin, args starl
 			w.a.graph.Metadata[raw] = sum
 			if _, err := w.writeFile(starlark.String(output), string(data), false); err != nil {
 				return nil, err
+			}
+			if !w.module {
+				if w.metadata == nil {
+					w.metadata = map[string]metadataFile{}
+				}
+				w.metadata[output] = metadataFile{URL: raw, Digest: sum}
 			}
 			return downloadResult(sum, ""), nil
 		}

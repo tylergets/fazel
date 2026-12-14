@@ -27,6 +27,9 @@ type repoWork struct {
 	root          *os.Root
 	files         map[string]repoFile
 	archive       *archiveSource
+	snapshots     map[string]bool
+	commandTree   *archiveCommand
+	metadata      map[string]metadataFile
 	downloads     map[string]*downloadedFile
 	sources       map[string]repoSource
 	inputs        repoInputs
@@ -128,8 +131,13 @@ func (w *repoWork) downloadAndExtract(_ *starlark.Thread, fn *starlark.Builtin, 
 		"type?", &format, "stripPrefix?", &prefix, "auth?", &auth, "headers?", &headers, "integrity?", &integrity, "canonical_id?", &canonical); err != nil {
 		return nil, err
 	}
-	if w.root != nil || w.files != nil {
+	if w.root != nil {
 		return nil, fmt.Errorf("download_and_extract requires an archive-backed repository")
+	}
+	for name := range w.files {
+		if output == "" || strings.HasPrefix(output+"/", name+"/") {
+			return nil, fmt.Errorf("extraction path %q overlaps repository file %q", output, name)
+		}
 	}
 	if output != "" && !validPath(output) {
 		return nil, fmt.Errorf("invalid extraction path %q", output)
@@ -149,7 +157,11 @@ func (w *repoWork) downloadAndExtract(_ *starlark.Thread, fn *starlark.Builtin, 
 	// Separate extracted trees even when the basename and checksum match.
 	src.CanonicalID = canonical
 	if w.archive == nil {
-		src.Files = map[string]repoFile{}
+		src.Files = w.files
+		if src.Files == nil {
+			src.Files = map[string]repoFile{}
+		}
+		w.files = nil
 		w.archive = src
 	} else {
 		if output == "" || len(w.archive.Files) != 0 {
@@ -353,6 +365,10 @@ func (w *repoWork) readFile(value starlark.Value, watch bool) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	// Reading a buffered checksum list need not allocate a writable tree.
+	if file, ok := w.files[name]; ok {
+		return file.Data, nil
+	}
 	if w.archive != nil {
 		repo, err := w.finish()
 		if err != nil {
@@ -395,6 +411,8 @@ func (p repoPath) Attr(name string) (starlark.Value, error) {
 				return nil, err
 			}
 			p.dir = repo.localRoot
+		} else if p.work.commandTree != nil {
+			p.dir = p.work.root.Name()
 		}
 		_, err := os.Stat(p.String())
 		if os.IsNotExist(err) {
@@ -486,6 +504,10 @@ func (w *repoWork) repoPath(_ *starlark.Thread, _ *starlark.Builtin, args starla
 		if err != nil {
 			return nil, err
 		}
+		if w.snapshots == nil {
+			w.snapshots = map[string]bool{}
+		}
+		w.snapshots[repo.localRoot] = true
 		return repoPath{w, repo.localRoot, name}, nil
 	}
 	if err := w.open(); err != nil {
@@ -568,6 +590,18 @@ func (w *repoWork) execute(_ *starlark.Thread, _ *starlark.Builtin, args starlar
 		}
 		argv = append(argv, arg)
 	}
+	if w.archive != nil {
+		if err := w.prepareArchiveCommand(); err != nil {
+			return nil, err
+		}
+	}
+	// A path interpolated before execute() refers to a read-only snapshot.
+	// Commands must see later writes and only modify the private tree.
+	for snapshot := range w.snapshots {
+		for i, arg := range argv {
+			argv[i] = strings.ReplaceAll(arg, snapshot, w.root.Name())
+		}
+	}
 	if err := w.open(); err != nil {
 		return nil, err
 	}
@@ -613,18 +647,52 @@ func execResult(code int, stdout, stderr string) starlark.Value {
 // Capture small generated repositories with the analysis graph, including
 // executable bits. A remote hit can reconstruct them without rerunning tools.
 type repoFile struct {
-	Data     []byte
-	Exec     os.FileMode     `json:",omitempty"`
-	Download *downloadedFile `json:",omitempty"`
-	Link     string          `json:",omitempty"`
+	Data      []byte
+	Exec      os.FileMode     `json:",omitempty"`
+	Download  *downloadedFile `json:",omitempty"`
+	Link      string          `json:",omitempty"`
+	Metadata  *metadataFile   `json:",omitempty"`
+	Directory bool            `json:",omitempty"`
+}
+
+// The graph records the metadata identity, not the downloaded manifest.
+type metadataFile struct{ URL, Digest string }
+
+func (w *repoWork) referenceMetadata(files map[string]repoFile) {
+	for name, ref := range w.metadata {
+		if file, ok := files[name]; ok && cache.Digest(file.Data) == ref.Digest {
+			file.Metadata, file.Data = &ref, nil
+			files[name] = file
+		}
+	}
+}
+
+func (file repoFile) contents(c repositoryCache) ([]byte, error) {
+	if ref := file.Metadata; ref != nil {
+		data, err := c.localMetadata(ref.URL)
+		if err != nil || cache.Digest(data) != ref.Digest {
+			return nil, fmt.Errorf("missing or changed repository metadata: %s", ref.URL)
+		}
+		return data, nil
+	}
+	return file.Data, nil
 }
 
 func (w *repoWork) finish() (*repository, error) {
+	if w.commandTree != nil {
+		return w.finishArchiveCommand()
+	}
 	if w.archive != nil {
+		w.referenceMetadata(w.archive.Files)
 		repo := &repository{Archive: w.archive}
 		return repo, repo.materializeArchive(w.a.repositoryCache)
 	}
 	if w.files != nil {
+		if len(w.metadata) != 0 {
+			w.referenceMetadata(w.files)
+			repo := &repository{Generated: w.files}
+			return repo, repo.materializeGenerated(w.a.repositoryCache)
+		}
 		return &repository{Generated: w.files}, nil
 	}
 	if w.root == nil {
@@ -674,6 +742,7 @@ func (w *repoWork) finish() (*repository, error) {
 	if err != nil {
 		return nil, err
 	}
+	w.referenceMetadata(repo.Generated)
 	return repo, repo.materializeGenerated(w.a.repositoryCache)
 }
 
@@ -725,8 +794,14 @@ func (r *repository) writeGenerated(dir, prefix string, c repositoryCache) error
 			if err := in.stageVerified(src, dest); err != nil {
 				return err
 			}
-		} else if err := os.WriteFile(dest, file.Data, mode); err != nil {
-			return err
+		} else {
+			data, err := file.contents(c)
+			if err != nil {
+				return err
+			}
+			if err := os.WriteFile(dest, data, mode); err != nil {
+				return err
+			}
 		}
 	}
 	if len(links) != 0 {

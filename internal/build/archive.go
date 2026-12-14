@@ -296,7 +296,6 @@ func distPath(file string) (string, error) {
 }
 
 func (r *repository) extractArchive(c repositoryCache) error {
-	src := r.Archive
 	base := path.Dir(r.localRoot)
 	if err := os.MkdirAll(base, 0755); err != nil {
 		return err
@@ -306,6 +305,13 @@ func (r *repository) extractArchive(c repositoryCache) error {
 		return err
 	}
 	defer os.RemoveAll(temp)
+	if err := r.Archive.populate(temp, c); err != nil {
+		return err
+	}
+	return r.publish(temp)
+}
+
+func (src *archiveSource) populate(temp string, c repositoryCache) error {
 	dest := temp
 	if src.Output != "" {
 		if !validPath(src.Output) {
@@ -348,6 +354,12 @@ func (r *repository) extractArchive(c repositoryCache) error {
 			if !validPath(name) {
 				return fmt.Errorf("invalid repository file %q", name)
 			}
+			if file.Directory {
+				if err := root.MkdirAll(name, 0755); err != nil {
+					return err
+				}
+				continue
+			}
 			if err := root.MkdirAll(path.Dir(name), 0755); err != nil {
 				return err
 			}
@@ -356,7 +368,11 @@ func (r *repository) extractArchive(c repositoryCache) error {
 			if err := root.Remove(name); err != nil && !os.IsNotExist(err) {
 				return err
 			}
-			if err := root.WriteFile(name, file.Data, 0644|file.Exec&0111); err != nil {
+			data, err := file.contents(c)
+			if err != nil {
+				return err
+			}
+			if err := root.WriteFile(name, data, 0644|file.Exec&0111); err != nil {
 				return err
 			}
 		}
@@ -380,7 +396,7 @@ func (r *repository) extractArchive(c repositoryCache) error {
 			}
 		}
 	}
-	return r.publish(temp)
+	return nil
 }
 
 // rules_multitool checks that an executable exists before linking it, and
@@ -389,7 +405,7 @@ func (r *repository) extractArchive(c repositoryCache) error {
 // the private tree rather than decompressing it a second time. The final
 // recipe is still self-contained for a worker without that snapshot.
 func (src *archiveSource) unpackPrimary(dest string, c repositoryCache) error {
-	if len(src.Files) == 0 && len(src.Additional) == 0 {
+	if len(src.Files) == 0 && len(src.Additional) == 0 || len(src.Patches) != 0 || src.Override != nil || len(src.Overlay) != 0 {
 		return src.unpack(dest, c)
 	}
 	base := *src

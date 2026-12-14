@@ -219,16 +219,17 @@ buildifier(name = "format", exclude_patterns = ["./BUILD", "./MODULE.bazel", "./
 	}
 }
 
-// Register the upstream Terraform, lint and documentation toolchains without
-// selecting their downloads. Both commands must see the patched repository.
-const tfRegistration = `
+const tfExtension = `
 bazel_dep(name = "rules_tf", version = "0.0.10")
 single_version_override(module_name = "rules_tf", patches = ["//:tf.patch"], patch_strip = 1)
 tf = use_extension("@rules_tf//tf:extensions.bzl", "tf_repositories")
-tf.download(version = "1.9.5", mirror = {"random": "hashicorp/random:3.3.2"})
+`
+const tfToolchains = `
 use_repo(tf, "tf_toolchains")
 register_toolchains("@tf_toolchains//:all")
 `
+const tfRegistration = tfExtension + `tf.download(version = "1.9.5", mirror = {"random": "hashicorp/random:3.3.2"})` + tfToolchains
+const tofuRegistration = tfExtension + `tf.download(version = "1.11.6", use_tofu = True, mirror = {})` + tfToolchains
 
 // The second hunk has more leading than trailing context, but is not at
 // EOF. GNU patch --fuzz=0 rejects this even though every line matches.
@@ -258,7 +259,7 @@ func TestGofumpt(t *testing.T) {
 		dir := vitestSDKProject.checkout(t)
 		writeWorkspace(t, dir, map[string]string{
 			"tf.patch": tfPatch,
-			"MODULE.bazel": string(module) + tfRegistration + `
+			"MODULE.bazel": string(module) + tofuRegistration + `
 bazel_dep(name = "rules_shell", version = "0.10.0")
 bazel_dep(name = "llvm", version = "0.8.27")
 bazel_dep(name = "rules_cc", version = "0.2.30")
@@ -283,8 +284,8 @@ sh_binary(
     name = "format",
     srcs = ["format.sh"],
     deps = ["@bazel_tools//tools/bash/runfiles"],
-    args = ["$(rlocationpath @multitool//tools/gofumpt)", "$(rlocationpath @multitool//tools/ruff)"],
-    data = ["@multitool//tools/gofumpt", "@multitool//tools/ruff"],
+    args = ["$(rlocationpath @multitool//tools/gofumpt)", "$(rlocationpath @multitool//tools/ruff)", "$(rlocationpath @tf_toolchains//:tofu)"],
+    data = ["@multitool//tools/gofumpt", "@multitool//tools/ruff", "@tf_toolchains//:tofu"],
 )`,
 			"multitool.lock.json": `{"gofumpt":{"binaries":[
   {"kind":"file","os":"linux","cpu":"x86_64","url":"https://github.com/mvdan/gofumpt/releases/download/v0.12.0/gofumpt_v0.12.0_linux_amd64","sha256":"3bc4fcad497439918f5f56d4987de4709a99da0a355e6bec13a7278532b01d38"}
@@ -296,9 +297,11 @@ sh_binary(
 			"src/add.ts":      "export const add = (a: number, b: number) => a + b;\n",
 			"fix.go":          "package demo\nfunc f()int{return 42}\n",
 			"fix.py":          "values=[1,2,  3]\n",
+			"fix.tf":          "locals {\n values=[1,2,3]\n}\n",
 			"format.sh": "#!" + os.Getenv("BAZEL_SH") + `
 set -eu
 source "${RUNFILES_DIR:-$0.runfiles}/bazel_tools/tools/bash/runfiles/runfiles.bash"
+"$(rlocation "$3")" fmt -write=true -list=false "$BUILD_WORKSPACE_DIRECTORY/fix.tf"
 "$(rlocation "$2")" format --quiet --isolated --no-cache "$BUILD_WORKSPACE_DIRECTORY/fix.py"
 exec "$(rlocation "$1")" -w "$BUILD_WORKSPACE_DIRECTORY/fix.go"
 `,
@@ -309,7 +312,26 @@ exec "$(rlocation "$1")" -w "$BUILD_WORKSPACE_DIRECTORY/fix.go"
 		return dir
 	}
 	ref, root := checkout(), t.TempDir()
-	run(t, ref, os.Getenv("BAZEL_9"), bazel9Args(root, "run", "//:format")...)
+	// Bazel needs a pin to look up the manifest in --distdir. Only the
+	// offline oracle gets this extra patch; Fazel runs the upstream lookup.
+	const sums = "tofu_1.11.6_SHA256SUMS"
+	manifest := "metadata-" + cache.Digest([]byte("https://github.com/opentofu/opentofu/releases/download/v1.11.6/"+sums))
+	offline := t.TempDir()
+	if err := os.Symlink(filepath.Join(os.Getenv("BAZEL_DISTDIR"), manifest), filepath.Join(offline, sums)); err != nil {
+		t.Fatal(err)
+	}
+	writeWorkspace(t, ref, map[string]string{"tf.patch": tfPatch + `
+diff --git a/tf/toolchains/tofu/toolchain.bzl b/tf/toolchains/tofu/toolchain.bzl
+--- a/tf/toolchains/tofu/toolchain.bzl
++++ b/tf/toolchains/tofu/toolchain.bzl
+@@ -25,4 +25,5 @@
+     ctx.download(
+         url = [ url_sha256sums],
++        sha256 = "452e3796ec4df49038130c4e987fa29f61d053737cdc39943b4ac55a6558fbd9",
+         output = "sha256sums",
+     )
+`})
+	run(t, ref, os.Getenv("BAZEL_9"), bazel9Args(root, "run", "--distdir="+offline, "//:format")...)
 	want, err := os.ReadFile(filepath.Join(ref, "fix.go"))
 	if err != nil || string(want) != "package demo\n\nfunc f() int { return 42 }\n" {
 		t.Fatalf("Bazel gofumpt: %q: %v", want, err)
@@ -317,6 +339,10 @@ exec "$(rlocation "$1")" -w "$BUILD_WORKSPACE_DIRECTORY/fix.go"
 	python, err := os.ReadFile(filepath.Join(ref, "fix.py"))
 	if err != nil || string(python) != "values = [1, 2, 3]\n" {
 		t.Fatalf("Bazel Ruff: %q: %v", python, err)
+	}
+	tf, err := os.ReadFile(filepath.Join(ref, "fix.tf"))
+	if err != nil || string(tf) != "locals {\n  values = [1, 2, 3]\n}\n" {
+		t.Fatalf("Bazel OpenTofu: %q: %v", tf, err)
 	}
 	// Registration alone doesn't read def.bzl, so check that both edits
 	// actually landed and that the whole file matches Bazel's patcher.
@@ -360,6 +386,9 @@ exec "$(rlocation "$1")" -w "$BUILD_WORKSPACE_DIRECTORY/fix.go"
 			if got, err := os.ReadFile(filepath.Join(dir, "fix.py")); err != nil || !bytes.Equal(got, python) {
 				t.Fatalf("Fazel Ruff: %q: %v", got, err)
 			}
+			if got, err := os.ReadFile(filepath.Join(dir, "fix.tf")); err != nil || !bytes.Equal(got, tf) {
+				t.Fatalf("Fazel OpenTofu: %q: %v", got, err)
+			}
 			t.Logf("version=%q warm=%v: %s", version, warm, log)
 		}
 	}
@@ -369,6 +398,24 @@ exec "$(rlocation "$1")" -w "$BUILD_WORKSPACE_DIRECTORY/fix.go"
 	}
 	if got, err := os.ReadFile(matches[0]); err != nil || !bytes.Equal(got, patched) {
 		t.Fatalf("patched tf/def.bzl differs from Bazel: %v", err)
+	}
+	// Replacing the local manifest must invalidate even a warm graph. A
+	// duplicate entry cannot authorize a second digest for the same ZIP.
+	sumsPath := filepath.Join(dist, manifest)
+	data, err := os.ReadFile(sumsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(sumsPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(sumsPath, append(data, data...), 0644); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.CommandContext(t.Context(), s.binary, "run", "--repository_disable_download", "--cache-dir="+local, "//:format")
+	cmd.Dir = checkout()
+	if log, err := cmd.CombinedOutput(); err == nil || !bytes.Contains(log, []byte("invalid OpenTofu")) {
+		t.Fatalf("duplicate OpenTofu checksums: %v: %s", err, log)
 	}
 }
 
@@ -613,12 +660,15 @@ def _unpack(ctx):
         fail("missing primary archive")
     ctx.download_and_extract(url="https://example.invalid/sample.tar", output="sdk/extra", sha256=ctx.attr.digest)
     ctx.symlink(src, "bin/nested/data")
-    ctx.file("BUILD", 'exports_files(["bin/nested/data", "sdk/extra/data", "receipt"])')
+    ctx.file("BUILD", 'exports_files(["bin/nested/data", "sdk/extra/data", "receipt", "sdk/lib/generated"])')
     ctx.template("receipt", ctx.path(Label("//:receipt.in")), {
         "{pin}": "{sha256}",
         "{sha256}": result.sha256,
         "{text}": ctx.read(src),
     }, executable=False)
+    cmd = ctx.execute(["bash", "-c", 'cat receipt > "$(dirname "$1")/generated"', "_", str(src)])
+    if cmd.return_code:
+        fail(cmd.stderr)
 unpack = repository_rule(implementation=_unpack, attrs={"digest": attr.string()})`,
 			"patches/BUILD":        `exports_files(["assets.BUILD", "first.diff", "second.diff"])`,
 			"patches/assets.BUILD": `filegroup(name="assets", srcs=["data"], visibility=["//visibility:public"])`,
@@ -626,7 +676,7 @@ unpack = repository_rule(implementation=_unpack, attrs={"digest": attr.string()}
 			"patches/second.diff":  "--- a/data\n+++ b/data\n@@ -1 +1 @@\n-first\n+second\n",
 			"receipt.in":           "{pin}\n{text}",
 			"BUILD": `genrule(name="read", srcs=["@assets","@first//:name","@second//:name",
-    "@nested//:bin/nested/data","@nested//:sdk/extra/data","@nested//:receipt"],
+    "@nested//:bin/nested/data","@nested//:sdk/extra/data","@nested//:receipt","@nested//:sdk/lib/generated"],
     outs=["result"], cmd="test ! -x $(location @nested//:receipt) && cat $(SRCS) > $@")`,
 		})
 		return dir
