@@ -847,7 +847,7 @@ const upstreamScope = `- RE2: the full root package (//:all), including 20 test 
   pinned PATH even to run_shell actions that omit the default environment.
 `
 
-const benchmarkMethod = `- Both tools use the pinned Nix GCC toolchain. Bazel 7.6.0 uses batch mode,
+const benchmarkMethod = `- Both tools use the pinned Nix environment. Bazel 7.6.0 uses batch mode,
   local execution, static dependency linking (--dynamic_mode=off) and a new
   output base. Bazel itself is pre-extracted. Rule archives are available offline.
 - Each round uses new disk caches for cold builds. Warm builds reuse only

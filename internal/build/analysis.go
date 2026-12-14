@@ -107,6 +107,7 @@ type target struct {
 	runfiles            []string
 	defaultSet, dataSet *fileSet
 	cc                  *ccInfo
+	java                *javaInfo
 }
 
 // Starlark rules can define separate actions for default and optional
@@ -668,7 +669,11 @@ func (a *analyzer) resolveRule(l label, r *rule) (target, error) {
 		return target{files: srcs, runfiles: runtimeFiles}, nil
 	case "py_binary", "py_test":
 		return a.python(l, r.main, srcs, runtimeFiles)
-	case "java_binary":
+	case "java_binary", "java_library":
+		r.java.opts, err = a.expandTokens(l.pkg, r.java.opts, locations, vars, false)
+		if err != nil {
+			return target{}, err
+		}
 		return a.compileJava(l, r, srcs, runtimeFiles)
 	case "sh_binary", "sh_test":
 		if len(srcs) != 1 {

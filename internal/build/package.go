@@ -49,6 +49,7 @@ type rule struct {
 	main                                             string
 	executable                                       bool
 	cc                                               *ccAttrs
+	java                                             *javaAttrs
 	custom                                           *customRule
 	toolchainType                                    string
 	execConstraints, targetConstraints               stringList
@@ -129,7 +130,7 @@ func (p *loader) deferRule(fn *starlark.Builtin, kwargs []starlark.Tuple, err er
 func (a *analyzer) newLoader(pkg string) *loader {
 	p := &loader{a: a, pkg: pkg, rules: make(map[string]*rule), conditions: make(map[string]bool), modules: make(map[string]starlark.StringDict)}
 	env := starlark.StringDict{}
-	for _, kind := range []string{"filegroup", "genrule", "alias", "sh_binary", "sh_test", "sh_library", "py_binary", "py_library", "py_test", "test_suite", "cc_library", "cc_binary", "cc_test", "java_binary", "toolchain"} {
+	for _, kind := range []string{"filegroup", "genrule", "alias", "sh_binary", "sh_test", "sh_library", "py_binary", "py_library", "py_test", "test_suite", "cc_library", "cc_binary", "cc_test", "java_binary", "java_library", "toolchain"} {
 		env[kind] = starlark.NewBuiltin(kind, p.declare)
 	}
 	for _, name := range []string{"package", "licenses", "exports_files", "config_setting", "select", "glob", "package_name", "repository_name"} {
@@ -342,8 +343,12 @@ func (p *loader) declare(_ *starlark.Thread, fn *starlark.Builtin, args starlark
 		params = append(params, "build_setting_default", &r.actual)
 	case "test_suite":
 		params = append(params, "tests?", &r.tests)
-	case "java_binary":
-		params = append(params, "main_class?", &r.main)
+	case "java_binary", "java_library":
+		r.java = new(javaAttrs)
+		params = append(params, "deps?", &r.java.deps, "runtime_deps?", &r.java.runtime, "javacopts?", &r.java.opts)
+		if r.kind == "java_binary" {
+			params = append(params, "main_class?", &r.main)
+		}
 	case "sh_library", "sh_binary", "sh_test", "py_library", "py_binary", "py_test":
 		params = append(params, "deps?", &r.runtimeDeps)
 		if r.kind == "py_binary" || r.kind == "py_test" {

@@ -18,6 +18,59 @@ type javaToolchain struct {
 	jvm, javac        stringList
 }
 
+type javaAttrs struct {
+	deps, runtime, opts stringList
+}
+
+type javaInfo struct {
+	jar, hjar, jdeps string
+	deps, runtime    []*javaInfo
+	data             []string
+	header           *action
+}
+
+func (a *analyzer) javaDeps(pkg string, labels []string) ([]*javaInfo, error) {
+	var deps []*javaInfo
+	for _, text := range labels {
+		l, err := a.parseLabel(pkg, text)
+		if err != nil {
+			return nil, err
+		}
+		dep, err := a.resolve(l, pkg)
+		if err != nil {
+			return nil, err
+		}
+		if dep.java == nil {
+			return nil, fmt.Errorf("%s is not a Java library", l)
+		}
+		deps = append(deps, dep.java)
+	}
+	return deps, nil
+}
+
+// Both classpaths use preorder, but only the compile classpath gives all
+// direct dependencies priority over transitive ones. Visit diamonds once.
+func javaClasspath(deps []*javaInfo, runtime bool) []*javaInfo {
+	seen := make(map[*javaInfo]bool)
+	var result []*javaInfo
+	var visit func([]*javaInfo)
+	visit = func(nodes []*javaInfo) {
+		for _, dep := range nodes {
+			if seen[dep] {
+				continue
+			}
+			seen[dep] = true
+			result = append(result, dep)
+			if runtime {
+				visit(dep.runtime)
+			}
+			visit(dep.deps)
+		}
+	}
+	visit(deps)
+	return result
+}
+
 // Match the Nix Bazel toolchain: local JDK 21 targeting Java 17. Load the
 // compiler options from the selected rules_java module, once per configuration.
 func (a *analyzer) javaToolchain() (*javaToolchain, error) {
@@ -117,19 +170,74 @@ func (a *analyzer) compileJava(l label, r *rule, srcs, runtime []string) (target
 	if err != nil {
 		return target{}, err
 	}
-	base := a.binPrefix() + path.Join(l.pkg, l.name)
+	deps, err := a.javaDeps(l.pkg, r.java.deps)
+	if err != nil {
+		return target{}, err
+	}
+	extra, err := a.javaDeps(l.pkg, r.java.runtime)
+	if err != nil {
+		return target{}, err
+	}
+	var direct, manifests []string
+	for _, dep := range deps {
+		// A library used only at runtime never needs its Turbine action.
+		if dep.header != nil {
+			a.graph.Actions = append(a.graph.Actions, *dep.header)
+			dep.header = nil
+		}
+		direct = append(direct, dep.hjar)
+		manifests = append(manifests, dep.jdeps)
+	}
+	classpath := append([]string(nil), direct...)
+	for _, dep := range javaClasspath(deps, false) {
+		classpath = append(classpath, dep.hjar)
+	}
+	classpath = unique(classpath)
+	name := l.name
+	if r.kind == "java_library" {
+		name = "lib" + name
+	}
+	base := a.binPrefix() + path.Join(l.pkg, name)
 	jar := base + ".jar"
+	sources := append([]string{"--sources"}, srcs...)
+	sources = append(sources, "--javacopts", "-source", "17", "-target", "17")
+	sources = append(sources, tc.javac...)
+	sources = append(sources, r.java.opts...)
+	sources = append(sources, "--", "--target_label", l.String())
+	inputs := append([]string{tc.boot}, srcs...)
 	outputs := []string{jar, base + "-native-header.jar", jar + "_manifest_proto", base + ".jdeps"}
 	args := append([]string{tc.home + "/bin/java"}, tc.jvm...)
 	args = append(args, "-jar", tc.tools+"/JavaBuilder_deploy.jar",
 		"--output", jar, "--native_header_output", outputs[1], "--output_manifest_proto", outputs[2],
-		"--compress_jar", "--output_deps_proto", outputs[3], "--bootclasspath", tc.boot, "--system", tc.home, "--sources")
-	args = append(args, srcs...)
-	args = append(args, "--javacopts", "-source", "17", "-target", "17")
-	args = append(args, tc.javac...)
-	args = append(args, "--", "--target_label", l.String(), "--strict_java_deps", "ERROR",
-		"--experimental_fix_deps_tool", "add_dep", "--reduce_classpath_mode", "JAVABUILDER_REDUCED")
-	a.graph.Actions = append(a.graph.Actions, action{Inputs: append([]string{tc.boot}, srcs...), Outputs: outputs, Args: args})
+		"--compress_jar", "--output_deps_proto", outputs[3], "--bootclasspath", tc.boot, "--system", tc.home)
+	args = append(args, sources...)
+	args = append(args, "--strict_java_deps", "ERROR")
+	if len(direct) > 0 {
+		args = append(append(args, "--direct_dependencies"), direct...)
+	}
+	args = append(args, "--experimental_fix_deps_tool", "add_dep")
+	if len(classpath) > 0 {
+		args = append(append(args, "--classpath"), classpath...)
+	}
+	args = append(args, "--reduce_classpath_mode", "JAVABUILDER_REDUCED")
+	if len(manifests) > 0 {
+		args = append(append(args, "--deps_artifacts"), manifests...)
+	}
+	full := append(inputs[:len(inputs):len(inputs)], classpath...)
+	a.graph.Actions = append(a.graph.Actions, action{Inputs: append(full, manifests...), Outputs: outputs, Args: args})
+	if r.kind == "java_library" {
+		info := &javaInfo{jar: jar, hjar: base + "-hjar.jar", jdeps: base + "-hjar.jdeps", deps: deps, runtime: extra, data: runtime}
+		header := append([]string{tc.home + "/bin/java"}, tc.jvm...)
+		header = append(header, "-Dturbine.ctSymPath="+tc.home+"/lib/ct.sym", "-jar", tc.tools+"/turbine_direct_binary_deploy.jar",
+			"--output", info.hjar, "--output_deps", info.jdeps, "--bootclasspath", tc.boot)
+		header = append(header, sources...)
+		if len(direct) > 0 {
+			header = append(append(header, "--classpath"), direct...)
+		}
+		header = append(header, "--reduce_classpath_mode", "NONE")
+		info.header = &action{Inputs: append(inputs, direct...), Outputs: []string{info.hjar, info.jdeps}, Args: header}
+		return target{files: []string{jar}, java: info, runfiles: runtime}, nil
+	}
 
 	main := r.main
 	if main == "" {
@@ -145,6 +253,15 @@ func (a *analyzer) compileJava(l label, r *rule, srcs, runtime []string) (target
 	if !simpleName.MatchString(main) {
 		return target{}, fmt.Errorf("unsupported main_class %q", main)
 	}
+	jars := []string{jar}
+	for _, dep := range javaClasspath(append(extra, deps...), true) {
+		jars = append(jars, dep.jar)
+		runtime = append(runtime, dep.data...)
+	}
+	entries := make([]string, len(jars))
+	for i, file := range jars {
+		entries[i] = "${RUNPATH}" + shortPath(strings.TrimPrefix(file, a.binPrefix()))
+	}
 	a.graph.Actions = append(a.graph.Actions, action{
 		Inputs: []string{javaStub}, Outputs: []string{base},
 		Text: &textAction{Substitutions: [][2]string{
@@ -152,8 +269,8 @@ func (a *analyzer) compileJava(l label, r *rule, srcs, runtime []string) (target
 			{"%javabin%", "JAVABIN=${JAVABIN:-${JAVA_RUNFILES}/" + javaRuntime + "/bin/java}"},
 			{"%needs_runfiles%", "1"}, {"%set_jacoco_metadata%", ""}, {"%set_jacoco_main_class%", ""},
 			{"%set_jacoco_java_runfiles_root%", ""}, {"%java_start_class%", main}, {"%jvm_flags%", ""},
-			{"%classpath%", `"${RUNPATH}` + shortPath(strings.TrimPrefix(jar, a.binPrefix())) + `"`},
+			{"%classpath%", `"` + strings.Join(entries, ":") + `"`},
 		}},
 	})
-	return target{files: []string{base, jar}, programs: []string{base}, runfiles: append(runtime, jar, javaBin)}, nil
+	return target{files: []string{base, jar}, programs: []string{base}, runfiles: unique(append(append(runtime, jars...), javaBin))}, nil
 }
