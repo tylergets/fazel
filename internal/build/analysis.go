@@ -152,6 +152,7 @@ type analysisState struct {
 	modules           map[string]*starlark.Program
 	producers         map[string]*action // deferred outputs, including files passed through providers
 	graph             graph
+	base              *analyzer
 	exec              *analyzer
 	configs           map[string]*analyzer
 	evaluations       int
@@ -165,12 +166,17 @@ type analyzer struct {
 	selected map[label]starlark.Value
 	opts     Options
 	settings starlark.StringDict
+	vars     *starlark.Dict
 	prefix   string
 }
 
 func newAnalyzer(state *analysisState, opts Options) *analyzer {
-	return &analyzer{analysisState: state, opts: opts, files: make(map[string]*packageFile),
+	a := &analyzer{analysisState: state, opts: opts, files: make(map[string]*packageFile),
 		done: make(map[label]target), active: make(map[label]bool)}
+	if state.base == nil {
+		state.base = a
+	}
+	return a
 }
 
 func execPrefix() (string, error) {
@@ -199,6 +205,17 @@ func (a *analyzer) execution() (*analyzer, error) {
 
 func (a *analyzer) lookup(pkg string) (*packageFile, error) {
 	if f := a.files[pkg]; f != nil {
+		return f, nil
+	}
+	if a != a.base {
+		// BUILD bytes and package boundaries are independent of select().
+		// Only the evaluated rules and conditions belong to this variant.
+		base, err := a.base.lookup(pkg)
+		if err != nil {
+			return nil, err
+		}
+		f := &packageFile{name: base.name, data: base.data, digest: base.digest}
+		a.files[pkg] = f
 		return f, nil
 	}
 	if a.ignoredPackage(pkg) {

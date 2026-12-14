@@ -659,6 +659,9 @@ func (a *analyzer) resolveCustom(l label, r *rule) (target, error) {
 			return target{}, err
 		}
 	}
+	// Subsequent edges reuse the configured target. Keep only the fields
+	// needed before that lookup, not every attribute's dependency wrappers.
+	*c = customRule{cfg: c.cfg, incoming: c.incoming, setting: c.setting}
 	return t, nil
 }
 

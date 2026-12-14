@@ -165,7 +165,21 @@ func (a *analyzer) newLoader(pkg string) *loader {
 func (a *analyzer) evaluate(pkg, filename string, data []byte) (map[string]*rule, map[string]bool, error) {
 	p := a.newLoader(pkg)
 	thread := p.thread(filename, pkg)
-	if _, err := starlark.ExecFile(thread, filename, data, p.env); err != nil {
+	// Most packages are evaluated once. Only retain compiled BUILD programs
+	// when a transition starts evaluating other variants in this request.
+	var err error
+	if a.prefix == "" {
+		_, err = starlark.ExecFile(thread, filename, data, p.env)
+	} else {
+		program, compileErr := p.program(filename, data)
+		if compileErr != nil {
+			return nil, nil, compileErr
+		}
+		var globals starlark.StringDict
+		globals, err = program.Init(thread, p.env)
+		globals.Freeze()
+	}
+	if err != nil {
 		return nil, nil, fmt.Errorf("%s: %w", filename, err)
 	}
 	for len(p.pending) > 0 {
@@ -181,6 +195,31 @@ func (a *analyzer) evaluate(pkg, filename string, data []byte) (map[string]*rule
 		}
 	}
 	return p.rules, p.conditions, nil
+}
+
+// Cache only bytecode: native bindings are specific to the calling package
+// and configuration. A nil source denotes a lazily loaded .bzl file.
+func (p *loader) program(name string, data []byte) (*starlark.Program, error) {
+	if program := p.a.modules[name]; program != nil {
+		return program, nil
+	}
+	if data == nil {
+		var err error
+		data, err = p.a.graph.Repositories.readFile(name)
+		if err != nil {
+			return nil, err
+		}
+		p.a.graph.Modules[name] = cache.Digest(data)
+	}
+	_, program, err := starlark.SourceProgram(name, data, p.env.Has)
+	if err != nil {
+		return nil, err
+	}
+	if p.a.modules == nil {
+		p.a.modules = make(map[string]*starlark.Program)
+	}
+	p.a.modules[name] = program
+	return program, nil
 }
 
 func (p *loader) thread(filename, pkg string) *starlark.Thread {
@@ -221,23 +260,9 @@ func (p *loader) load(parent, text string) (starlark.StringDict, error) {
 		return nil, fmt.Errorf("module outside package: %s", name)
 	}
 	p.a.graph.Packages[l.pkg] = f.digest
-	// Compile a shared macro once, then bind native functions to each
-	// consuming BUILD package independently.
-	program := p.a.modules[name]
-	if program == nil {
-		data, err := p.a.graph.Repositories.readFile(name)
-		if err != nil {
-			return nil, err
-		}
-		p.a.graph.Modules[name] = cache.Digest(data)
-		_, program, err = starlark.SourceProgram(name, data, p.env.Has)
-		if err != nil {
-			return nil, err
-		}
-		if p.a.modules == nil {
-			p.a.modules = make(map[string]*starlark.Program)
-		}
-		p.a.modules[name] = program
+	program, err := p.program(name, nil)
+	if err != nil {
+		return nil, err
 	}
 	p.modules[name] = nil
 	globals, err := program.Init(p.thread(name, l.pkg), p.env)

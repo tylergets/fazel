@@ -45,6 +45,9 @@ func (c *ruleContext) Attr(name string) (starlark.Value, error) {
 		return c.split, nil
 	case "var":
 		a := c.actions.analyzer
+		if a.vars != nil {
+			return a.vars, nil
+		}
 		vars := starlark.NewDict(4)
 		bin := starlark.String(strings.TrimSuffix(a.binPrefix(), "/"))
 		vars.SetKey(starlark.String("TARGET_CPU"), starlark.String(a.cpu()))
@@ -52,6 +55,7 @@ func (c *ruleContext) Attr(name string) (starlark.Value, error) {
 		vars.SetKey(starlark.String("BINDIR"), bin)
 		vars.SetKey(starlark.String("GENDIR"), bin)
 		vars.Freeze()
+		a.vars = vars
 		return vars, nil
 	case "attr":
 		return c.attr, nil
