@@ -584,7 +584,7 @@ func (p *loader) declare(_ *starlark.Thread, fn *starlark.Builtin, args starlark
 		return starlark.None, p.add(r.name, r)
 	}
 	var bash, bat, size, timeout, message string
-	var testonly, bindir, linkshared, neverlink starlark.Value
+	var testonly, bindir, linkshared, neverlink, properties starlark.Value
 	var features stringList
 	params := []any{"name", &r.name}
 	switch r.kind {
@@ -684,8 +684,14 @@ func (p *loader) declare(_ *starlark.Thread, fn *starlark.Builtin, args starlark
 		params = append(params, "args?", &r.args)
 	}
 	params = append(params, "visibility??", (*visibilityList)(&r.visibility), "tags??", &r.tags, "data??", (*labelList)(&r.data), "testonly??", &testonly, "features??", &features)
+	params = append(params, "exec_properties?", &properties)
 	if err := starlark.UnpackArgs(fn.Name(), args, omitNone(kwargs), params...); err != nil {
 		return nil, err
+	}
+	if properties != nil {
+		if _, err := stringDictAttr("exec_properties", "string_dict", properties); err != nil {
+			return nil, err
+		}
 	}
 	if err := checkFeatures(features, r.cc); err != nil {
 		return nil, err

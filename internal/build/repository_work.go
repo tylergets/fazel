@@ -254,9 +254,8 @@ func (w *repoWork) readFile(value starlark.Value, watch bool) ([]byte, error) {
 				return nil, err
 			}
 		}
-		if err := w.a.checkBoundary(l.label); err != nil {
-			return nil, err
-		}
+		// As with repository_ctx.path, read the file without resolving a
+		// BUILD target. Track its actual contents for graph validation.
 		name := path.Join(l.pkg, l.name)
 		data, err := w.a.graph.Repositories.readFile(name)
 		if err != nil {

@@ -81,6 +81,7 @@ func (p *loader) inheritedAttrs(parent starlark.Value) (*starlark.Dict, error) {
 		return attrs, nil
 	}
 	add("string_list", "tags", "features")
+	add("string_dict", "exec_properties")
 	add("bool", "testonly")
 	add("label_list", "target_compatible_with", "compatible_with", "restricted_to", "aspect_hints")
 	add("string", "deprecation")

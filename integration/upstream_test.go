@@ -701,16 +701,18 @@ use_repo(ts, "npm_typescript")
 			return string(data)
 		}
 		writeWorkspace(t, dir, map[string]string{
-			"vite.patch":      patch,
-			"ts-version.json": `{"devDependencies":{"typescript":"7.0.2"}}`,
+			"3rdparty/vite/BUILD":      `exports_files(["vite.patch"])`,
+			"3rdparty/vite/vite.patch": patch,
+			"tools/test/defs.bzl":      strings.Replace(read("tools/test/defs.bzl"), "js_test(", `js_test(exec_properties = {"Pool": "linux", "cpu": "2"},`, 1),
+			"ts-version.json":          `{"devDependencies":{"typescript":"7.0.2"}}`,
 			"MODULE.bazel": strings.Replace(read("MODULE.bazel"), `pnpm_lock = "//:pnpm-lock.yaml"`,
-				`pnpm_lock = "//:pnpm-lock.yaml", patches = {"vite": ["//:vite.patch"]}, patch_args = {"vite": ["-p1"]}`, 1) + ts,
+				`pnpm_lock = "//:pnpm-lock.yaml", patches = {"vite": ["//:3rdparty/vite/vite.patch"]}, patch_args = {"vite": ["-p1"]}`, 1) + ts,
 			"pnpm-lock.yaml": strings.Replace(read("pnpm-lock.yaml"), "      vitest:", "      vite:\n        specifier: 7.3.8\n        version: 7.3.8\n      vitest:", 1),
 			"src/add.ts":     "export const add = (a: number, b: number): number => a + b;\n",
 			"tsconfig.json":  `{"compilerOptions":{"target":"ES2022","module":"CommonJS","strict":true}}`,
 			"BUILD": `load("@npm//:vite/package_json.bzl", vite_bin = "bin")
 load("@aspect_rules_ts//ts:defs.bzl", "ts_project")
-` + strings.ReplaceAll(read("BUILD"), `data = [":lib",`, `data = [":compile", ":lib",`) + `exports_files(["vite.patch"])
+` + strings.ReplaceAll(read("BUILD"), `data = [":lib",`, `data = [":compile", ":lib",`) + `
 ts_project(name = "compile", srcs = ["src/add.ts"], tsconfig = "tsconfig.json", transpiler = "tsc")
 `,
 		})
@@ -758,7 +760,7 @@ ts_project(name = "compile", srcs = ["src/add.ts"], tsconfig = "tsconfig.json", 
 		t.Fatalf("fresh worker: %+v", st)
 	}
 	compareProducts(t, want, products(dir, "fazel"))
-	writeWorkspace(t, dir, map[string]string{"vite.patch": strings.Replace(patch, "Patched Vite", "Edited Vite", 1)})
+	writeWorkspace(t, dir, map[string]string{"3rdparty/vite/vite.patch": strings.Replace(patch, "Patched Vite", "Edited Vite", 1)})
 	st := s.build(t, dir, local, p.targets...)
 	got, err := os.ReadFile(filepath.Join(dir, "fazel-bin/node_modules/.aspect_rules_js/vite@7.3.8/node_modules/vite/package.json"))
 	if err != nil || !bytes.Contains(got, []byte("Edited Vite")) || st.Hit || st.Executed != 1 {

@@ -41,9 +41,8 @@ func (w *repoWork) source(l labelValue) (repoSource, error) {
 			return repoSource{}, err
 		}
 	}
-	if err := w.a.checkBoundary(l.label); err != nil {
-		return repoSource{}, err
-	}
+	// Repository rules resolve labels as paths, not configured targets.
+	// For example, a lockfile can name a patch below another BUILD file.
 	name := w.a.graph.Repositories.sourcePath(path.Join(l.pkg, l.name))
 	if name == "" {
 		return repoSource{}, fmt.Errorf("no filesystem path for %s", l)

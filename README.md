@@ -106,8 +106,10 @@ Vite 7.3.8 through `npm_translate_lock`. The upstream `aspect_rules_ts`
 20 pinned native packages and generates `@npm_typescript`'s BUILD file
 from a template. An upstream `ts_project` validates the configuration and
 compiles `src/add.ts`. All eight Vitest targets import the compiled JavaScript
-in both loader modes. Upstream `rules_js` resolves the patch label with
-`Label.relative()` and copies the expanded package with `bazel_lib`'s
+in both loader modes and set `exec_properties` on `js_test`. Repository
+rules read the root-relative patch `//:3rdparty/vite/vite.patch` even
+though `3rdparty/vite` has its own BUILD file. Ordinary target dependencies
+still respect package boundaries. `rules_js` copies the package with `bazel_lib`'s
 `copy_directory` toolchain. The test compares 3,539 products across the
 target and execution configurations with Bazel 9 and on a fresh HTTP worker.
 Editing the patch reruns one of 198 actions. Editing the TypeScript source

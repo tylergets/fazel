@@ -439,12 +439,12 @@ func (p *loader) defineRule(thread *starlark.Thread, _ *starlark.Builtin, args s
 		if test {
 			r.kind = "custom_test"
 		}
-		var testonly starlark.Value
+		var testonly, properties starlark.Value
 		var licenses, features, environments stringList
 		params := make([]any, 0, 10+2*len(fields))
 		params = append(params, "name", &r.name, "visibility??", (*visibilityList)(&r.visibility), "tags??", &r.tags, "testonly??", &testonly, "applicable_licenses??", &licenses)
 		params = append(params, "compatible_with?", &environments, "exec_compatible_with?", (*labelList)(&r.execConstraints),
-			"target_compatible_with?", (*labelList)(&r.targetConstraints), "features?", &features)
+			"target_compatible_with?", (*labelList)(&r.targetConstraints), "features?", &features, "exec_properties?", &properties)
 		scope := "universal"
 		if setting != nil {
 			params = append(params, "build_setting_default", &c.setting, "scope?", &scope)
@@ -478,6 +478,16 @@ func (p *loader) defineRule(thread *starlark.Thread, _ *starlark.Builtin, args s
 		}
 		if err := starlark.UnpackArgs(fn.Name(), args, omitNone(kwargs), params...); err != nil {
 			return nil, err
+		}
+		// Execution properties describe remote scheduling. Local actions
+		// inherit no environment variables from them.
+		c.values["exec_properties"] = emptyDict
+		if properties != nil {
+			dict, err := stringDictAttr("exec_properties", "string_dict", properties)
+			if err != nil {
+				return nil, err
+			}
+			c.values["exec_properties"] = dict
 		}
 		// A toolchain registration package may also declare unrelated
 		// validation targets. Only requested targets need their fragments.
