@@ -89,6 +89,17 @@ chmod u+w "$demo/re2-modules"
 Both tools use `-include cstdint` because this Abseil release uses `uintptr_t`
 without including its header under GCC 16. The checkout stays unmodified.
 
+The [Bzlmod logging example](https://github.com/bazelbuild/examples/tree/b3cd1925b9623075a53a45cb82fc4df045d64275/bzlmod/01-depend_on_bazel_module)
+imports glog 0.5.0 through a repository alias. Its Starlark rule expands five
+header templates. A transitive dependency, gflags 2.2.2, generates four more
+headers with `awk`. Both libraries expose headers through virtual include paths.
+
+```sh
+cp -R "$MODULE_LOGGING_SRC" "$demo/logging"
+chmod u+w "$demo/logging"
+(cd "$demo/logging" && "$fazel" run //:main)
+```
+
 The [enum generator](https://github.com/bazelbuild/examples/tree/b3cd1925b9623075a53a45cb82fc4df045d64275/rules/generating_code)
 uses `ctx.actions.run` to execute a Python tool. One action writes `values.h`
 and `values.py`. The upstream C++ and Python programs consume those files:
@@ -175,6 +186,11 @@ Cold analysis, including archive extraction and patching, took 195 ms.
 Warm analysis took 14 ms. Storing compiler inputs as indices into the
 source list reduced the cached graph from 1,456,435 to 439,607 bytes.
 
+The [glog and gflags benchmark](LOGGING_BENCHMARKS.md) took **1.110 s cold
+and 8 ms warm** with Fazel, versus **4.363 s and 3.278 s** with Bazel in
+batch mode. All nine generated headers, eleven objects and the executable
+matched across three rounds at `bbbcde4`.
+
 Fazel schedules heavier ready compilations first, estimating cost from source
 size and declared headers. In a separate comparison alternating `921f714`
 and `231f493` over three rounds with 16 workers, median cold time fell
@@ -251,7 +267,7 @@ With this file in `docs/BUILD`, `fazel build //docs:manual` writes
 | Custom `rule` implementations with label, output, string and integer attributes, custom `provider` fields, `DefaultInfo(files=…)` and transitive file depsets | Applying aspects, provider initializers, non-file depsets and orders other than default and postorder |
 | `ctx.actions.write`, `expand_template`, `declare_file`, `run_shell`, `run`, `args().add` and `add_all` | Parameter files, tree artifacts and full action APIs |
 | Native `py_binary`, `py_library` and `py_test` with local Python 3, Bazel 7's launcher and the `rules_python` 0.25.0 `py_binary` macro | Custom Python runtimes, zip launchers and full `rules_python` support |
-| `cc_library`, `cc_binary`, `cc_test` with Nix GCC; `--cxxopt`, `-c fastbuild`, `-c opt`, `-c dbg` | Custom C++ toolchains and full C++ rule attributes |
+| `cc_library`, `cc_binary`, `cc_test` with Nix GCC; `include_prefix`, `strip_include_prefix`, `copts`, `--cxxopt`, `-c fastbuild`, `-c opt`, `-c dbg` | Custom C++ toolchains and full C++ rule attributes |
 | `filegroup`, multi-output `genrule`, `tools`, `cmd_bash`, `$(location)`, `$(execpath)`, `$(rootpath)`, `$(rlocationpath)` | Complete Make variable expansion |
 | Shell rules, `test_suite`, cross-package `config_setting`, `select` and the default Linux exec transition | Custom transitions, package groups and other language rulesets |
 
@@ -354,7 +370,8 @@ nix flake check                                  # Build and run compatibility c
 nix develop -c go test -count=1 -v ./...          # Run tests with verbose output
 ./scripts/benchmark.sh 20                         # Regenerate BENCHMARKS.md
 ./scripts/benchmark.sh --upstream 3               # Upstream projects and generators
-./scripts/benchmark.sh --registry 3               # RE2 with transitive Bzlmod dependencies
+./scripts/benchmark.sh --registry 3               # RE2 and glog with transitive dependencies
+./scripts/benchmark.sh --logging 3                # glog and gflags only
 ./scripts/benchmark.sh --exec 3                   # Target and exec generators
 ./scripts/benchmark.sh --providers 3              # Provider examples and 2,048 libraries
 nix develop -c go test -run '^$' -bench '^BenchmarkMemory$' -benchtime=3x ./integration
