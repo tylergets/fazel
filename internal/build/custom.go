@@ -13,6 +13,7 @@ import (
 // contains ordinary actions with fully resolved, workspace-relative paths.
 type customRule struct {
 	toolchains toolchainRequirements
+	provides   *starlark.List
 	impl       starlark.Callable
 	values     starlark.StringDict
 	inputs     map[string]inputAttr
@@ -131,11 +132,17 @@ func (p *loader) defineRule(_ *starlark.Thread, _ *starlark.Builtin, args starla
 	var impl starlark.Callable
 	var attrs *starlark.Dict
 	var doc string
-	var genfiles bool
+	var genfiles, executable, test bool
+	var provides *starlark.List
 	var toolchains toolchainRequirements
 	var fragments stringList
-	if err := starlark.UnpackArgs("rule", args, kwargs, "implementation", &impl, "attrs", &attrs, "doc?", &doc, "output_to_genfiles?", &genfiles, "toolchains?", &toolchains, "fragments?", &fragments); err != nil {
+	if err := starlark.UnpackArgs("rule", args, kwargs, "implementation", &impl, "attrs?", &attrs, "doc?", &doc,
+		"output_to_genfiles?", &genfiles, "toolchains?", &toolchains, "fragments?", &fragments,
+		"executable?", &executable, "test?", &test, "provides?", &provides); err != nil {
 		return nil, err
+	}
+	if attrs == nil {
+		attrs = starlark.NewDict(0)
 	}
 	// Decode the attribute schema once per rule definition, not per target.
 	type field struct {
@@ -185,8 +192,11 @@ func (p *loader) defineRule(_ *starlark.Thread, _ *starlark.Builtin, args starla
 		if len(fragments) > 0 {
 			return nil, fmt.Errorf("unsupported rule fragments %v", fragments)
 		}
-		c := &customRule{impl: impl, toolchains: toolchains, values: starlark.StringDict{}, inputs: map[string]inputAttr{}, outputs: map[string][]string{}}
-		r := &rule{kind: "custom", custom: c, visibility: p.visibility}
+		c := &customRule{impl: impl, toolchains: toolchains, provides: provides, values: starlark.StringDict{}, inputs: map[string]inputAttr{}, outputs: map[string][]string{}}
+		r := &rule{kind: "custom", custom: c, visibility: p.visibility, executable: executable || test}
+		if test {
+			r.kind = "custom_test"
+		}
 		var testonly starlark.Value
 		params := []any{"name", &r.name, "visibility??", &r.visibility, "tags?", &r.tags, "testonly?", &testonly}
 		values := make([]starlark.Value, len(fields))
@@ -407,12 +417,18 @@ func (a *analyzer) resolveCustom(l label, r *rule) (target, error) {
 	if err != nil {
 		return target{}, err
 	}
+	out := &ruleOutputs{Struct: record("outputs", outputs)}
+	if r.executable {
+		out.actions = &actions
+	}
 	ctx := record("ctx", starlark.StringDict{
-		"attr": record("attr", c.values), "file": record("file", inputs), "outputs": record("outputs", outputs),
+		"attr": record("attr", c.values), "file": record("file", inputs), "outputs": out,
 		"files": &filesByAttr, "executable": record("executable", executables),
-		"label":      labelValue{l},
-		"toolchains": toolchains,
-		"actions":    actions.builtins(),
+		"label":           labelValue{l},
+		"toolchains":      toolchains,
+		"actions":         actions.builtins(),
+		"runfiles":        starlark.NewBuiltin("runfiles", makeRunfiles),
+		"expand_location": starlark.NewBuiltin("expand_location", actions.expandLocation),
 	})
 	result, err := starlark.Call(&starlark.Thread{Name: l.String()}, c.impl, starlark.Tuple{ctx}, nil)
 	if err != nil {
@@ -430,8 +446,21 @@ func (a *analyzer) resolveCustom(l label, r *rule) (target, error) {
 		}
 		a.producers[name] = producer
 	}
-	err = t.acceptProviders(result)
-	return t, err
+	if err := t.acceptProviders(result); err != nil {
+		return target{}, err
+	}
+	if c.provides != nil {
+		for item := range c.provides.Elements() {
+			p, ok := item.(*provider)
+			if !ok || t.providers[p.key] == nil {
+				return target{}, fmt.Errorf("rule did not return advertised provider %s", item)
+			}
+		}
+	}
+	if err := out.checkExecutable(&t); err != nil {
+		return target{}, err
+	}
+	return t, nil
 }
 
 func (s *ruleActions) text(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {

@@ -109,6 +109,7 @@ func (t *target) acceptProviders(result starlark.Value) error {
 	if list, ok := result.(*starlark.List); ok {
 		items = list
 	}
+	hasDefault := false
 	for item := range starlark.Elements(items) {
 		info, ok := item.(*starlarkstruct.Struct)
 		if !ok {
@@ -122,11 +123,20 @@ func (t *target) acceptProviders(result starlark.Value) error {
 			}
 			t.toolchain = info
 		case starlark.String("DefaultInfo"):
-			if t.defaults != nil {
+			if hasDefault {
 				return fmt.Errorf("duplicate DefaultInfo")
 			}
+			hasDefault = true
 			files, _ := info.Attr("files")
-			t.defaults = files.(*fileSet)
+			t.defaults, _ = files.(*fileSet)
+			if exe, _ := info.Attr("executable"); exe != nil {
+				t.programs = []string{exe.(*ruleFile).name}
+			}
+			if rf, _ := info.Attr("runfiles"); rf != nil {
+				for _, file := range rf.(*ruleRunfiles).files.flatten() {
+					t.runfiles = append(t.runfiles, file.(*ruleFile).name)
+				}
+			}
 		default:
 			p, ok := ctor.(*provider)
 			if !ok || p.key == "" {

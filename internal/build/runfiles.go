@@ -1,11 +1,13 @@
 package build
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 
 	"go.starlark.net/syntax"
 )
@@ -97,21 +99,45 @@ func (g *graph) runProgram(program string, opts Options) error {
 		return err
 	}
 	cmd := exec.Command(filepath.Join(workspace, outputPath(program)), opts.Args...)
+	repo := filepath.Join(root, name)
+	cmd.Dir = repo
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
-	cmd.Env = append(os.Environ(), "RUNFILES_DIR="+root, "JAVA_RUNFILES="+root)
+	cmd.Env = append(os.Environ(), "PWD="+repo, "RUNFILES_DIR="+root, "JAVA_RUNFILES="+root)
 	if opts.Command == "test" {
 		tmp := filepath.Join(dir, "tmp")
 		if err := os.Mkdir(tmp, 0700); err != nil {
 			return err
 		}
-		repo := filepath.Join(root, name)
-		cmd.Dir = repo
-		cmd.Env = append(cmd.Env, "PWD="+repo, "TEST_SRCDIR="+root, "TEST_WORKSPACE="+name,
+		cmd.Env = append(cmd.Env, "TEST_SRCDIR="+root, "TEST_WORKSPACE="+name,
 			"TEST_TMPDIR="+tmp, "TEST_BINARY="+strings.TrimPrefix(program, binPrefix))
 	} else {
 		cmd.Env = append(cmd.Env, "BUILD_WORKSPACE_DIRECTORY="+workspace, "BUILD_WORKING_DIRECTORY="+workspace)
 	}
-	return cmd.Run()
+	err = cmd.Run()
+	// Bazel's shell launcher accepts executable text without a shebang.
+	// Nix build sandboxes also lack the conventional /bin/bash interpreter.
+	if errors.Is(err, syscall.ENOEXEC) || errors.Is(err, os.ErrNotExist) {
+		f, openErr := os.Open(cmd.Path)
+		if openErr != nil {
+			return err
+		}
+		var buf [512]byte
+		n, _ := f.Read(buf[:])
+		f.Close()
+		header := string(buf[:n])
+		if strings.ContainsRune(header, 0) || (errors.Is(err, os.ErrNotExist) && !strings.HasPrefix(header, "#!/bin/bash\n")) {
+			return err
+		}
+		shell := os.Getenv("FAZEL_SCRIPT_SHELL")
+		if shell == "" {
+			shell = "bash"
+		}
+		script := exec.Command(shell, cmd.Args...)
+		script.Dir, script.Env = cmd.Dir, cmd.Env
+		script.Stdin, script.Stdout, script.Stderr = cmd.Stdin, cmd.Stdout, cmd.Stderr
+		return script.Run()
+	}
+	return err
 }
 
 func linkRunfiles(root, name, binPrefix string, files []string, source func(string, bool) string) error {

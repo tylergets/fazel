@@ -39,10 +39,22 @@ var defaultInfoBuiltin = starlark.NewBuiltin("DefaultInfo", defaultInfo)
 
 func defaultInfo(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 	var files *fileSet
-	if err := starlark.UnpackArgs("DefaultInfo", args, kwargs, "files", &files); err != nil {
+	var executable *ruleFile
+	var runfiles *ruleRunfiles
+	if err := starlark.UnpackArgs("DefaultInfo", args, kwargs, "files??", &files, "executable??", &executable, "runfiles??", &runfiles); err != nil {
 		return nil, err
 	}
-	return record("DefaultInfo", starlark.StringDict{"files": files}), nil
+	fields := starlark.StringDict{}
+	if files != nil {
+		fields["files"] = files
+	}
+	if executable != nil {
+		fields["executable"] = executable
+	}
+	if runfiles != nil {
+		fields["runfiles"] = runfiles
+	}
+	return record("DefaultInfo", fields), nil
 }
 
 type ruleActions struct {

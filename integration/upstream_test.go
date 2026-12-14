@@ -50,8 +50,11 @@ var generatorProject = project{"Bazel enum generator b3cd192", "MODULE_GENERATOR
 var providersProject = project{"Bazel provider rules b3cd192", "MODULE_GENERATORS_SRC",
 	[]string{"//depsets:d", "//mandatory_provider:n", "//optional_provider:n"}, 4}
 
+var runtimeProject = project{"Bazel executable and test rules b3cd192", "MODULE_GENERATORS_SRC",
+	[]string{"//executable:bazel_haikus", "//test_rule:80columns", "//runfiles:e", "//runfiles:bin", "//expand_template:hello"}, 9}
+
 func (p project) usesPython() bool {
-	return p.src == generatorProject.src || p.src == "MODULE_FANOUT_SRC"
+	return p.name == generatorProject.name || p.name == providersProject.name || p.src == "MODULE_FANOUT_SRC"
 }
 
 func (p project) compareExec() bool {
@@ -75,7 +78,7 @@ func (p project) buildArgs() []string {
 
 func (p project) bazelTargets() []string {
 	args := []string{"--dynamic_mode=off"}
-	if p.src == "EXAMPLES_SRC" {
+	if p.src == "EXAMPLES_SRC" || p.name == runtimeProject.name {
 		args = append(args, "--shell_executable="+os.Getenv("EXAMPLES_SHELL"))
 	}
 	if p.usesPython() {
@@ -225,7 +228,7 @@ func TestUpstream(t *testing.T) {
 	s := setup(t)
 	t.Setenv("USE_BAZEL_VERSION", "7.6.0")
 	t.Setenv("MY_SHELL_BIN_PATH", os.Getenv("BAZEL_SH"))
-	for _, p := range append(slices.Clone(upstreamProjects), registryProject, generatorProject, providersProject, loggingProject) {
+	for _, p := range append(slices.Clone(upstreamProjects), registryProject, generatorProject, providersProject, loggingProject, runtimeProject) {
 		t.Run(p.name, func(t *testing.T) {
 			ref := s.bazel(t, p.checkout(t), p.bazelTargets()...)
 			want := p.products(t, ref)
@@ -245,6 +248,10 @@ func TestUpstream(t *testing.T) {
 				case "MODULE_LOGGING_SRC":
 					run(t, dir, filepath.Join(dir, "fazel-bin", "main"))
 				case "MODULE_GENERATORS_SRC":
+					if p.name == runtimeProject.name {
+						s.checkRulePrograms(t, dir, ref, cacheDir)
+						continue
+					}
 					if p.name == providersProject.name {
 						// a_impl.foo reaches d via both b and c. A source change
 						// should invalidate only the consuming Python action.
@@ -327,7 +334,7 @@ func TestUpstream(t *testing.T) {
 						t.Fatalf("RE2 failed: %s", log)
 					}
 				case "BROTLI_SRC":
-					encoded := run(t, dir, s.binary, "run", "--cache-dir", cacheDir, "//:brotli", "--", "-c", "LICENSE")
+					encoded := run(t, dir, s.binary, "run", "--cache-dir", cacheDir, "//:brotli", "--", "-c", filepath.Join(dir, "LICENSE"))
 					expected := run(t, dir, filepath.Join(ref, "brotli"), "-c", "LICENSE")
 					if !bytes.Equal(encoded, expected) || len(encoded) == 0 {
 						t.Fatal("compressed output differs")
@@ -381,6 +388,16 @@ func BenchmarkRegistry(b *testing.B) {
 
 func BenchmarkLogging(b *testing.B) {
 	benchmarkProjects(b, []project{loggingProject}, loggingScope)
+}
+
+func BenchmarkRuntime(b *testing.B) {
+	benchmarkProjects(b, []project{runtimeProject}, `- The original bazelbuild/examples rules workspace at b3cd192 generates a
+  fortune script and its data, a line-length test, two shell executables and
+  a library script, plus a C++ source, object and binary via rules_cc 0.0.9.
+- Bazel uses the Nix shell wrapper for the fortune rule's run_shell command.
+  All nine files are compared. Fazel restores all nine actions warm.
+  Program invocation and test execution are outside the build timings.
+`)
 }
 
 func BenchmarkGenerator(b *testing.B) {

@@ -9,6 +9,48 @@ import (
 	"testing"
 )
 
+func (s suite) checkRulePrograms(t *testing.T, dir, ref, cacheDir string) {
+	t.Helper()
+	launch := func(target string) []byte {
+		t.Helper()
+		return run(t, dir, s.binary, "run", "--cache-dir", cacheDir, target)
+	}
+	data, err := os.ReadFile(filepath.Join(dir, "runfiles/data.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, label := range []string{"//runfiles:e", "//runfiles:bin"} {
+		if got := launch(label); !bytes.Equal(got, data) {
+			t.Fatalf("%s: expected %q, got %q", label, data, got)
+		}
+	}
+	fortunes, err := os.ReadFile(filepath.Join(ref, "executable/bazel_haikus.fortunes"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := launch("//executable:bazel_haikus"); bytes.Count(got, []byte("\n")) != 3 || !bytes.Contains(fortunes, got) {
+		t.Fatalf("expected a three-line fortune, got %q", got)
+	}
+	if got := launch("//expand_template:hello"); !bytes.Equal(got, run(t, dir, filepath.Join(ref, "expand_template/hello"))) {
+		t.Fatalf("unexpected C++ program output: %q", got)
+	}
+	run(t, dir, s.binary, "test", "--cache-dir", cacheDir, "//test_rule:all")
+	// Editing a runfile must affect the test even if its script is cached.
+	f, err := os.OpenFile(filepath.Join(dir, "test_rule/BUILD"), os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = f.Write(append(bytes.Repeat([]byte("#"), 81), '\n'))
+	if closeErr := f.Close(); err != nil || closeErr != nil {
+		t.Fatal(err, closeErr)
+	}
+	cmd := exec.CommandContext(t.Context(), s.binary, "test", "--cache-dir", cacheDir, "//test_rule:80columns")
+	cmd.Dir = dir
+	if log, err := cmd.CombinedOutput(); err == nil || !bytes.Contains(log, bytes.Repeat([]byte("#"), 81)) {
+		t.Fatalf("expected long-line failure: %v: %s", err, log)
+	}
+}
+
 func TestRunfiles(t *testing.T) {
 	s := setup(t)
 	bash, err := exec.LookPath("bash")

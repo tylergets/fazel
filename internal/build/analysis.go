@@ -113,6 +113,10 @@ func (a *analyzer) materialize(t target) []string {
 	}
 	if len(a.producers) != 0 {
 		a.materializeFiles(t.files)
+		if len(t.programs) != 0 {
+			a.materializeFiles(t.programs)
+			a.materializeFiles(t.runfiles)
+		}
 	}
 	return t.files
 }
@@ -334,7 +338,7 @@ func analyze(targets []string, store cache.Store, stats *Stats, opts Options) (g
 	if err != nil {
 		return graph{}, err
 	}
-	keyParts := []string{"graph-v17", opts.Mode, opts.Command, os.Getenv("FAZEL_SCRIPT_SHELL")}
+	keyParts := []string{"graph-v18", opts.Mode, opts.Command, os.Getenv("FAZEL_SCRIPT_SHELL")}
 	if len(opts.Cxxopts) > 0 {
 		keyParts = append(keyParts, cache.Key("cxxopt", opts.Cxxopts))
 	}
@@ -564,6 +568,7 @@ func (a *analyzer) resolveRule(l label, r *rule) (target, error) {
 			if err != nil {
 				return target{}, err
 			}
+			a.materialize(child)
 			t.programs = append(t.programs, child.programs...)
 		}
 		return t, nil
