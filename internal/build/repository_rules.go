@@ -65,11 +65,12 @@ func (r *resolver) repositoryRule(prefix string) builtinFunc {
 		if err := starlark.UnpackArgs("repository_rule", args, kwargs, "implementation", &impl, "environ?", &environ, "local?", &local, "configure?", &configure, "attrs?", &schema, "doc?", &doc); err != nil {
 			return nil, err
 		}
-		return starlark.NewBuiltin(impl.Name(), func(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+		return starlark.NewBuiltin(impl.Name(), func(caller *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 			if r == nil {
 				return nil, fmt.Errorf("repository rule %s cannot be called from a BUILD file", fn.Name())
 			}
-			values, err := repoAttributes(fn.Name(), schema, args, kwargs, true)
+			from, _ := caller.Local("package").(string)
+			values, err := r.repoAttributes(from, fn.Name(), schema, args, kwargs, true)
 			if err != nil {
 				return nil, err
 			}

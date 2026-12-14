@@ -64,11 +64,15 @@ func (r *resolver) extensionModules(file label, symbol string, classes *starlark
 					tags[k] = starlark.NewList(nil)
 				}
 			}
+			pkg := ""
+			if repo != "" {
+				pkg = "external/" + repo
+			}
 			for _, tag := range use.tags {
 				if schemas[tag.name] == nil {
 					return nil, fmt.Errorf("%s: unknown tag %s.%s", m.name, symbol, tag.name)
 				}
-				values, err := repoAttributes(tag.name, schemas[tag.name], tag.args, tag.kwargs, false)
+				values, err := r.repoAttributes(pkg, tag.name, schemas[tag.name], tag.args, tag.kwargs, false)
 				if err != nil {
 					return nil, fmt.Errorf("%s: %w", m.name, err)
 				}
@@ -89,7 +93,7 @@ func (r *resolver) extensionModules(file label, symbol string, classes *starlark
 	return list, nil
 }
 
-func repoAttributes(fn string, schema *starlark.Dict, args starlark.Tuple, kwargs []starlark.Tuple, repository bool) (starlark.StringDict, error) {
+func (r *resolver) repoAttributes(pkg, fn string, schema *starlark.Dict, args starlark.Tuple, kwargs []starlark.Tuple, repository bool) (starlark.StringDict, error) {
 	if len(args) != 0 {
 		return nil, fmt.Errorf("%s requires named arguments", fn)
 	}
@@ -122,7 +126,15 @@ func repoAttributes(fn string, schema *starlark.Dict, args starlark.Tuple, kwarg
 		}
 		switch kind {
 		case starlark.String("label"), starlark.String("files"):
-			if _, ok := values[k].(labelValue); !ok && values[k] != starlark.None {
+			// Resolve a tag's strings in the declaring module, not the
+			// module containing the extension implementation.
+			if text, ok := starlark.AsString(values[k]); ok {
+				l, err := r.a.parseLabel(pkg, text)
+				if err != nil {
+					return nil, fmt.Errorf("%s: %s: %w", fn, k, err)
+				}
+				values[k] = labelValue{l}
+			} else if _, ok := values[k].(labelValue); !ok && values[k] != starlark.None {
 				return nil, fmt.Errorf("%s: expected a Label for %s", fn, k)
 			}
 		case starlark.String("string"), starlark.String("int"), starlark.String("bool"):

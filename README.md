@@ -632,7 +632,7 @@ With this file in `docs/BUILD`, `fazel build //docs:manual` writes
 | `build`, `run`, `test`, `//:all`, `//...`, `--jobs` | Query commands, test sharding and runfiles manifests |
 | `.bzl` macros, `native`, `glob`, `package`, `exports_files`, `alias`, `local_repository`, offline WORKSPACE `http_archive` | General WORKSPACE macros and network fetches |
 | `bazel_dep`, local registry selection with `max_compatibility_level`, `local_path_override`, `single_version_override`, `use_extension`, `use_repo`, `override_repo`, `use_repo_rule`, offline `http_file` and `http_archive` | Simultaneous versions of a module, root archive and Git overrides, network registries |
-| `tag_class`, `module_ctx.modules`, dev dependencies, `repository_rule` attributes, `path(Label(...))`, `execute`, `read` and generated files | Label-valued tags, arbitrary host commands and generated symlinks |
+| `tag_class`, label-valued tags, `module_ctx.modules`, dev dependencies, `repository_rule` attributes, `path(Label(...))`, `execute`, `read` and generated files | Label-list tags, arbitrary host commands and generated symlinks |
 | Root and dependency `register_toolchains` labels and `:all` patterns, Linux x86-64 constraints, `ToolchainInfo` and `ctx.toolchains` | Recursive toolchain patterns and cross-compilation |
 | `toolchains` with `TemplateVariableInfo` in genrules and C++ `copts`, `ctx.var` for `COMPILATION_MODE`, `TARGET_CPU`, `BINDIR` and `GENDIR` | Full Make variable expansion |
 | Computed private label and label-list defaults, `values` constraints for strings and integers, forward references in `select` | Configurable attributes as inputs to rule transitions |
@@ -708,6 +708,10 @@ and applies them before the ordered, checksummed patches. It publishes
 verified trees under the local cache’s `repositories/` directory. A fresh cache
 needs the archives even when restoring analysis over HTTP. For `http_file`,
 Fazel checks the SHA-256 of the file in `BAZEL_DISTDIR` on every build.
+
+Extension and repository rules can read source labels, including the
+`node_version_from_nvmrc` tag in `rules_nodejs`. Fazel checks the file
+contents before reusing a local or remote analysis result.
 
 The [compatibility suite](integration/bazel_test.go) builds 16 fixtures with
 both tools in separate Git worktrees. It compares paths, file types, executable

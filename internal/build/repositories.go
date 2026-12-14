@@ -699,7 +699,7 @@ func (r *resolver) invokeExtension(p *loader, l label, ext *extension, mod starl
 		if !ok {
 			return fmt.Errorf("unknown repository rule %s", ext.symbol)
 		}
-		_, err := starlark.Call(p.thread(ext.symbol, l.pkg), fn, nil, ext.direct)
+		_, err := starlark.Call(p.thread(ext.symbol, p.pkg), fn, nil, ext.direct)
 		return err
 	}
 	def, ok := mod[ext.symbol].(*starlarkstruct.Struct)

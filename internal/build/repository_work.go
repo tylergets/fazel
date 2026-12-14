@@ -105,9 +105,32 @@ func (w *repoWork) file(_ *starlark.Thread, _ *starlark.Builtin, args starlark.T
 }
 
 func (w *repoWork) read(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
-	var name string
-	if err := starlark.UnpackArgs("read", args, kwargs, "path", &name); err != nil {
+	var value starlark.Value
+	if err := starlark.UnpackArgs("read", args, kwargs, "path", &value); err != nil {
 		return nil, err
+	}
+	if l, ok := value.(labelValue); ok {
+		// A module can supply a tag without any of its source files having
+		// been loaded yet. Materialize it only if the extension reads it.
+		if repo, _ := splitRepository(l.pkg); repo != "" {
+			if _, err := w.materialize(repo, repo); err != nil {
+				return nil, err
+			}
+		}
+		if err := w.a.checkBoundary(l.label); err != nil {
+			return nil, err
+		}
+		name := path.Join(l.pkg, l.name)
+		data, err := w.a.graph.Repositories.readFile(name)
+		if err != nil {
+			return nil, err
+		}
+		w.a.graph.Modules[name] = cache.Digest(data)
+		return starlark.String(data), nil
+	}
+	name, ok := starlark.AsString(value)
+	if !ok {
+		return nil, fmt.Errorf("read requires a relative path or Label")
 	}
 	if err := w.open(); err != nil {
 		return nil, err

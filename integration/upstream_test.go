@@ -669,6 +669,24 @@ func TestVitest(t *testing.T) {
 	if err := cmd.Run(); err == nil || !strings.Contains(stderr.String(), "broken total") || !strings.Contains(stdout.String(), "case1.test.js") {
 		t.Fatalf("expected one failure and one pass: %v\n%s%s", err, &stdout, &stderr)
 	}
+	// rules_nodejs reads the root's label-valued tag. A changed .nvmrc must
+	// invalidate analysis even though override_repo still supplies the SDK.
+	dir = p.checkout(t)
+	module, err := os.ReadFile(filepath.Join(dir, "MODULE.bazel"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeWorkspace(t, dir, map[string]string{
+		"MODULE.bazel": string(module) + "\n" + `node.toolchain(node_version_from_nvmrc = "//:.nvmrc")`,
+		".nvmrc":       "24.22.1",
+	})
+	s.build(t, dir, local, p.targets...)
+	writeWorkspace(t, dir, map[string]string{".nvmrc": "broken"})
+	cmd = exec.CommandContext(t.Context(), s.binary, append([]string{"build", "--cache-dir", local}, p.targets...)...)
+	cmd.Dir = dir
+	if log, err := cmd.CombinedOutput(); err == nil || !bytes.Contains(log, []byte("Invalid node version: broken")) {
+		t.Fatalf("expected rules_nodejs to reject edited .nvmrc: %v\n%s", err, log)
+	}
 }
 
 // Compile and link across repository boundaries. Both worktrees contain
