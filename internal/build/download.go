@@ -121,7 +121,7 @@ func (w *repoWork) download(_ *starlark.Thread, fn *starlark.Builtin, args starl
 	if pin.NPM != "" {
 		pin.Integrity = integrity
 	}
-	source, err := pinnedPath(w.a.cacheDir, filename, pin.NPM, digest, integrity)
+	source, err := w.a.pinnedPath(filename, pin.NPM, digest, integrity)
 	if err != nil {
 		return nil, err
 	}

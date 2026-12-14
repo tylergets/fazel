@@ -58,6 +58,7 @@ func run(args []string) error {
 		return fmt.Errorf("unknown command %q", args[0])
 	}
 	flags.StringVar(&opts.Strategy, "spawn_strategy", "local", "execution tree: local or isolated")
+	flags.BoolVar(&opts.DisableDownloads, "repository_disable_download", false, "use only local repository downloads")
 	flags.StringVar(&opts.Cleanup, "cleanup", "deferred", "local execution tree cleanup: deferred or immediate")
 	flags.IntVar(&opts.Jobs, "jobs", runtime.GOMAXPROCS(0), "maximum concurrent actions")
 	flags.IntVar(&opts.Jobs, "j", runtime.GOMAXPROCS(0), "maximum concurrent actions")

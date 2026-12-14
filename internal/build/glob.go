@@ -111,7 +111,7 @@ func (a *analyzer) glob(g globRecord) ([]string, error) {
 	var found []string
 	repo, _ := splitRepository(g.Pkg)
 	source := a.graph.Repositories[repo]
-	if err := source.ensureFiles(a.cacheDir); err != nil {
+	if err := source.ensureFiles(a.repositoryCache); err != nil {
 		return nil, err
 	}
 	for _, patterns := range []stringList{g.Include, g.Exclude} {

@@ -865,26 +865,33 @@ func checkRulesJS(t *testing.T, p project, command string) {
 				}
 			}
 			t.Setenv("BAZEL_DISTDIR", dist)
-			if os.Getenv("FAZEL_FETCH_NPM") == "1" {
+			local := t.TempDir()
+			offline := append([]string{"--repository_disable_download"}, p.targets...)
+			cmd := exec.CommandContext(t.Context(), s.binary, append([]string{"build", "--cache-dir=" + local}, offline...)...)
+			cmd.Dir = p.checkout(t)
+			if log, err := cmd.CombinedOutput(); err == nil || !bytes.Contains(log, []byte("vitest-3.2.6.tgz")) || !bytes.Contains(log, []byte("downloads disabled")) {
+				t.Fatalf("expected missing offline Vitest: %v %s", err, log)
+			}
+			if os.Getenv("FAZEL_TEST_NETWORK") == "1" {
 				// A cold cache needs the missing tarball. Drop the expanded
 				// repositories to force an offline reconstruction from the pin.
-				local := t.TempDir()
 				for _, warm := range []bool{false, true} {
+					args := p.targets
 					if warm {
 						if err := os.RemoveAll(filepath.Join(local, "repositories")); err != nil {
 							t.Fatal(err)
 						}
-						t.Setenv("FAZEL_FETCH_NPM", "")
+						args = offline
 					}
 					fresh := p.checkout(t)
-					st := s.build(t, fresh, local, p.targets...)
+					st := s.build(t, fresh, local, args...)
 					if st.Hit != warm || st.Restored != p.expectedHits(warm) {
 						t.Fatalf("npm fetch warm=%v: %+v", warm, st)
 					}
 					compareProducts(t, want, p.products(t, filepath.Join(fresh, "fazel-bin")))
 				}
 			}
-			if st := s.build(t, other, primed, p.targets...); st.Hit || st.Executed != 2 || st.Restored != p.actions()-2 {
+			if st := s.build(t, other, primed, offline...); st.Hit || st.Executed != 2 || st.Restored != p.actions()-2 {
 				t.Fatalf("changed @vitest/pretty-format: %+v", st)
 			}
 			compareProducts(t, p.products(t, filepath.Join(other, "bazel-bin")), p.products(t, filepath.Join(other, "fazel-bin")))

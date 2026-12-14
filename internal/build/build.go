@@ -17,6 +17,7 @@ import (
 type Options struct {
 	Cxxopts                          []string
 	Command, Strategy, Cleanup, Mode string
+	DisableDownloads                 bool
 	Jobs                             int
 	Args                             []string
 }

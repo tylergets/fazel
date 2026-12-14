@@ -127,7 +127,7 @@ func (w *repoWork) reuse(key string) *repository {
 		repositoryToolPath(w.a.graph.RepoEnv)
 	}
 	repo := &repository{Generated: cached.Files}
-	if err := repo.materializeGenerated(w.a.cacheDir); err != nil {
+	if err := repo.materializeGenerated(w.a.repositoryCache); err != nil {
 		return nil
 	}
 	return repo

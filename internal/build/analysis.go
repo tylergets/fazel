@@ -156,10 +156,10 @@ func (a *analyzer) materializeFiles(files []string) {
 // All configurations write to one topologically ordered graph and share
 // unconfigured repository, directory and compiled Starlark state.
 type analysisState struct {
+	repositoryCache
 	bazelVersion      string
 	platformJava      *javaToolchain
 	pythonInterpreter string
-	cacheDir          string
 	repos             *resolver
 	listings          map[string][]fs.DirEntry
 	ignored           map[string]bool
@@ -353,7 +353,7 @@ func (a *analyzer) matches(g graph, observed map[string]string) bool {
 		if !a.matchDigests(g.Registry, registryFile, false) {
 			return false
 		}
-		if err := g.Repositories.restore(a.cacheDir, a.opts.Jobs); err != nil {
+		if err := g.Repositories.restore(a.repositoryCache); err != nil {
 			return false
 		}
 		for name := range g.MissingFiles {
@@ -368,7 +368,7 @@ func (a *analyzer) matches(g graph, observed map[string]string) bool {
 		}
 		// Check the old mappings independently. A changed override must not
 		// leave cached package contents behind for the subsequent analysis.
-		check := newAnalyzer(&analysisState{graph: g, ignored: a.ignored}, a.opts)
+		check := newAnalyzer(&analysisState{graph: g, ignored: a.ignored, repositoryCache: a.repositoryCache}, a.opts)
 		// Analysis already read the requested BUILD files for the graph key.
 		// A cached repository mapping can only change external paths.
 		for pkg, f := range a.files {
@@ -451,9 +451,9 @@ func analyze(targets []string, store cache.Store, stats *Stats, opts Options) (g
 		version = "7.6.0"
 	}
 	a := newAnalyzer(&analysisState{
-		bazelVersion: version,
-		cacheDir:     store.Dir,
-		graph:        graph{Packages: make(map[string]string), Modules: make(map[string]string)},
+		bazelVersion:    version,
+		repositoryCache: repositoryCache{cacheDir: store.Dir, jobs: opts.Jobs, offline: opts.DisableDownloads},
+		graph:           graph{Packages: make(map[string]string), Modules: make(map[string]string)},
 	}, opts)
 	ignoreDigest, err := a.readIgnore()
 	if err != nil {
@@ -531,7 +531,7 @@ func analyze(targets []string, store cache.Store, stats *Stats, opts Options) (g
 		a.graph.Sources = unique(a.graph.Sources)
 	}
 	a.graph.trimSDKInputs(requested)
-	if err := a.graph.finishRepositories(a.cacheDir); err != nil {
+	if err := a.graph.finishRepositories(a.repositoryCache); err != nil {
 		return graph{}, err
 	}
 	stats.BuildEvaluations = a.evaluations

@@ -96,14 +96,14 @@ func (r *repository) publish(temp string) error {
 // A restored graph already describes all repositories. On a fresh worker
 // their verified trees can be reconstructed independently. Reserve a second
 // job per archive worker for pipelined gzip decompression.
-func (repos repositories) restore(cacheDir string, jobs int) error {
+func (repos repositories) restore(c repositoryCache) error {
 	type extraction struct {
 		repo *repository
 		size int64
 	}
 	var pending []extraction
 	for _, repo := range repos {
-		if src := repo.Archive; src != nil && !repo.archiveReady(cacheDir) {
+		if src := repo.Archive; src != nil && !repo.archiveReady(c.cacheDir) {
 			// Start the largest archives first so other workers can finish
 			// the smaller ones while a large dependency is unpacking.
 			var size int64
@@ -124,18 +124,23 @@ func (repos repositories) restore(cacheDir string, jobs int) error {
 			}
 			pending = append(pending, extraction{repo, size})
 		} else if repo.Generated != nil {
-			if err := repo.materializeGenerated(cacheDir); err != nil {
-				return err
-			}
+			// Generated repositories can also require npm downloads. Restore
+			// them on the same bounded pool as the archive extractions.
+			pending = append(pending, extraction{repo, 0})
 		}
 	}
 	if len(pending) == 0 {
 		return nil
 	}
 	slices.SortFunc(pending, func(x, y extraction) int { return cmp.Compare(y.size, x.size) })
-	workers := max(1, min(jobs/2, 4, len(pending)))
+	workers := max(1, min(c.jobs/2, 4, len(pending)))
+	c.jobs /= workers
 	return parallelInputs(len(pending), workers, func(i int) error {
-		return pending[i].repo.extractArchive(jobs / workers)
+		repo := pending[i].repo
+		if repo.Generated != nil {
+			return repo.materializeGenerated(c)
+		}
+		return repo.extractArchive(c)
 	})
 }
 
@@ -160,9 +165,9 @@ func (repos repositories) readFile(name string) ([]byte, error) {
 	return os.ReadFile(repos.sourcePath(name))
 }
 
-func (r *repository) ensureFiles(cacheDir string) error {
+func (r *repository) ensureFiles(c repositoryCache) error {
 	if r != nil && r.Generated != nil && r.localRoot == "" {
-		return r.materializeGenerated(cacheDir)
+		return r.materializeGenerated(c)
 	}
 	return nil
 }
@@ -170,13 +175,13 @@ func (r *repository) ensureFiles(cacheDir string) error {
 // Purely in-memory repositories are intermediate results of analysis.
 // Retain their generator inputs, but avoid saving and revalidating the
 // generated modules when nothing needs their files after analysis.
-func (g *graph) finishRepositories(cacheDir string) error {
+func (g *graph) finishRepositories(c repositoryCache) error {
 	if len(g.Repositories) == 0 {
 		return nil
 	}
 	for _, name := range g.Sources {
 		repo, _ := splitRepository(name)
-		if err := g.Repositories[repo].ensureFiles(cacheDir); err != nil {
+		if err := g.Repositories[repo].ensureFiles(c); err != nil {
 			return err
 		}
 	}
@@ -662,7 +667,7 @@ func (r *resolver) materialize(name, alias string) (string, error) {
 			return "", fmt.Errorf("no source for @%s", alias)
 		}
 		repos[name] = &repository{Archive: source}
-		if err := repos[name].materializeArchive(r.a.cacheDir, r.a.opts.Jobs); err != nil {
+		if err := repos[name].materializeArchive(r.a.repositoryCache); err != nil {
 			return "", fmt.Errorf("@%s: %w", alias, err)
 		}
 	}

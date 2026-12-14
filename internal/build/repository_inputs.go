@@ -37,7 +37,7 @@ func (w *repoWork) source(l labelValue) (repoSource, error) {
 		if _, err := w.materialize(repo, repo); err != nil {
 			return repoSource{}, err
 		}
-		if err := w.a.graph.Repositories[repo].ensureFiles(w.a.cacheDir); err != nil {
+		if err := w.a.graph.Repositories[repo].ensureFiles(w.a.repositoryCache); err != nil {
 			return repoSource{}, err
 		}
 	}

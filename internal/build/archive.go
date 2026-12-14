@@ -106,7 +106,7 @@ func (r *resolver) httpArchive(namespace string) builtinFunc {
 			}
 			r.pending[full] = func() error {
 				repo := &repository{Archive: source}
-				if err := repo.materializeArchive(r.a.cacheDir, r.a.opts.Jobs); err != nil {
+				if err := repo.materializeArchive(r.a.repositoryCache); err != nil {
 					return err
 				}
 				_, err := r.register(namespace, name, repo)
@@ -208,11 +208,11 @@ func (r *resolver) moduleSource(name, version string) (*archiveSource, error) {
 // Only publish a complete, verified repository. Concurrent requests may
 // extract independently, but the first rename wins and future hits need
 // neither the distdir nor another decompression pass.
-func (r *repository) materializeArchive(cacheDir string, jobs int) error {
-	if r.archiveReady(cacheDir) {
+func (r *repository) materializeArchive(c repositoryCache) error {
+	if r.archiveReady(c.cacheDir) {
 		return nil
 	}
-	return r.extractArchive(jobs)
+	return r.extractArchive(c)
 }
 
 func (r *repository) archiveReady(cacheDir string) bool {
@@ -229,7 +229,7 @@ func distPath(file string) (string, error) {
 	return path.Join(dist, file), nil
 }
 
-func (r *repository) extractArchive(jobs int) error {
+func (r *repository) extractArchive(c repositoryCache) error {
 	src := r.Archive
 	base := path.Dir(r.localRoot)
 	if err := os.MkdirAll(base, 0755); err != nil {
@@ -250,12 +250,11 @@ func (r *repository) extractArchive(jobs int) error {
 			return err
 		}
 	}
-	cacheDir := path.Dir(base)
-	if err := src.unpack(dest, cacheDir, jobs); err != nil {
+	if err := src.unpack(dest, c); err != nil {
 		return err
 	}
 	if len(src.Additional) > 0 {
-		if err := src.unpackAdditional(temp, cacheDir, jobs); err != nil {
+		if err := src.unpackAdditional(temp, c); err != nil {
 			return err
 		}
 	}
@@ -313,7 +312,7 @@ func (r *repository) extractArchive(jobs int) error {
 // A rules_ts repository adds one archive per native platform. Reserve
 // disjoint directories before starting workers; never traverse a symlink
 // from the primary archive or overwrite one of its members.
-func (src *archiveSource) unpackAdditional(dir, cacheDir string, jobs int) error {
+func (src *archiveSource) unpackAdditional(dir string, c repositoryCache) error {
 	for i, part := range src.Additional {
 		if part == nil || !validPath(part.Output) {
 			return fmt.Errorf("invalid additional archive destination")
@@ -337,15 +336,16 @@ func (src *archiveSource) unpackAdditional(dir, cacheDir string, jobs int) error
 			return fmt.Errorf("cannot extract %s into %q: %w", part.File, part.Output, err)
 		}
 	}
-	workers := max(1, min(jobs, 8, len(src.Additional)))
+	workers := max(1, min(c.jobs, 8, len(src.Additional)))
+	c.jobs /= workers
 	return parallelInputs(len(src.Additional), workers, func(i int) error {
 		part := src.Additional[i]
-		return part.unpack(path.Join(dir, part.Output), cacheDir, jobs/workers)
+		return part.unpack(path.Join(dir, part.Output), c)
 	})
 }
 
-func (src *archiveSource) unpack(dest, cacheDir string, jobs int) error {
-	file, err := pinnedPath(cacheDir, src.File, src.NPM, src.SHA256, src.Integrity)
+func (src *archiveSource) unpack(dest string, c repositoryCache) error {
+	file, err := c.pinnedPath(src.File, src.NPM, src.SHA256, src.Integrity)
 	if err != nil {
 		return err
 	}
@@ -372,7 +372,7 @@ func (src *archiveSource) unpack(dest, cacheDir string, jobs int) error {
 		if err != nil {
 			return err
 		}
-		extractErr = src.extract(stream, dest, jobs > 1 && info.Size() >= 512<<10)
+		extractErr = src.extract(stream, dest, c.jobs > 1 && info.Size() >= 512<<10)
 	}
 	if _, err := io.Copy(io.Discard, stream); err != nil {
 		return err

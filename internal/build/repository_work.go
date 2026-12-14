@@ -536,7 +536,7 @@ type repoFile struct {
 func (w *repoWork) finish() (*repository, error) {
 	if w.archive != nil {
 		repo := &repository{Archive: w.archive}
-		return repo, repo.materializeArchive(w.a.cacheDir, w.a.opts.Jobs)
+		return repo, repo.materializeArchive(w.a.repositoryCache)
 	}
 	if w.files != nil {
 		return &repository{Generated: w.files}, nil
@@ -580,11 +580,11 @@ func (w *repoWork) finish() (*repository, error) {
 	if err != nil {
 		return nil, err
 	}
-	return repo, repo.materializeGenerated(w.a.cacheDir)
+	return repo, repo.materializeGenerated(w.a.repositoryCache)
 }
 
-func (r *repository) materializeGenerated(cacheDir string) error {
-	base := path.Join(cacheDir, "repositories")
+func (r *repository) materializeGenerated(c repositoryCache) error {
+	base := path.Join(c.cacheDir, "repositories")
 	r.localRoot = path.Join(base, cache.Key("generated-repo", r.Generated))
 	if info, err := os.Stat(r.localRoot); err == nil && info.IsDir() {
 		return nil
@@ -597,13 +597,13 @@ func (r *repository) materializeGenerated(cacheDir string) error {
 		return err
 	}
 	defer os.RemoveAll(temp)
-	if err := r.writeGenerated(temp, "", cacheDir); err != nil {
+	if err := r.writeGenerated(temp, "", c); err != nil {
 		return err
 	}
 	return r.publish(temp)
 }
 
-func (r *repository) writeGenerated(dir, prefix, cacheDir string) error {
+func (r *repository) writeGenerated(dir, prefix string, c repositoryCache) error {
 	for name, file := range r.Generated {
 		name, ok := strings.CutPrefix(name, prefix)
 		if !ok {
@@ -618,7 +618,7 @@ func (r *repository) writeGenerated(dir, prefix, cacheDir string) error {
 		}
 		mode := 0444 | file.Exec&0111
 		if pin := file.Download; pin != nil {
-			src, err := pinnedPath(cacheDir, pin.File, pin.NPM, pin.SHA256, pin.Integrity)
+			src, err := c.pinnedPath(pin.File, pin.NPM, pin.SHA256, pin.Integrity)
 			if err != nil {
 				return err
 			}

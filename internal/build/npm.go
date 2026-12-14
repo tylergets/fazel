@@ -34,9 +34,17 @@ var npmClient = http.Client{
 	},
 }
 
+// Share the request's download policy across configurations and restores.
+// It controls where to look for bytes, never the resulting graph or keys.
+type repositoryCache struct {
+	cacheDir string
+	jobs     int
+	offline  bool
+}
+
 // The distdir may be a read-only Nix store path. Fall back to a verified
 // local download keyed by the pin, not just the (possibly shared) basename.
-func pinnedPath(cacheDir, file, raw, digest, integrity string) (string, error) {
+func (c repositoryCache) pinnedPath(file, raw, digest, integrity string) (string, error) {
 	local, err := distPath(file)
 	if raw == "" {
 		return local, err
@@ -62,13 +70,13 @@ func pinnedPath(cacheDir, file, raw, digest, integrity string) (string, error) {
 			return "", fmt.Errorf("invalid npm SHA-256 for %s", file)
 		}
 	}
-	dir := path.Join(cacheDir, "npm")
+	dir := path.Join(c.cacheDir, "npm")
 	dest := path.Join(dir, cache.Key("npm-tarball", []string{raw, algorithm.String(), hex.EncodeToString(want)}))
 	if _, err := os.Stat(dest); !os.IsNotExist(err) {
 		return dest, err
 	}
-	if os.Getenv("FAZEL_FETCH_NPM") != "1" {
-		return "", fmt.Errorf("%s missing from BAZEL_DISTDIR; set FAZEL_FETCH_NPM=1 to fetch %s", file, raw)
+	if c.offline {
+		return "", fmt.Errorf("%s missing from BAZEL_DISTDIR and cache; repository downloads disabled", file)
 	}
 	if err := os.MkdirAll(dir, 0755); err != nil {
 		return "", err
