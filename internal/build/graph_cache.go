@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"encoding/json"
+	"maps"
 	"os"
 	"slices"
 	"strings"
@@ -82,6 +83,47 @@ type graphRecord struct {
 	VirtualHeaders map[int]map[string]string `json:",omitempty"`
 	CompileHeaders map[int]int               `json:",omitempty"`
 	Literals       [][2]int                  `json:",omitempty"` // action index, byte count
+	RepoFiles      []rawRepoFile             `json:",omitempty"`
+}
+
+type rawRepoFile struct {
+	Repo, Name string
+	Size       int
+}
+
+// Patched packages can include megabytes of generated JavaScript. Avoid
+// base64 encoding them in JSON and decoding another copy on every graph hit.
+// Clone only the maps we change: execution still needs the original files.
+func (r *graphRecord) packRepoFiles() int {
+	total := 0
+	for repo, src := range r.Repositories {
+		var packed *repository
+		for name, file := range src.Generated {
+			if len(file.Data) < largeLiteral {
+				continue
+			}
+			if packed == nil {
+				if len(r.RepoFiles) == 0 {
+					r.Repositories = maps.Clone(r.Repositories)
+				}
+				clone := *src
+				clone.Generated = maps.Clone(src.Generated)
+				packed = &clone
+				r.Repositories[repo] = packed
+			}
+			total += len(file.Data)
+			r.RepoFiles = append(r.RepoFiles, rawRepoFile{repo, name, len(file.Data)})
+			file.Data = nil
+			packed.Generated[name] = file
+		}
+	}
+	slices.SortFunc(r.RepoFiles, func(a, b rawRepoFile) int {
+		if a.Repo != b.Repo {
+			return strings.Compare(a.Repo, b.Repo)
+		}
+		return strings.Compare(a.Name, b.Name)
+	})
+	return total
 }
 
 // Avoid quoting and parsing entire generated files as JSON. The cache
@@ -90,7 +132,7 @@ const largeLiteral = 16 << 10
 
 func encodeGraph(g graph) ([]byte, error) {
 	record := graphRecord{graph: g}
-	rawSize := 0
+	rawSize := record.packRepoFiles()
 	var ids map[string]uint64
 	var sets map[string]int
 	pack := func(buf []byte, words []string) []byte {
@@ -169,6 +211,9 @@ func encodeGraph(g graph) ([]byte, error) {
 	for _, literal := range record.Literals {
 		data = append(data, g.Actions[literal[0]].Text.Content...)
 	}
+	for _, file := range record.RepoFiles {
+		data = append(data, g.Repositories[file.Repo].Generated[file.Name].Data...)
+	}
 	return data, nil
 }
 
@@ -186,6 +231,18 @@ func decodeGraph(data []byte) (graph, bool) {
 		}
 		record.Actions[i].Text.Content = string(raw[:n])
 		raw, prev = raw[n:], i
+	}
+	for _, entry := range record.RepoFiles {
+		repo := record.Repositories[entry.Repo]
+		if repo == nil || entry.Size < largeLiteral || entry.Size > len(raw) {
+			return graph{}, false
+		}
+		file, ok := repo.Generated[entry.Name]
+		if !ok || file.Data != nil {
+			return graph{}, false
+		}
+		file.Data, raw = raw[:entry.Size:entry.Size], raw[entry.Size:]
+		repo.Generated[entry.Name] = file
 	}
 	if len(raw) != 0 {
 		return graph{}, false
