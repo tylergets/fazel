@@ -1,24 +1,28 @@
-# npm imports and pnpm lockfile translation with Bazel 9
+# npm imports, pnpm linking and TypeScript with Bazel 9
 
-2026-12-14 19:09 UTC. Median seconds over 3 runs per tool and cache state. Each CLI invocation
+2026-12-14 19:26 UTC. Median seconds over 3 runs per tool and cache state. Each CLI invocation
 uses a fresh workspace from the sources pinned in [flake.lock](../flake.lock).
 Both tools use the [same fixtures](../integration/npm.nix). The harness checks file type, relative path, SHA-256,
 executable bits and any symlink targets after every build.
 
 | Package | Products | Cache | Fazel (s) | Bazel (s) | Bazel / Fazel |
 | --- | ---: | --- | ---: | ---: | ---: |
-| rules_js npm_import + Vitest 3.2.6 | 103 | Cold | 0.803 | 4.074 | 5.07× |
-| rules_js npm_import + Vitest 3.2.6 | 103 | Warm disk | 0.027 | 2.716 | 101.62× |
-| rules_js npm_import + Vitest 3.2.6 | 103 | Package version edit | 0.133 | 3.031 | 22.81× |
-| rules_js npm_import + Vitest 3.2.6 | 103 | Original versions | 0.026 | 3.310 | 125.92× |
-| rules_js 3.6.1 workspace lock | 8 | Cold | 0.680 | 4.598 | 6.76× |
-| rules_js 3.6.1 workspace lock | 8 | Warm disk | 0.019 | 3.151 | 165.61× |
-| rules_js 3.6.1 workspace lock | 8 | Package version edit | 0.315 | 3.348 | 10.64× |
-| rules_js 3.6.1 workspace lock | 8 | Original versions | 0.019 | 3.027 | 158.47× |
-| rules_js 3.6.1 workspace link targets | 9 | Cold | 0.799 | 4.380 | 5.48× |
-| rules_js 3.6.1 workspace link targets | 9 | Warm disk | 0.020 | 3.406 | 167.31× |
-| rules_js 3.6.1 workspace link targets | 9 | Package version edit | 0.524 | 3.497 | 6.67× |
-| rules_js 3.6.1 workspace link targets | 9 | Original versions | 0.019 | 3.379 | 174.06× |
+| rules_js npm_import + Vitest 3.2.6 | 103 | Cold | 1.028 | 5.626 | 5.48× |
+| rules_js npm_import + Vitest 3.2.6 | 103 | Warm disk | 0.019 | 3.197 | 171.65× |
+| rules_js npm_import + Vitest 3.2.6 | 103 | Package version edit | 0.134 | 3.155 | 23.54× |
+| rules_js npm_import + Vitest 3.2.6 | 103 | Original versions | 0.026 | 3.288 | 125.59× |
+| rules_js 3.6.1 workspace lock | 8 | Cold | 0.698 | 4.551 | 6.52× |
+| rules_js 3.6.1 workspace lock | 8 | Warm disk | 0.011 | 3.675 | 324.56× |
+| rules_js 3.6.1 workspace lock | 8 | Package version edit | 0.319 | 3.719 | 11.65× |
+| rules_js 3.6.1 workspace lock | 8 | Original versions | 0.020 | 3.720 | 186.92× |
+| rules_js 3.6.1 workspace link targets | 9 | Cold | 0.942 | 5.421 | 5.75× |
+| rules_js 3.6.1 workspace link targets | 9 | Warm disk | 0.020 | 4.238 | 213.10× |
+| rules_js 3.6.1 workspace link targets | 9 | Package version edit | 0.541 | 4.281 | 7.91× |
+| rules_js 3.6.1 workspace link targets | 9 | Original versions | 0.020 | 4.198 | 212.63× |
+| rules_js 3.6.1 linked TypeScript | 323 | Cold | 3.509 | 10.988 | 3.13× |
+| rules_js 3.6.1 linked TypeScript | 323 | Warm disk | 0.084 | 5.603 | 66.64× |
+| rules_js 3.6.1 linked TypeScript | 314 | Package version edit | 2.560 | 8.081 | 3.16× |
+| rules_js 3.6.1 linked TypeScript | 323 | Original versions | 0.091 | 4.895 | 53.68× |
 
 ## Stage medians (ms)
 
@@ -30,24 +34,29 @@ Separate medians exclude some process overhead and need not sum to wall time.
 
 | Package | Cache | Fazel analysis | Inputs | Execution | Bazel init + patterns | Bazel load + build |
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
-| rules_js npm_import + Vitest 3.2.6 | Cold | 753.394 | 3.804 | 41.374 | 1053.047 | 2102.750 |
-| rules_js npm_import + Vitest 3.2.6 | Warm disk | 17.202 | 2.183 | 4.372 | 1051.875 | 835.901 |
-| rules_js npm_import + Vitest 3.2.6 | Package version edit | 109.740 | 1.582 | 16.301 | 1110.392 | 937.666 |
-| rules_js npm_import + Vitest 3.2.6 | Original versions | 16.805 | 2.082 | 4.407 | 1187.685 | 1046.886 |
-| rules_js 3.6.1 workspace lock | Cold | 660.486 | 0.256 | 13.404 | 1101.864 | 1919.851 |
-| rules_js 3.6.1 workspace lock | Warm disk | 15.323 | 0.133 | 0.627 | 1000.878 | 1188.721 |
-| rules_js 3.6.1 workspace lock | Package version edit | 293.981 | 0.251 | 13.203 | 1080.981 | 1354.928 |
-| rules_js 3.6.1 workspace lock | Original versions | 15.027 | 0.156 | 0.542 | 999.791 | 1148.695 |
-| rules_js 3.6.1 workspace link targets | Cold | 777.689 | 0.196 | 13.382 | 3059.560 | 415.401 |
-| rules_js 3.6.1 workspace link targets | Warm disk | 15.331 | 0.185 | 0.941 | 2076.767 | 420.783 |
-| rules_js 3.6.1 workspace link targets | Package version edit | 503.674 | 0.193 | 12.606 | 2160.273 | 402.599 |
-| rules_js 3.6.1 workspace link targets | Original versions | 15.351 | 0.224 | 0.902 | 2031.830 | 435.150 |
+| rules_js npm_import + Vitest 3.2.6 | Cold | 942.418 | 4.715 | 73.039 | 1505.139 | 2603.697 |
+| rules_js npm_import + Vitest 3.2.6 | Warm disk | 8.550 | 2.006 | 4.809 | 1280.996 | 896.714 |
+| rules_js npm_import + Vitest 3.2.6 | Package version edit | 110.296 | 1.936 | 16.022 | 1274.030 | 977.466 |
+| rules_js npm_import + Vitest 3.2.6 | Original versions | 16.191 | 2.058 | 4.474 | 1192.593 | 990.829 |
+| rules_js 3.6.1 workspace lock | Cold | 683.810 | 0.187 | 5.412 | 1200.302 | 2163.502 |
+| rules_js 3.6.1 workspace lock | Warm disk | 7.668 | 0.154 | 0.623 | 1202.786 | 1333.589 |
+| rules_js 3.6.1 workspace lock | Package version edit | 298.802 | 0.141 | 12.818 | 1208.733 | 1457.491 |
+| rules_js 3.6.1 workspace lock | Original versions | 15.638 | 0.196 | 0.770 | 1132.997 | 1479.204 |
+| rules_js 3.6.1 workspace link targets | Cold | 929.633 | 0.176 | 5.349 | 3894.029 | 514.422 |
+| rules_js 3.6.1 workspace link targets | Warm disk | 15.761 | 0.171 | 0.803 | 2512.270 | 471.864 |
+| rules_js 3.6.1 workspace link targets | Package version edit | 529.274 | 0.232 | 13.110 | 2606.439 | 465.418 |
+| rules_js 3.6.1 workspace link targets | Original versions | 16.096 | 0.164 | 0.854 | 2712.061 | 515.590 |
+| rules_js 3.6.1 linked TypeScript | Cold | 1223.048 | 2.965 | 2289.292 | 4826.172 | 4819.650 |
+| rules_js 3.6.1 linked TypeScript | Warm disk | 30.614 | 0.368 | 41.726 | 3192.768 | 1371.022 |
+| rules_js 3.6.1 linked TypeScript | Package version edit | 668.750 | 3.286 | 1875.190 | 2850.287 | 3916.870 |
+| rules_js 3.6.1 linked TypeScript | Original versions | 38.813 | 0.639 | 45.171 | 2599.937 | 1360.261 |
 
 ## Targets
 
 - rules_js npm_import + Vitest 3.2.6: `//:all`
 - rules_js 3.6.1 workspace lock: `//:all`
 - rules_js 3.6.1 workspace link targets: `//:all`
+- rules_js 3.6.1 linked TypeScript: `//:report`
 
 ## Scope and method
 
@@ -65,9 +74,13 @@ Separate medians exclude some process overhead and need not sum to wall time.
 - The third workload also loads the generated definitions and their 907
   link modules. It calls npm_link_targets for production and development
   dependencies in all 14 importers and emits the ordered labels as JSON.
+- The fourth runs npm_link_all_packages, extracts eight package trees,
+  creates ten relative links and uses the linked TypeScript compiler and
+  Node types to build an app that runs JSONPath Plus and Chalk. The version
+  edit replaces TypeScript and its link and recompiles the app. The emitted
+  JavaScript is unchanged, so Fazel reuses the runtime result.
 - Returning to the original dependency versions in a fresh workspace
   must restore both the original analysis graph and all its actions.
 - Bazel 9.3.3 runs in batch mode with local execution and a fresh output base.
   Each round starts with empty repository and action caches. Tool order
   alternates. Timings exclude workspace setup and artifact comparison.
-  This measures imports, not node_modules linking or test execution.
