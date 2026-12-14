@@ -84,7 +84,9 @@ func (e *executor) readSource(in *artifact, name string, retained *atomic.Int64)
 			for path, file := range r.Generated {
 				if child, ok := strings.CutPrefix(path, rel+"/"); ok {
 					var digest string
-					if file.Download != nil {
+					if file.Link != "" {
+						digest = "link:" + file.Link
+					} else if file.Download != nil {
 						digest = file.Download.SHA256
 					} else {
 						digest = cache.Digest(file.Data)

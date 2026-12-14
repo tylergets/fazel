@@ -339,7 +339,12 @@ func (r *repository) extractArchive(c repositoryCache) error {
 				return err
 			}
 		}
+		links := map[string]string{}
 		for name, file := range src.Files {
+			if file.Link != "" {
+				links[name] = file.Link
+				continue
+			}
 			if !validPath(name) {
 				return fmt.Errorf("invalid repository file %q", name)
 			}
@@ -354,6 +359,9 @@ func (r *repository) extractArchive(c repositoryCache) error {
 			if err := root.WriteFile(name, file.Data, 0644|file.Exec&0111); err != nil {
 				return err
 			}
+		}
+		if err := restoreRepoLinks(root, links); err != nil {
+			return err
 		}
 	}
 	if err := applyPatches(temp, src.File, src.Patches, src.PatchStrip); err != nil {

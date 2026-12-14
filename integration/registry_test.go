@@ -283,19 +283,23 @@ sh_binary(
     name = "format",
     srcs = ["format.sh"],
     deps = ["@bazel_tools//tools/bash/runfiles"],
-    args = ["$(rlocationpath @multitool//tools/gofumpt)"],
-    data = ["@multitool//tools/gofumpt"],
+    args = ["$(rlocationpath @multitool//tools/gofumpt)", "$(rlocationpath @multitool//tools/ruff)"],
+    data = ["@multitool//tools/gofumpt", "@multitool//tools/ruff"],
 )`,
 			"multitool.lock.json": `{"gofumpt":{"binaries":[
   {"kind":"file","os":"linux","cpu":"x86_64","url":"https://github.com/mvdan/gofumpt/releases/download/v0.12.0/gofumpt_v0.12.0_linux_amd64","sha256":"3bc4fcad497439918f5f56d4987de4709a99da0a355e6bec13a7278532b01d38"}
+]}, "ruff":{"binaries":[
+  {"kind":"archive","os":"linux","cpu":"x86_64","url":"https://github.com/astral-sh/ruff/releases/download/0.17.6/ruff-x86_64-unknown-linux-musl.tar.gz","sha256":"3c8d5a4264558df8b1587ce32409b658069b6a1ef5bfe4d279431eb1db62a183","file":"ruff-x86_64-unknown-linux-musl/ruff"}
 ]}}`,
 			"ts-version.json": `{"devDependencies":{"typescript":"7.0.2"}}`,
 			"tsconfig.json":   `{"compilerOptions":{"target":"ES2022"}}`,
 			"src/add.ts":      "export const add = (a: number, b: number) => a + b;\n",
 			"fix.go":          "package demo\nfunc f()int{return 42}\n",
+			"fix.py":          "values=[1,2,  3]\n",
 			"format.sh": "#!" + os.Getenv("BAZEL_SH") + `
 set -eu
 source "${RUNFILES_DIR:-$0.runfiles}/bazel_tools/tools/bash/runfiles/runfiles.bash"
+"$(rlocation "$2")" format --quiet --isolated --no-cache "$BUILD_WORKSPACE_DIRECTORY/fix.py"
 exec "$(rlocation "$1")" -w "$BUILD_WORKSPACE_DIRECTORY/fix.go"
 `,
 		})
@@ -309,6 +313,10 @@ exec "$(rlocation "$1")" -w "$BUILD_WORKSPACE_DIRECTORY/fix.go"
 	want, err := os.ReadFile(filepath.Join(ref, "fix.go"))
 	if err != nil || string(want) != "package demo\n\nfunc f() int { return 42 }\n" {
 		t.Fatalf("Bazel gofumpt: %q: %v", want, err)
+	}
+	python, err := os.ReadFile(filepath.Join(ref, "fix.py"))
+	if err != nil || string(python) != "values = [1, 2, 3]\n" {
+		t.Fatalf("Bazel Ruff: %q: %v", python, err)
 	}
 	// Registration alone doesn't read def.bzl, so check that both edits
 	// actually landed and that the whole file matches Bazel's patcher.
@@ -334,17 +342,23 @@ exec "$(rlocation "$1")" -w "$BUILD_WORKSPACE_DIRECTORY/fix.go"
 	}
 	t.Setenv("BAZEL_DISTDIR", dist)
 	local := t.TempDir()
+	remote := httptest.NewServer(cache.Store{Dir: local}.Handler())
+	defer remote.Close()
 	for _, version := range []string{"", "9.3.3"} {
 		t.Setenv("USE_BAZEL_VERSION", version)
-		for _, warm := range []bool{false, true} {
+		for _, worker := range []string{local, t.TempDir()} {
+			warm := worker != local
 			dir := checkout()
-			log := run(t, dir, s.binary, "run", "--repository_disable_download", "--stats", "--cache-dir="+local, "//:format")
+			log := run(t, dir, s.binary, "run", "--repository_disable_download", "--stats", "--cache-dir="+worker, "--remote-cache="+remote.URL, "//:format")
 			var st stats
 			if err := json.Unmarshal(log, &st); err != nil || st.Hit != warm || warm && (st.Executed != 0 || st.Evaluations != 0) {
 				t.Fatalf("warm=%v: %s: %v", warm, log, err)
 			}
 			if got, err := os.ReadFile(filepath.Join(dir, "fix.go")); err != nil || !bytes.Equal(got, want) {
 				t.Fatalf("Fazel gofumpt: %q: %v", got, err)
+			}
+			if got, err := os.ReadFile(filepath.Join(dir, "fix.py")); err != nil || !bytes.Equal(got, python) {
+				t.Fatalf("Fazel Ruff: %q: %v", got, err)
 			}
 			t.Logf("version=%q warm=%v: %s", version, warm, log)
 		}
@@ -585,7 +599,10 @@ unpack = use_repo_rule("//:local.bzl", "unpack")
 unpack(name="nested", digest="%x")`, sum, sum),
 			"local.bzl": `def _generate(ctx):
     ctx.file("BUILD", 'exports_files(["name"])')
-    ctx.file("name", ctx.name + "\n")
+    ctx.file("data/name", ctx.name + "\n")
+    ctx.symlink(ctx.path("data/name"), "name")
+    if ctx.read("name") != ctx.name + "\n":
+        fail("missing name")
 generate = repository_rule(implementation=_generate)
 
 def _unpack(ctx):
@@ -595,7 +612,8 @@ def _unpack(ctx):
     if not src.exists or ctx.read(src) != "from archive\n":
         fail("missing primary archive")
     ctx.download_and_extract(url="https://example.invalid/sample.tar", output="sdk/extra", sha256=ctx.attr.digest)
-    ctx.file("BUILD", 'exports_files(["sdk/lib/data", "sdk/extra/data", "receipt"])')
+    ctx.symlink(src, "bin/nested/data")
+    ctx.file("BUILD", 'exports_files(["bin/nested/data", "sdk/extra/data", "receipt"])')
     ctx.template("receipt", ctx.path(Label("//:receipt.in")), {
         "{pin}": "{sha256}",
         "{sha256}": result.sha256,
@@ -608,7 +626,7 @@ unpack = repository_rule(implementation=_unpack, attrs={"digest": attr.string()}
 			"patches/second.diff":  "--- a/data\n+++ b/data\n@@ -1 +1 @@\n-first\n+second\n",
 			"receipt.in":           "{pin}\n{text}",
 			"BUILD": `genrule(name="read", srcs=["@assets","@first//:name","@second//:name",
-    "@nested//:sdk/lib/data","@nested//:sdk/extra/data","@nested//:receipt"],
+    "@nested//:bin/nested/data","@nested//:sdk/extra/data","@nested//:receipt"],
     outs=["result"], cmd="test ! -x $(location @nested//:receipt) && cat $(SRCS) > $@")`,
 		})
 		return dir

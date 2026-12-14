@@ -170,6 +170,64 @@ func (w *repoWork) file(_ *starlark.Thread, _ *starlark.Builtin, args starlark.T
 	return w.writeFile(value, content, executable)
 }
 
+func (w *repoWork) symlink(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+	var from, to starlark.Value
+	if err := starlark.UnpackPositionalArgs(fn.Name(), args, kwargs, 2, &from, &to); err != nil {
+		return nil, err
+	}
+	target, err := w.relativePath(from)
+	if err != nil {
+		return nil, err
+	}
+	name, err := w.relativePath(to)
+	if err != nil {
+		return nil, err
+	}
+	// Bazel resolves both arguments from the repository root. Store a
+	// relative link so publishing or restoring the tree never breaks it.
+	link, err := filepath.Rel(path.Dir(name), target)
+	if err != nil {
+		return nil, err
+	}
+	if w.archive != nil {
+		if _, exists := w.archive.Files[name]; exists {
+			return nil, fmt.Errorf("repository entry %s already exists", name)
+		}
+		w.archive.Files[name] = repoFile{Link: link}
+		return starlark.None, nil
+	}
+	if err := w.open(); err != nil {
+		return nil, err
+	}
+	return starlark.None, repoLink(w.root, name, link)
+}
+
+func repoLink(root *os.Root, name, link string) error {
+	if !validPath(name) || path.IsAbs(link) || path.Clean(link) != link || !validPath(path.Join(path.Dir(name), link)) {
+		return fmt.Errorf("invalid repository link %q -> %q", name, link)
+	}
+	if err := root.MkdirAll(path.Dir(name), 0755); err != nil {
+		return err
+	}
+	return root.Symlink(link, name)
+}
+
+// Install links last, so no regular file can be written through one.
+func restoreRepoLinks(root *os.Root, links map[string]string) error {
+	for name, link := range links {
+		if err := repoLink(root, name, link); err != nil {
+			return err
+		}
+	}
+	for name, link := range links {
+		info, err := root.Stat(name)
+		if err != nil || !info.Mode().IsRegular() {
+			return fmt.Errorf("repository link %q -> %q must resolve to a file in the repository", name, link)
+		}
+	}
+	return nil
+}
+
 func (w *repoWork) template(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 	var output, template starlark.Value
 	var substitutions *starlark.Dict
@@ -558,6 +616,7 @@ type repoFile struct {
 	Data     []byte
 	Exec     os.FileMode     `json:",omitempty"`
 	Download *downloadedFile `json:",omitempty"`
+	Link     string          `json:",omitempty"`
 }
 
 func (w *repoWork) finish() (*repository, error) {
@@ -579,6 +638,14 @@ func (w *repoWork) finish() (*repository, error) {
 		info, err := d.Info()
 		if err != nil {
 			return err
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			link, err := w.root.Readlink(name)
+			if err != nil {
+				return err
+			}
+			repo.Generated[name] = repoFile{Link: link}
+			return nil
 		}
 		if !info.Mode().IsRegular() || !validPath(name) {
 			return fmt.Errorf("unsupported repository entry %s", name)
@@ -631,6 +698,7 @@ func (r *repository) materializeGenerated(c repositoryCache) error {
 }
 
 func (r *repository) writeGenerated(dir, prefix string, c repositoryCache) error {
+	links := map[string]string{}
 	for name, file := range r.Generated {
 		name, ok := strings.CutPrefix(name, prefix)
 		if !ok {
@@ -638,6 +706,10 @@ func (r *repository) writeGenerated(dir, prefix string, c repositoryCache) error
 		}
 		if !validPath(name) {
 			return fmt.Errorf("invalid generated repository path %q", name)
+		}
+		if file.Link != "" {
+			links[name] = file.Link
+			continue
 		}
 		dest := path.Join(dir, name)
 		if err := os.MkdirAll(path.Dir(dest), 0755); err != nil {
@@ -656,6 +728,14 @@ func (r *repository) writeGenerated(dir, prefix string, c repositoryCache) error
 		} else if err := os.WriteFile(dest, file.Data, mode); err != nil {
 			return err
 		}
+	}
+	if len(links) != 0 {
+		root, err := os.OpenRoot(dir)
+		if err != nil {
+			return err
+		}
+		defer root.Close()
+		return restoreRepoLinks(root, links)
 	}
 	return nil
 }

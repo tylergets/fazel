@@ -208,9 +208,11 @@ both actions and runs the formatter in the new checkout.
 `TestBashRunfiles` runs an upstream `rules_shell` 0.10.0 script both
 directly and as a genrule tool. It sources Bazel 7's bundled Bash library
 or Bazel 9's `rules_shell` wrapper and its companion POSIX library.
-`TestGofumpt` uses `rules_multitool` to run gofumpt 0.12.0 from a shell
-formatter in a pnpm workspace. Both loader modes match Bazel's formatted
-Go source with downloads disabled and all npm tarballs removed. Fazel
+`TestGofumpt` uses `rules_multitool` to run gofumpt 0.12.0 and Ruff 0.17.6
+from a shell formatter in a pnpm workspace. The Ruff toolchain links the
+executable from a verified archive with `repository_ctx.symlink`. Both
+loader modes match Bazel's formatted Go and Python files with downloads
+disabled and all npm tarballs removed, including on fresh HTTP workers. Fazel
 evaluates the adjacent `ts_project`'s version select only when compiling it.
 
 Set `USE_BAZEL_VERSION=9.3.3` to select Bazel 9 module names, built-in
@@ -759,7 +761,7 @@ With this file in `docs/BUILD`, `fazel build //docs:manual` writes
 | `.bzl` macros, `native`, `glob`, `subpackages`, `package`, `exports_files`, `alias`, `local_repository`, WORKSPACE `http_archive` | General WORKSPACE macros and arbitrary network fetches |
 | Symbolic `macro()` with typed attributes, `configurable`, label defaults, visibility forwarding and selected `inherit_attrs` sources | Finalizers, full macro visibility and naming enforcement, and arbitrary native attribute inheritance |
 | `bazel_dep`, local registry selection with `max_compatibility_level`, `local_path_override`, `single_version_override`, `use_extension`, `use_repo`, `override_repo`, `use_repo_rule`, pinned `http_file` and `http_archive` | Simultaneous versions of a module, root archive and Git overrides, network registries |
-| `tag_class`, label and label-list tags, `module_ctx.modules`, dev dependencies, `repository_rule` attributes, `path`, `workspace_root`, `which`, `execute`, `read`, `delete` and generated files | Arbitrary absolute host commands and generated symlinks |
+| `tag_class`, label and label-list tags, `module_ctx.modules`, dev dependencies, `repository_rule` attributes, `path`, `workspace_root`, `which`, `execute`, `read`, `delete`, generated files and `symlink` to files within the repository | Arbitrary absolute host commands and links to other repositories or directories |
 | `repository_ctx.download` and `module_ctx.download` with SHA-256 or SHA-256/384/512 integrity pins, `block = False` and `wait()`; automatic public npm, GitHub release asset and pinned registry archive downloads | Arbitrary network downloads |
 | `repository_ctx.download_and_extract` with SHA-256/384/512 pins, `canonical_id`, `stripPrefix`, additional archives in separate new directories, reads, file writes and `repository_ctx.template` | Overlapping extractions, extraction after writes and running commands after extraction |
 | Root and dependency `register_toolchains` labels, `:all` and recursive `...` patterns, toolchain type aliases, Linux x86-64 constraints, `ToolchainInfo` and `ctx.toolchains` | Cross-compilation |
