@@ -1,12 +1,16 @@
 # Fazel
 
-Fazel is an experimental Go build tool for Bazel `BUILD` files. It compiles C and
-C++ projects and runs shell actions. Build a target in one checkout, switch to
-another, and Fazel can restore the outputs without evaluating a `BUILD` file or
-running a compiler. No build daemon needs to stay alive.
+Fazel’s goal is **Bazel compatibility at scale**: build large, unmodified Bazel
+projects and produce the same artifacts as Bazel. We check that against real
+Bazel builds by comparing output paths, file types, executable bits and bytes.
 
-Fazel currently supports a [subset of Bazel](#bazel-compatibility) on x86-64 Linux.
-The focus is the first build in a fresh worktree.
+Fazel is written in Go and prioritizes fast first builds in fresh Git worktrees.
+It shares analysis and action results across checkouts through local and remote
+caches, without requiring a build daemon.
+
+Today, Fazel implements a [subset of Bazel](#bazel-compatibility) on x86-64
+Linux. The current benchmarks cover C, C++ and shell actions, including
+unmodified RE2 and Brotli builds and a 100,001-target catalog.
 
 ## Try it
 
@@ -81,11 +85,17 @@ Run `./scripts/benchmark.sh --upstream 3` to regenerate the
 [compiled package report](UPSTREAM_BENCHMARKS.md). [BENCHMARKS.md](BENCHMARKS.md)
 records the genrule suite and 100,001-target catalog.
 
+On that catalog, a single fresh-worktree run at `8783cee` took **26.143 s**
+cold and **10.892 s** warm with Fazel, versus **104.711 s** and **21.557 s**
+with Bazel. All 100,001 artifacts matched. The report also lists the earlier
+sample, where both tools were faster on the warm build.
+
 On the catalog, a paired cold run with immediate cleanup took **132.599 s**
 with a private execution tree per action and **40.207 s** with a shared tree
 per build. Both ran the same 100,001 Bash commands and produced identical files.
 This is a single staging comparison, separate from the Bazel measurements.
-Repeat with `nix develop -c python3 scripts/benchmark_staging.py --rounds 3`.
+Run `nix develop -c python3 scripts/benchmark_staging.py --rounds 3` to
+compare isolated and shared staging, then measure deferred cleanup separately.
 
 ## Bazel compatibility
 
@@ -125,11 +135,18 @@ and [reproducible ZIP packager](integration/testdata/release).
 For the same command, compilation mode and target list, Fazel checks the
 transitive BUILD and `.bzl` contents, glob results and package boundaries.
 An uncommitted change to a dependency can invalidate the graph.
+Within each request, packages that load the same macro reuse its compiled
+Starlark program. Globs share directory listings and skip unrelated subtrees.
 
 **Execution.** An edit to a source file can reuse analysis. Fazel checks each
 action's expanded command, input paths, bytes, executable bits, platform and
 tool paths before reusing its output. The Nix package and dev shell set
 `FAZEL_TOOL_PATH`. Without it, Fazel uses `PATH` and disables action caching.
+
+For C and C++, Fazel uses GCC dependency files to track the headers read by
+each translation unit. Editing an unused header can reuse the object. Changing
+the set of declared paths forces a fresh check because a new header can change
+include resolution. This works with both disk and HTTP caches.
 
 **Disk usage.** By default, actions share one fresh execution tree per build.
 Inputs are staged lazily and generated files stay available to later actions.

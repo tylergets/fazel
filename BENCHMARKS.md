@@ -2,9 +2,9 @@
 
 See [compiled package results](UPSTREAM_BENCHMARKS.md) for full RE2 and Brotli builds.
 
-The measurements below predate shared execution trees (commit `05921cf`).
-
 ## Compatibility suite
+
+These small-suite measurements predate shared execution trees (commit `05921cf`).
 
 Measured 2026-12-14 04:42 UTC. Wall-clock milliseconds, 20 runs per tool per scenario.
 The ratio is Bazel's median divided by Fazel's median.
@@ -60,5 +60,11 @@ against the cold Bazel output, including all intermediate files.
 
 | Fresh worktree | Fazel (s) | Bazel (s) | Bazel / Fazel |
 | --- | ---: | ---: | ---: |
-| Cold | 109.993 | 89.240 | 0.81× |
-| Warm disk | 6.186 | 13.561 | 2.19× |
+| Cold | 26.143 | 104.711 | 4.01× |
+| Warm disk | 10.892 | 21.557 | 1.98× |
+
+Measured 2026-12-14 at `8783cee`, with local execution and deferred cleanup.
+The earlier `4035ab4` sample with isolated execution took 109.993 s cold and
+6.186 s warm for Fazel, versus 89.240 s and 13.561 s for Bazel. Both tools'
+warm times varied between runs. These are separate measurements, not a
+controlled estimate of the effect of changing the executor.
