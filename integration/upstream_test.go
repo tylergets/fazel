@@ -109,6 +109,9 @@ func (p project) usesJava() bool {
 }
 
 func (p project) actions() int {
+	if p.src == cpsatProject.src {
+		return 316 // 307 compiles, seven protoc invocations, zlib header copy and link
+	}
 	if p.src == glopProject.src {
 		return 214 // 209 compiles, three protoc invocations, zlib header copy and link
 	}
@@ -128,7 +131,7 @@ func (p project) actions() int {
 }
 
 func (p project) buildArgs() []string {
-	if p.src == glopProject.src {
+	if p.src == glopProject.src || p.src == cpsatProject.src {
 		return append([]string{"--cxxopt=-std=c++17", "--cxxopt=-Wno-sign-compare"}, p.targets...)
 	}
 	if p.src == registryProject.src {
@@ -154,7 +157,7 @@ func (p project) bazelTargets() []string {
 	if p.src == sqliteProject.src {
 		args = append(args, "--distdir="+filepath.Join(os.Getenv("BAZEL_REGISTRY"), "modules/sqlite3/3.49.1/overlay"))
 	}
-	if p.src == glopProject.src {
+	if p.src == glopProject.src || p.src == cpsatProject.src {
 		for _, mod := range []string{"rules_python/0.33.2", "rules_proto/6.0.0-rc1", "apple_support/1.15.1", "zlib/1.3.1.bcr.3"} {
 			args = append(args, "--distdir="+filepath.Join(os.Getenv("BAZEL_REGISTRY"), "modules", mod, "patches"))
 		}
@@ -367,7 +370,7 @@ func TestUpstream(t *testing.T) {
 	s := setup(t)
 	t.Setenv("USE_BAZEL_VERSION", "7.6.0")
 	t.Setenv("MY_SHELL_BIN_PATH", os.Getenv("BAZEL_SH"))
-	projects := append(slices.Clone(upstreamProjects), registryProject, generatorProject, providersProject, loggingProject, runtimeProject, variablesProject, filtersProject, wrappersProject, sqliteProject, transitionsProject, javaProject, starlarkProject, protoProject, glopProject)
+	projects := append(slices.Clone(upstreamProjects), registryProject, generatorProject, providersProject, loggingProject, runtimeProject, variablesProject, filtersProject, wrappersProject, sqliteProject, transitionsProject, javaProject, starlarkProject, protoProject, glopProject, cpsatProject)
 	for _, p := range append(projects, extensionProjects...) {
 		t.Run(p.name, func(t *testing.T) {
 			oracle := p.checkout(t)
@@ -386,6 +389,10 @@ func TestUpstream(t *testing.T) {
 					continue
 				}
 				switch p.src {
+				case cpsatProject.src:
+					checkCPSAT(t, ref, false)
+					checkCPSAT(t, filepath.Join(dir, "fazel-bin"), false)
+					t.Log("CP-SAT optimum 8 at x = 2, y = 1; infeasible model rejected")
 				case glopProject.src:
 					checkGlop(t, oracle, ref, false)
 					checkGlop(t, dir, filepath.Join(dir, "fazel-bin"), false)
@@ -717,6 +724,8 @@ func benchmarkProjects(b *testing.B, projects []project, scope string) {
 			tiers = append(tiers, buildTier{"GLPK schema edit", editProto, 13, true})
 		case glopProject.src:
 			tiers = append(tiers, buildTier{"Objective edit", editGlop, 2, true})
+		case cpsatProject.src:
+			tiers = append(tiers, buildTier{"Runner edit", editCPSAT, 2, true})
 		}
 	}
 	results := make([][]sample, len(projects))
@@ -787,6 +796,9 @@ func benchmarkProjects(b *testing.B, projects []project, scope string) {
 					got := p.products(b, filepath.Join(dir, tool+"-bin"))
 					if p.src == glopProject.src {
 						checkGlop(b, dir, filepath.Join(dir, tool+"-bin"), state.edit != nil)
+					}
+					if p.src == cpsatProject.src {
+						checkCPSAT(b, filepath.Join(dir, tool+"-bin"), state.edit != nil)
 					}
 					if want == nil {
 						want = got

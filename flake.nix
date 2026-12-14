@@ -115,6 +115,7 @@
         FAZEL_PROTOBUF_27 = proto.glopToolchain;
         MODULE_ORTOOLS_SRC = proto.workspace;
         MODULE_GLOP_SRC = proto.glop;
+        MODULE_CPSAT_SRC = proto.cpsat;
         MODULE_DATA_SRC = "${examples}/bzlmod/03-introduce_dependencies_with_module_extension";
         MODULE_SHELL_SRC = "${examples}/bzlmod/04-local_config_and_register_toolchains";
         FAZEL_TOOL_PATH = toolPath;
@@ -169,7 +170,7 @@
             chmod -R u+w "$LIBRARIAN_SRC"
             patchShebangs "$LIBRARIAN_SRC/librarian.py"
           fi
-          go test -count=1 -v ./...
+          go test -timeout=25m -count=1 -v ./...
           runHook postCheck
         '';
         postInstall = ''

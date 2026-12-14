@@ -66,6 +66,11 @@ in rec {
     bazel_dep(name = "zlib", version = "1.3.1.bcr.3")
     EOF
   '';
+  cpsat = pkgs.runCommand "ortools-cpsat-9.11" {} ''
+    cp -R ${glop} "$out"
+    chmod u+w "$out/ortools"
+    cp -R ${ortools}/ortools/sat "$out/ortools/"
+  '';
   workspace = pkgs.runCommand "ortools-protos-9.11" {} ''
     mkdir "$out"
     cd ${ortools}
