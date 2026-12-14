@@ -82,9 +82,13 @@ The check compares seven outputs and runs both launchers with distinct arguments
 A separate run exercises eight Vitest 3.2.6 targets with `aspect_rules_js`
 3.6.1, `rules_nodejs` 6.7.7, Protobuf 36.2 and `rules_python` 2.5.2. Nix
 installs Vitest from the [npm lockfile](integration/vitest/package-lock.json).
-The test builds 18 actions, restores them in a fresh workspace and runs all
-eight targets. Bazel 7.6.0 rejects `rules_python`'s `flag_alias`, so this
-workload is excluded from the artifact comparison above.
+This graph needs `flag_alias`, so the test uses Bazel 9.3.3. It runs all
+eight targets with both tools and compares 18 outputs cold and after a
+fresh-workspace restore. That brings the two suites to **28 workloads and
+1,526 products per cache state**.
+
+Set `USE_BAZEL_VERSION=9.3.3` to select Bazel 9 module names, built-in
+module dependencies and `TARGET_CPU` expansion. Fazel defaults to 7.6.0.
 
 ```sh
 nix develop -c go test -count=1 -v -run '^TestVitest$' ./integration

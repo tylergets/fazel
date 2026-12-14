@@ -69,7 +69,7 @@ func (r *resolver) discover(root *module) error {
 			queue = append(queue, dep.moduleID)
 		}
 		for _, dep := range m.nodeps {
-			if winners[dep.name+"~"] != nil {
+			if winners[dep.name] != nil {
 				queue = append(queue, dep)
 			} else {
 				waiting[dep.name] = append(waiting[dep.name], dep)
@@ -80,11 +80,12 @@ func (r *resolver) discover(root *module) error {
 	var tools *module
 	for i := 0; i < len(queue); i++ {
 		id := queue[i]
-		key := id.name + "~"
+		key := id.name
 		if id.name == root.name {
 			continue
 		}
-		dir := r.overrides[key]
+		repo := r.moduleRepo(key)
+		dir := r.overrides[repo]
 		if dir != "" {
 			id.version = ""
 		} else if pin := r.single[id.name].version; pin != "" {
@@ -99,15 +100,15 @@ func (r *resolver) discover(root *module) error {
 		var data []byte
 		var err error
 		if dir != "" {
-			r.a.graph.Repositories[key] = &repository{Root: dir}
-			filename = path.Join("external", key, "MODULE.bazel")
+			r.a.graph.Repositories[repo] = &repository{Root: dir}
+			filename = path.Join("external", repo, "MODULE.bazel")
 			data, err = r.a.graph.Repositories.readFile(filename)
 			r.a.graph.Modules[filename] = cache.Digest(data)
 		} else {
 			if id.version == "" {
 				return fmt.Errorf("@%s requires a version or local_path_override", id.name)
 			}
-			if tools == nil && os.Getenv("FAZEL_BAZEL_TOOLS") != "" {
+			if tools == nil && bazelToolsRoot() != "" {
 				// Bazel's built-in module participates in minimum version selection.
 				r.a.graph.Repositories["bazel_tools"] = &repository{}
 				const builtin = "external/bazel_tools/MODULE.bazel"
@@ -132,7 +133,7 @@ func (r *resolver) discover(root *module) error {
 			return err
 		}
 		m := new(module)
-		if err := r.declarations(m, key, filename, data); err != nil {
+		if err := r.declarations(m, repo, filename, data); err != nil {
 			return fmt.Errorf("%s: %w", filename, err)
 		}
 		if m.name != id.name || dir == "" && m.version != id.version {
@@ -177,16 +178,18 @@ func (r *resolver) discover(root *module) error {
 		}
 	}
 	for name := range r.single {
-		if winners[name+"~"] == nil {
+		if winners[name] == nil {
 			return fmt.Errorf("override for nonexistent module %q", name)
 		}
 	}
 	r.versions = make(map[string]string, len(winners))
-	for key, m := range winners {
+	rootRepo := r.moduleRepo(root.name)
+	for name, m := range winners {
+		key := r.moduleRepo(name)
 		r.imports[key] = m.imports
 		r.versions[key] = m.version
 		for alias, imp := range m.imports {
-			if imp.name == root.name+"~" && imp.ext == nil {
+			if imp.name == rootRepo && imp.ext == nil {
 				m.imports[alias] = repoImport{}
 			}
 		}
@@ -199,7 +202,7 @@ func (r *resolver) discover(root *module) error {
 		for _, dep := range r.modules[i].deps {
 			if !visited[dep.name] {
 				visited[dep.name] = true
-				r.modules = append(r.modules, winners[dep.name+"~"])
+				r.modules = append(r.modules, winners[dep.name])
 			}
 		}
 	}
@@ -220,7 +223,7 @@ func selectLevels(root, tools *module, seen map[moduleID]*module, choices map[st
 			if dep.name == root.name {
 				continue
 			}
-			key := dep.name + "~"
+			key := dep.name
 			selected := winners[key]
 			if options, mixed := choices[key]; mixed {
 				minLevel, maxLevel := seen[dep.moduleID].level, dep.maxLevel

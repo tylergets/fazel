@@ -51,7 +51,7 @@ func (r *resolver) extensionModules(file label, symbol string, classes *starlark
 	for i, m := range r.modules {
 		repo := ""
 		if i != 0 {
-			repo = m.name + "~"
+			repo = r.moduleRepo(m.name)
 		}
 		var tags starlark.StringDict
 		for _, use := range m.uses {

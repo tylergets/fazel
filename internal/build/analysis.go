@@ -150,6 +150,7 @@ func (a *analyzer) materializeFiles(files []string) {
 // All configurations write to one topologically ordered graph and share
 // unconfigured repository, directory and compiled Starlark state.
 type analysisState struct {
+	bazelVersion      string
 	platformJava      *javaToolchain
 	pythonInterpreter string
 	cacheDir          string
@@ -283,7 +284,7 @@ func (a *analyzer) matches(g graph) bool {
 		}
 		if len(g.Registry) != 0 {
 			_, builtin := g.Modules["external/bazel_tools/MODULE.bazel"]
-			if builtin != (os.Getenv("FAZEL_BAZEL_TOOLS") != "") {
+			if builtin != (bazelToolsRoot() != "") {
 				return false
 			}
 		}
@@ -394,9 +395,14 @@ func (a *analyzer) roots(targets []string) ([]label, error) {
 }
 
 func analyze(targets []string, store cache.Store, stats *Stats, opts Options) (graph, error) {
+	version := os.Getenv("USE_BAZEL_VERSION")
+	if !strings.HasPrefix(version, "9.") {
+		version = "7.6.0"
+	}
 	a := newAnalyzer(&analysisState{
-		cacheDir: store.Dir,
-		graph:    graph{Packages: make(map[string]string), Modules: make(map[string]string)},
+		bazelVersion: version,
+		cacheDir:     store.Dir,
+		graph:        graph{Packages: make(map[string]string), Modules: make(map[string]string)},
 	}, opts)
 	ignoreDigest, err := a.readIgnore()
 	if err != nil {
@@ -406,7 +412,7 @@ func analyze(targets []string, store cache.Store, stats *Stats, opts Options) (g
 	if err != nil {
 		return graph{}, err
 	}
-	keyParts := []string{"graph-v39", opts.Mode, opts.Command, os.Getenv("FAZEL_SCRIPT_SHELL"), ignoreDigest}
+	keyParts := []string{"graph-v40", version, opts.Mode, opts.Command, os.Getenv("FAZEL_SCRIPT_SHELL"), ignoreDigest}
 	if len(opts.Cxxopts) > 0 {
 		keyParts = append(keyParts, cache.Key("cxxopt", opts.Cxxopts))
 	}

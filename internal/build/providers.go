@@ -49,10 +49,11 @@ func defineAspect(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, 
 	var impl starlark.Callable
 	var attrs stringList
 	var fields *starlark.Dict
-	var required, provides *starlark.List
+	var required, requiredAspects, provides *starlark.List
 	var toolchains toolchainRequirements
 	var doc string
 	if err := starlark.UnpackArgs("aspect", args, kwargs, "implementation", &impl, "attr_aspects?", &attrs, "doc?", &doc,
+		"required_aspect_providers?", &requiredAspects,
 		"attrs?", &fields, "required_providers?", &required, "provides?", &provides, "toolchains?", &toolchains); err != nil {
 		return nil, err
 	}

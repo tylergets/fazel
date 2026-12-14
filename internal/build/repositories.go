@@ -40,6 +40,15 @@ func shortPath(rel string) string {
 	return rel
 }
 
+func bazelToolsRoot() string {
+	if strings.HasPrefix(os.Getenv("USE_BAZEL_VERSION"), "9.") {
+		if root := os.Getenv("FAZEL_BAZEL_TOOLS_9"); root != "" {
+			return root
+		}
+	}
+	return os.Getenv("FAZEL_BAZEL_TOOLS")
+}
+
 func (repos repositories) sourcePath(name string) string {
 	if len(repos) == 0 {
 		return name
@@ -50,7 +59,7 @@ func (repos repositories) sourcePath(name string) string {
 		return name
 	}
 	if repo == "bazel_tools" {
-		return path.Join(os.Getenv("FAZEL_BAZEL_TOOLS"), rel)
+		return path.Join(bazelToolsRoot(), rel)
 	}
 	if r.Archive != nil || r.Generated != nil {
 		return path.Join(r.localRoot, rel)
@@ -193,6 +202,16 @@ type resolver struct {
 	toolchains []string
 	versions   map[string]string
 	archives   map[string]*archiveSource
+	separator  string
+}
+
+// Bazel 9 uses '+' for module and extension repositories. The platforms
+// module keeps its unversioned name so it can be referenced by builtins.
+func (r *resolver) moduleRepo(name string) string {
+	if r.separator == "+" && name == "platforms" {
+		return name
+	}
+	return name + r.separator
 }
 
 func (a *analyzer) resolver() (*resolver, error) {
@@ -200,6 +219,10 @@ func (a *analyzer) resolver() (*resolver, error) {
 		return a.repos, nil
 	}
 	r := &resolver{a: a, imports: map[string]map[string]repoImport{}, overrides: map[string]string{}, extensions: map[string]bool{}}
+	r.separator = "~"
+	if strings.HasPrefix(a.bazelVersion, "9.") {
+		r.separator = "+"
+	}
 	a.repos = r
 	a.graph.Repositories = repositories{}
 	a.graph.RepoEnv = map[string]string{}
@@ -241,7 +264,7 @@ func (r *resolver) declarations(m *module, repo, filename string, data []byte) e
 	}
 	add := func(alias string, imp repoImport) error {
 		_, exists := imports[alias]
-		if !validRepo(alias) || !validRepo(strings.TrimSuffix(imp.name, "~")) || exists {
+		if !validRepo(alias) || !validRepo(strings.TrimSuffix(imp.name, r.separator)) || exists {
 			return fmt.Errorf("invalid or duplicate repository @%s", alias)
 		}
 		imports[alias] = imp
@@ -258,7 +281,7 @@ func (r *resolver) declarations(m *module, repo, filename string, data []byte) e
 				return nil, err
 			}
 			m.name, m.version = name, version
-			if repo != "" && strings.TrimSuffix(repo, "~") != name {
+			if repo != "" && strings.TrimSuffix(repo, r.separator) != name {
 				return nil, fmt.Errorf("%s declares unexpected module %q", filename, name)
 			}
 			if alias == "" {
@@ -289,7 +312,7 @@ func (r *resolver) declarations(m *module, repo, filename string, data []byte) e
 			if alias == "" {
 				alias = name
 			}
-			return starlark.None, add(alias, repoImport{name: name + "~"})
+			return starlark.None, add(alias, repoImport{name: r.moduleRepo(name)})
 		case "local_path_override", "local_repository":
 			key := "module_name"
 			if fn.Name() == "local_repository" {
@@ -306,10 +329,10 @@ func (r *resolver) declarations(m *module, repo, filename string, data []byte) e
 					return nil, err
 				}
 			} else {
-				if _, exists := r.single[name]; exists || r.overrides[name+"~"] != "" {
+				if _, exists := r.single[name]; exists || r.overrides[r.moduleRepo(name)] != "" {
 					return nil, fmt.Errorf("multiple overrides for module %q", name)
 				}
-				name += "~"
+				name = r.moduleRepo(name)
 			}
 			r.overrides[name] = dir
 		case "use_repo_rule":
@@ -437,7 +460,7 @@ func (r *resolver) declarations(m *module, repo, filename string, data []byte) e
 func (r *resolver) resolve(from, alias string) (string, error) {
 	repos := r.a.graph.Repositories
 	if alias == "bazel_tools" {
-		if os.Getenv("FAZEL_BAZEL_TOOLS") == "" {
+		if bazelToolsRoot() == "" {
 			return "", fmt.Errorf("missing FAZEL_BAZEL_TOOLS")
 		}
 		repos[alias] = &repository{}
@@ -464,7 +487,7 @@ func (r *resolver) resolve(from, alias string) (string, error) {
 		source := r.archives[name]
 		if version := r.versions[name]; version != "" {
 			var err error
-			source, err = r.moduleSource(strings.TrimSuffix(name, "~"), version)
+			source, err = r.moduleSource(strings.TrimSuffix(name, r.separator), version)
 			if err != nil {
 				return "", err
 			}
@@ -477,7 +500,7 @@ func (r *resolver) resolve(from, alias string) (string, error) {
 			return "", fmt.Errorf("@%s: %w", alias, err)
 		}
 	}
-	if !strings.HasSuffix(name, "~") {
+	if _, module := r.versions[name]; !module {
 		r.imports[name] = r.imports[""]
 	}
 	return name, nil
@@ -508,7 +531,7 @@ func (r *resolver) extend(from string, imp repoImport) (string, error) {
 	if owner == "" {
 		owner = "_main"
 	}
-	prefix := owner + "~" + symbol + "~"
+	prefix := owner + r.separator + symbol + r.separator
 	name := prefix + imp.name
 	key := prefix
 	if ext.direct != nil {

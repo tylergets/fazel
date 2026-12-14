@@ -19,6 +19,16 @@ const (
 
 var config = func() starlark.Value {
 	fields := starlark.StringDict{}
+	fields["exec"] = starlark.NewBuiltin("exec", func(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+		var group string
+		if err := starlark.UnpackArgs("config.exec", args, kwargs, "exec_group?", &group); err != nil {
+			return nil, err
+		}
+		if group == "" {
+			return starlark.String("exec"), nil
+		}
+		return record("exec_transition", starlark.StringDict{"group": starlark.String(group)}), nil
+	})
 	for _, kind := range []string{"string", "int", "bool", "string_list"} {
 		fields[kind] = starlark.NewBuiltin(kind, func(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 			var flag, repeatable bool
@@ -81,6 +91,16 @@ func (a *analyzer) cpu() string {
 		return v
 	}
 	return "k8"
+}
+
+// On Bazel 9 the Make variable reports the platform CPU, while --cpu
+// and the output directory still use the legacy k8 spelling.
+func (a *analyzer) targetCPU() string {
+	cpu := a.cpu()
+	if cpu == "k8" && strings.HasPrefix(a.bazelVersion, "9.") {
+		return "x86_64"
+	}
+	return cpu
 }
 
 func (a *analyzer) settingDefault(key string) (starlark.Value, error) {

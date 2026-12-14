@@ -11,6 +11,33 @@ import (
 var templateVariableInfo = &provider{key: "TemplateVariableInfo"}
 var constraintValueInfo = &provider{key: "ConstraintValueInfo"}
 
+// rules_cc constructs an empty compilation context at module load, even
+// when the consumer only imports a non-C++ toolchain.
+var ccCommon = record("cc_common", starlark.StringDict{
+	"merge_cc_infos":                        starlark.NewBuiltin("merge_cc_infos", unsupportedBuiltin),
+	"do_not_use_tools_cpp_compiler_present": starlark.NewBuiltin("do_not_use_tools_cpp_compiler_present", unsupportedBuiltin),
+	"internal_DO_NOT_USE": constantBuiltin("internal_DO_NOT_USE", record("cc_internal", starlark.StringDict{
+		"create_header_info": constantBuiltin("create_header_info", record("header_info", nil)),
+		"freeze": starlark.NewBuiltin("freeze", func(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+			var v starlark.Value
+			if err := starlark.UnpackPositionalArgs(fn.Name(), args, kwargs, 1, &v); err != nil {
+				return nil, err
+			}
+			v.Freeze()
+			return v, nil
+		}),
+	})),
+})
+
+func constantBuiltin(name string, value starlark.Value) *starlark.Builtin {
+	return starlark.NewBuiltin(name, func(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+		if err := starlark.UnpackArgs(fn.Name(), args, kwargs); err != nil {
+			return nil, err
+		}
+		return value, nil
+	})
+}
+
 var platformCommon = record("platform_common", starlark.StringDict{
 	"ConstraintValueInfo":  constraintValueInfo,
 	"TemplateVariableInfo": templateVariableInfo,

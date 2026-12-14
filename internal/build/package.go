@@ -187,9 +187,20 @@ func (a *analyzer) newLoader(pkg string) *loader {
 	for _, name := range []string{"py_runtime", "cc_import", "cc_shared_library", "objc_import", "objc_library", "fdo_prefetch_hints", "fdo_profile", "memprof_profile", "propeller_optimize", "cc_toolchain", "cc_toolchain_alias"} {
 		env[name] = starlark.NewBuiltin(name, unsupportedBuiltin)
 	}
-	env["bazel_version"] = starlark.String("7.6.0")
+	env["bazel_version"] = starlark.String(a.bazelVersion)
 	env["native"] = starlarkstruct.FromStringDict(starlark.String("native"), env)
 	delete(env, "bazel_version")
+	if strings.HasPrefix(a.bazelVersion, "9.") {
+		env["macro"] = starlark.NewBuiltin("macro", unsupportedBuiltin)
+	}
+	env["exec_group"] = starlark.NewBuiltin("exec_group", func(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+		var types toolchainRequirements
+		var constraints stringList
+		if err := starlark.UnpackArgs("exec_group", args, kwargs, "toolchains?", &types, "exec_compatible_with?", &constraints); err != nil {
+			return nil, err
+		}
+		return starlarkstruct.FromKeywords(starlark.String("exec_group"), kwargs), nil
+	})
 	env["aspect"] = starlark.NewBuiltin("aspect", defineAspect)
 	env["testing"] = record("testing", starlark.StringDict{"ExecutionInfo": &provider{key: "ExecutionInfo"}})
 	env["coverage_common"] = coverageCommon
@@ -200,7 +211,15 @@ func (a *analyzer) newLoader(pkg string) *loader {
 	}
 	// Bazel 7 feature detection re-exports these globals without using them.
 	env["cc_proto_aspect"] = record("aspect", nil)
-	env["subrule"] = starlark.NewBuiltin("subrule", unsupportedBuiltin)
+	env["subrule"] = starlark.NewBuiltin("subrule", func(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+		var impl starlark.Callable
+		var attrs *starlark.Dict
+		var fragments stringList
+		if err := starlark.UnpackArgs(fn.Name(), args, kwargs, "implementation", &impl, "attrs?", &attrs, "fragments?", &fragments); err != nil {
+			return nil, err
+		}
+		return starlark.NewBuiltin("subrule", unsupportedBuiltin), nil
+	})
 	env["proto_common_do_not_use"] = record("proto_common", starlark.StringDict{"ProtoLangToolchainInfo": &provider{key: "ProtoLangToolchainInfo"}})
 	env["java_common"] = record("java_common", starlark.StringDict{"JavaRuntimeInfo": &provider{key: "JavaRuntimeInfo"}})
 	env["struct"] = starlark.NewBuiltin("struct", starlarkstruct.Make)
@@ -222,8 +241,13 @@ func (a *analyzer) newLoader(pkg string) *loader {
 	env["depset"] = starlark.NewBuiltin("depset", newFileSet)
 	env["DefaultInfo"] = defaultInfoBuiltin
 	env["Label"] = starlark.NewBuiltin("Label", p.labelValue)
-	env["cc_common"] = record("cc_common", starlark.StringDict{"merge_cc_infos": starlark.NewBuiltin("merge_cc_infos", unsupportedBuiltin)})
-	env["apple_common"] = record("apple_common", starlark.StringDict{"Objc": &provider{key: "Objc"}, "new_objc_provider": starlark.NewBuiltin("new_objc_provider", unsupportedBuiltin)})
+	env["cc_common"] = ccCommon
+	env["apple_common"] = record("apple_common", starlark.StringDict{
+		"Objc":               &provider{key: "Objc"},
+		"XcodeVersionConfig": &provider{key: "XcodeVersionConfig"},
+		"new_objc_provider":  starlark.NewBuiltin("new_objc_provider", unsupportedBuiltin),
+		"apple_toolchain":    constantBuiltin("apple_toolchain", record("apple_toolchain", nil)),
+	})
 	env["platform_common"] = platformCommon
 	env["config_common"] = configCommon
 	p.env = env

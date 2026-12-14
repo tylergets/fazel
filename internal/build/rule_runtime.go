@@ -73,7 +73,7 @@ func (c *ruleContext) Attr(name string) (starlark.Value, error) {
 		}
 		vars := starlark.NewDict(4)
 		bin := starlark.String(strings.TrimSuffix(a.binPrefix(), "/"))
-		vars.SetKey(starlark.String("TARGET_CPU"), starlark.String(a.cpu()))
+		vars.SetKey(starlark.String("TARGET_CPU"), starlark.String(a.targetCPU()))
 		vars.SetKey(starlark.String("COMPILATION_MODE"), starlark.String(a.opts.Mode))
 		vars.SetKey(starlark.String("BINDIR"), bin)
 		vars.SetKey(starlark.String("GENDIR"), bin)

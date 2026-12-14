@@ -37,7 +37,8 @@ func (a *analyzer) protoTools() (*protoToolchain, error) {
 		return nil, err
 	}
 	root := os.Getenv("FAZEL_PROTOBUF")
-	if override := r.overrides["protobuf~"]; override != "" {
+	protobuf := r.moduleRepo("protobuf")
+	if override := r.overrides[protobuf]; override != "" {
 		a.graph.RepoEnv["FAZEL_PROTOBUF_27"] = environmentKey("FAZEL_PROTOBUF_27")
 		if override == os.Getenv("FAZEL_PROTOBUF_27") {
 			root = override
@@ -50,9 +51,9 @@ func (a *analyzer) protoTools() (*protoToolchain, error) {
 	// Reuse an explicit local override for imports of well-known types.
 	// Otherwise keep the toolchain private: visiting a proto_library must
 	// never replace a module selected by the workspace.
-	repo := "fazel~~toolchains~protobuf"
-	if r.overrides["protobuf~"] == root {
-		repo = "protobuf~"
+	repo := r.moduleRepo("fazel") + r.separator + "toolchains" + r.separator + "protobuf"
+	if r.overrides[protobuf] == root {
+		repo = protobuf
 	}
 	a.graph.Repositories[repo] = &repository{Root: root}
 	a.protobuf = &protoToolchain{protoc: path.Join(root, "protoc"), pkg: "external/" + repo}

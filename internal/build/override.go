@@ -39,7 +39,7 @@ func (r *resolver) singleVersionOverride(args starlark.Tuple, kwargs []starlark.
 	if !validRepo(name) || o.version != "" && !validRepo(o.version) || strip < 0 {
 		return fmt.Errorf("invalid single_version_override for %q version %q with patch_strip=%d", name, o.version, strip)
 	}
-	if _, exists := r.single[name]; exists || r.overrides[name+"~"] != "" {
+	if _, exists := r.single[name]; exists || r.overrides[r.moduleRepo(name)] != "" {
 		return fmt.Errorf("multiple overrides for module %q", name)
 	}
 	if o.registry != "" {

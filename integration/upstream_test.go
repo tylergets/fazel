@@ -597,29 +597,51 @@ func TestUpstream(t *testing.T) {
 	}
 }
 
-// This graph includes rules_python's flag_alias and Protobuf 36.2, which
-// require newer Bazel versions. TestUpstream compares the Bazel 7 fixture.
-func TestVitest(t *testing.T) {
-	s := setup(t)
-	p := project{src: "MODULE_VITEST_SRC"}
+var vitestProject = func() project {
+	p := project{name: "rules_js 3.6.1 + Vitest 3.2.6", src: "MODULE_VITEST_SRC", count: 18}
 	for i := range 8 {
 		p.targets = append(p.targets, fmt.Sprintf("//:vitest_%d", i))
 	}
-	local := t.TempDir()
-	cold := s.build(t, p.checkout(t), local, p.targets...)
-	dir := p.checkout(t)
-	warm := s.build(t, dir, local, p.targets...)
-	// Eight launchers and test files plus one shared runner and library.
-	if cold.Executed != 18 || !warm.Hit || warm.Executed != 0 || warm.Restored != cold.Executed {
-		t.Fatalf("cold %+v, warm %+v", cold, warm)
+	return p
+}()
+
+// rules_python's flag_alias and Protobuf 36.2 require a newer oracle.
+func bazel9Args(root, command string, flags ...string) []string {
+	args := append(bazelStartup(root), "--batch", command, "--spawn_strategy=local",
+		"--registry=file://"+os.Getenv("BAZEL_REGISTRY"), "--distdir="+os.Getenv("BAZEL_DISTDIR"),
+		"--repository_disable_download", "--action_env=PATH="+os.Getenv("FAZEL_TOOL_PATH"))
+	for _, patches := range filepath.SplitList(os.Getenv("BAZEL_9_PATCHES")) {
+		args = append(args, "--distdir="+patches)
 	}
-	log := run(t, dir, s.binary, append([]string{"test", "--cache-dir", local}, p.targets...)...)
+	return append(args, flags...)
+}
+
+func TestVitest(t *testing.T) {
+	s := setup(t)
+	t.Setenv("USE_BAZEL_VERSION", "9.3.3")
+	p := vitestProject
+	oracle := p.checkout(t)
+	args := bazel9Args(t.TempDir(), "test", "--test_output=errors", "--nocache_test_results", "--jobs=8")
+	run(t, oracle, os.Getenv("BAZEL_9"), append(args, p.targets...)...)
+	want := p.products(t, filepath.Join(oracle, "bazel-bin"))
+	local := t.TempDir()
+	var dir string
+	for _, warm := range []bool{false, true} {
+		dir = p.checkout(t)
+		st := s.build(t, dir, local, p.targets...)
+		if st.Hit != warm || st.Restored+st.Executed != p.actions() || st.Restored != p.expectedHits(warm) {
+			t.Fatalf("warm=%t: %+v", warm, st)
+		}
+		compareProducts(t, want, p.products(t, filepath.Join(dir, "fazel-bin")))
+		t.Logf("%d artifacts match Bazel; executed=%d restored=%d", len(want), st.Executed, st.Restored)
+	}
+	log := run(t, dir, s.binary, append([]string{"test", "--jobs=8", "--cache-dir", local}, p.targets...)...)
 	for i := range p.targets {
 		if !bytes.Contains(log, fmt.Appendf(nil, "case%d.test.js", i)) {
 			t.Fatalf("missing case %d in Vitest output: %s", i, log)
 		}
 	}
-	t.Logf("8 Vitest targets passed; executed=%d restored=%d", cold.Executed, warm.Restored)
+	t.Log("8 Vitest targets passed with Bazel 9.3.3 and Fazel")
 	// A failure must neither suppress a sibling's results nor get lost
 	// when the other worker succeeds.
 	writeWorkspace(t, dir, map[string]string{

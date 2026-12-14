@@ -130,7 +130,9 @@ var attributes = func() starlark.Value {
 			attrKind := kind
 			tr, _ := cfg.(*transition)
 			mode, _ := starlark.AsString(cfg)
-			if cfg != nil && tr == nil && mode != "exec" && mode != "target" {
+			group, ok := cfg.(*starlarkstruct.Struct)
+			namedGroup := ok && group.Constructor() == starlark.String("exec_transition")
+			if cfg != nil && tr == nil && !namedGroup && mode != "exec" && mode != "target" {
 				return nil, fmt.Errorf("unsupported configuration %s", cfg)
 			}
 			if executable {
@@ -161,6 +163,9 @@ var attributes = func() starlark.Value {
 				}
 			}
 			fields := starlark.StringDict{"kind": starlark.String(attrKind), "mandatory": starlark.Bool(mandatory), "default": def, "exec": starlark.Bool(mode == "exec")}
+			if namedGroup {
+				fields["exec_group"] = group
+			}
 			if !allowEmpty {
 				fields["nonempty"] = starlark.True
 			}
@@ -251,11 +256,21 @@ func (p *loader) defineRule(thread *starlark.Thread, _ *starlark.Builtin, args s
 	var fragments stringList
 	var cfg *transition
 	var setting *settingType
+	var initializer starlark.Callable
+	var subrules *starlark.List
+	var groups *starlark.Dict
+	var outputs starlark.Value
 	if err := starlark.UnpackArgs("rule", args, kwargs, "implementation", &impl, "attrs?", &attrs, "doc?", &doc,
-		"cfg?", &cfg, "build_setting?", &setting,
+		"initializer?", &initializer, "exec_groups?", &groups, "outputs?", &outputs, "subrules?", &subrules,
+		"cfg??", &cfg, "build_setting?", &setting,
 		"output_to_genfiles?", &genfiles, "toolchains?", &toolchains, "fragments?", &fragments,
 		"executable?", &executable, "test?", &test, "provides?", &provides); err != nil {
 		return nil, err
+	}
+	// Language rule sets export toolchain helpers alongside rules with
+	// initializers, implicit outputs and extra execution groups.
+	if initializer != nil || groups != nil || outputs != nil || subrules != nil {
+		return starlark.NewBuiltin(impl.Name(), unsupportedBuiltin), nil
 	}
 	if attrs == nil {
 		attrs = starlark.NewDict(0)
@@ -321,7 +336,7 @@ func (p *loader) defineRule(thread *starlark.Thread, _ *starlark.Builtin, args s
 		if v, _ := attr.Attr("aspects"); v != nil {
 			f.aspects = v.(*starlark.List)
 		}
-		for _, opt := range []string{"extensions", "flags", "allow_rules"} {
+		for _, opt := range []string{"extensions", "flags", "allow_rules", "exec_group"} {
 			if v, _ := attr.Attr(opt); v != nil {
 				f.unsupported = opt
 			}
