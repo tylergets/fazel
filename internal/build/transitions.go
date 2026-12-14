@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"maps"
+	"slices"
 	"strings"
 
 	"fazel/internal/cache"
@@ -193,25 +194,53 @@ func (a *analyzer) transition(t *transition, attrs starlark.StringDict, incoming
 		}
 		branches = append(branches, branch{item[0], a.configured(next)})
 	}
+	// Bazel's SplitDependencyComparator orders configured dependencies by
+	// mnemonic, not by the keys or insertion order of the returned dict.
+	if len(branches) > 1 {
+		slices.SortStableFunc(branches, func(x, y branch) int {
+			return strings.Compare(strings.TrimSuffix(x.cfg.binPrefix(), "/bin/"), strings.TrimSuffix(y.cfg.binPrefix(), "/bin/"))
+		})
+		branches = slices.CompactFunc(branches, func(x, y branch) bool { return x.cfg == y.cfg })
+	}
 	return branches, nil
 }
 
-// OutputPathMnemonicComputer fingerprints sorted, length-prefixed changes
-// from the baseline. CPU is already encoded in the directory name.
 func settingText(v starlark.Value) string {
 	switch val := v.(type) {
 	case starlark.String:
 		return string(val)
 	case starlark.Bool:
 		return strings.ToLower(val.String())
-	case *starlark.List:
-		var list stringList
-		list.Unpack(val)
-		return "[" + strings.Join(list, ", ") + "]"
 	}
 	return v.String()
 }
 
+func matchSetting(v starlark.Value, want string) (bool, error) {
+	if list, ok := v.(*starlark.List); ok {
+		if strings.Contains(want, ",") {
+			return false, fmt.Errorf("expected a single string_list entry, got %q", want)
+		}
+		for item := range list.Elements() {
+			if item == starlark.String(want) {
+				return true, nil
+			}
+		}
+		return false, nil
+	}
+	if b, ok := v.(starlark.Bool); ok {
+		switch strings.ToLower(want) {
+		case "true", "1", "yes", "t", "y":
+			return bool(b), nil
+		case "false", "0", "no", "f", "n":
+			return !bool(b), nil
+		}
+		return false, fmt.Errorf("invalid boolean setting %q", want)
+	}
+	return settingText(v) == want, nil
+}
+
+// OutputPathMnemonicComputer fingerprints sorted, length-prefixed changes
+// from the baseline. CPU is already encoded in the directory name.
 func (a *analyzer) configured(settings starlark.StringDict) *analyzer {
 	if a.configs == nil {
 		a.configs = map[string]*analyzer{a.binPrefix(): a}
@@ -223,7 +252,15 @@ func (a *analyzer) configured(settings starlark.StringDict) *analyzer {
 			cpu = settingText(settings[key])
 			continue
 		}
-		option := key + "=" + settingText(settings[key])
+		// Native test_arg uses Java's unquoted List.toString(), whereas
+		// config.string_list retains Starlark's quoted list representation.
+		value := settingText(settings[key])
+		if key == testArgOption {
+			var args stringList
+			args.Unpack(settings[key])
+			value = "[" + strings.Join(args, ", ") + "]"
+		}
+		option := key + "=" + value
 		encoded = binary.AppendUvarint(encoded, uint64(len(option)))
 		encoded = append(encoded, option...)
 	}

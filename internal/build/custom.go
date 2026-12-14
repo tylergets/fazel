@@ -550,12 +550,10 @@ func (a *analyzer) resolveCustom(l label, r *rule) (target, error) {
 						}
 					}
 				}
-				if byKey != nil {
-					var v starlark.Value = starlark.None
+				if byKey != nil && len(deps) > start {
+					v := deps[start]
 					if in.kind == "label_list" {
 						v = starlark.NewList(deps[start:])
-					} else if len(deps) > start {
-						v = deps[start]
 					}
 					if err := byKey.SetKey(branch.key, v); err != nil {
 						return target{}, err

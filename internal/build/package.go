@@ -545,7 +545,11 @@ func (p *loader) builtin(thread *starlark.Thread, fn *starlark.Builtin, args sta
 					if err != nil {
 						return p.deferRule(fn, kwargs, err)
 					}
-					match = match && settingText(v) == value
+					ok, err := matchSetting(v, value)
+					if err != nil {
+						return nil, fmt.Errorf("%s: %w", key, err)
+					}
+					match = match && ok
 				}
 			}
 		}

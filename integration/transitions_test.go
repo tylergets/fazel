@@ -6,6 +6,61 @@ import (
 	"testing"
 )
 
+// Upstream's CPU split prints its results and indexes branches by name.
+// Make iteration order and combined native/Starlark fingerprints observable
+// in a declared output instead, including a reset to the default settings.
+func TestSplitSettings(t *testing.T) {
+	s := setup(t)
+	files := map[string]string{
+		"WORKSPACE": "",
+		"BUILD": `load(":defs.bzl", "flag", "names", "count", "info", "collect")
+flag(name = "flag", build_setting_default = False)
+names(name = "names", build_setting_default = [])
+count(name = "count", build_setting_default = 7)
+config_setting(name = "selected", flag_values = {":names": "b", ":flag": "true"})
+info(name = "info", flag = ":flag", names = ":names", count = ":count",
+    selected = select({":selected": "yes", "//conditions:default": "no"}))
+collect(name = "report", dep = ":info")`,
+		"defs.bzl": `Info = provider(fields = ["value"])
+def _value(ctx):
+    return [Info(value = ctx.build_setting_value)]
+flag = rule(implementation = _value, build_setting = config.bool())
+names = rule(implementation = _value, build_setting = config.string_list())
+count = rule(implementation = _value, build_setting = config.int())
+def _info(ctx):
+    return [Info(value = "%s %s %s %s %s %s" % (ctx.var["BINDIR"], ctx.var["TARGET_CPU"],
+        ctx.attr.flag[Info].value, ctx.attr.count[Info].value, ctx.attr.names[Info].value, ctx.attr.selected))]
+info = rule(implementation = _info, attrs = {
+    "flag": attr.label(), "count": attr.label(), "names": attr.label(), "selected": attr.string(),
+})
+def _split(settings, attr):
+    return {k: {"//:flag": b, "//:names": n, "//:count": c, "//command_line_option:cpu": cpu}
+            for k, b, n, c, cpu in [
+                ("bool", True, [], 7, "k8"), ("int", False, [], 1, "k8"),
+                ("list", False, ["a", "b"], 7, "k8"), ("cpu", False, [], 7, "x86"),
+                ("default", False, [], 7, "k8"), ("combined", True, ["x", "b"], 5, "arm"),
+                ("duplicate", True, [], 7, "k8"),
+            ]}
+variants = transition(implementation = _split, inputs = [],
+    outputs = ["//:flag", "//:count", "//:names", "//command_line_option:cpu"])
+def _collect(ctx):
+    out = ctx.actions.declare_file("result")
+    ctx.actions.write(out, "".join([k + " " + v[Info].value + "\n" for k, v in ctx.split_attr.dep.items()]))
+    return [DefaultInfo(files = depset([out]))]
+collect = rule(implementation = _collect, attrs = {
+    "dep": attr.label(cfg = variants),
+    "_allowlist_function_transition": attr.label(
+        default = "@bazel_tools//tools/allowlists/function_transition_allowlist"),
+})`,
+	}
+	ref, dir := t.TempDir(), t.TempDir()
+	writeWorkspace(t, ref, files)
+	writeWorkspace(t, dir, files)
+	want := s.bazel(t, ref, "//:report")
+	s.build(t, dir, t.TempDir(), "//:report")
+	compare(t, want, dir, ".")
+}
+
 // Force a single BUILD file through sixteen configurations. Every variant
 // contributes its selected attributes and output directory to the oracle.
 func BenchmarkSplitAnalysis(b *testing.B) {
