@@ -16,6 +16,7 @@ import (
 // Keep rule implementation functions in analysis only. The reusable graph
 // contains ordinary actions with fully resolved, workspace-relative paths.
 type customRule struct {
+	class      string
 	defPkg     string
 	cfg        *transition
 	incoming   starlark.StringDict
@@ -29,6 +30,7 @@ type customRule struct {
 }
 
 type inputAttr struct {
+	allowRules stringList
 	aspects    *starlark.List
 	extensions stringList
 	cfg        *transition
@@ -155,7 +157,8 @@ var attributes = func() starlark.Value {
 			var single starlark.Value = starlark.False
 			var allowFiles starlark.Value
 			var required, aspects *starlark.List
-			var flags, allowRules stringList
+			var flags stringList
+			var allowRules *starlark.List
 			var allowed *starlark.List
 			var cfg starlark.Value
 			var def starlark.Value
@@ -245,10 +248,10 @@ var attributes = func() starlark.Value {
 			if required != nil {
 				fields["providers"] = required
 			}
-			if len(allowRules) > 0 {
-				fields["allow_rules"] = starlark.True
+			if allowRules != nil {
+				fields["allow_rules"] = allowRules
 			}
-			if len(flags) > 0 {
+			if len(flags) > 0 && !slices.Equal(flags, stringList{"SKIP_CONSTRAINTS_OVERRIDE"}) {
 				fields["flags"] = starlark.True
 			}
 			if aspects != nil && aspects.Len() > 0 {
@@ -337,6 +340,7 @@ func (p *loader) defineRule(thread *starlark.Thread, _ *starlark.Builtin, args s
 	}
 	// Decode the attribute schema once per rule definition, not per target.
 	type field struct {
+		allowRules  stringList
 		cfg         *transition
 		name, kind  string
 		def         starlark.Value
@@ -400,7 +404,12 @@ func (p *loader) defineRule(thread *starlark.Thread, _ *starlark.Builtin, args s
 		if v, _ := attr.Attr("aspects"); v != nil {
 			f.aspects = v.(*starlark.List)
 		}
-		for _, opt := range []string{"extensions", "flags", "allow_rules", "exec_group"} {
+		if rules, _ := attr.Attr("allow_rules"); rules != nil {
+			if err := f.allowRules.Unpack(rules); err != nil {
+				return nil, err
+			}
+		}
+		for _, opt := range []string{"extensions", "flags", "exec_group"} {
 			if v, _ := attr.Attr(opt); v != nil {
 				f.unsupported = opt
 			}
@@ -448,6 +457,7 @@ func (p *loader) defineRule(thread *starlark.Thread, _ *starlark.Builtin, args s
 			return nil, fmt.Errorf("rules require named arguments")
 		}
 		c := &customRule{defPkg: defPkg, impl: impl, cfg: cfg, toolchains: toolchains, provides: provides, values: starlark.StringDict{}, inputs: map[string]inputAttr{}}
+		c.class = p.ruleNames[fn]
 		r := &rule{kind: "custom", custom: c, visibility: p.visibility, executable: executable || test}
 		if test {
 			r.kind = "custom_test"
@@ -591,6 +601,7 @@ func (p *loader) defineRule(thread *starlark.Thread, _ *starlark.Builtin, args s
 			switch f.kind {
 			case "label", "files", "executable", "label_list", "label_keyed_string_dict", "string_keyed_label_dict":
 				in := inputAttr{kind: f.kind, exec: f.exec, required: f.required, cfg: f.cfg, extensions: f.extensions, aspects: f.aspects}
+				in.allowRules = f.allowRules
 				var items starlark.Iterable = starlark.Tuple{val}
 				if f.kind == "label_list" {
 					// Bazel coerces dictionary keys in insertion order. For
@@ -792,6 +803,9 @@ func (a *analyzer) resolveCustom(l label, r *rule) (target, error) {
 					if err != nil {
 						return target{}, err
 					}
+					if len(in.allowRules) != 0 && !slices.Contains(in.allowRules, child.class) {
+						return target{}, fmt.Errorf("%s: %s must be one of %v", key, dep, in.allowRules)
+					}
 					if key == "data" && len(r.args) > 0 {
 						dataLabels = append(dataLabels, dep)
 					}
@@ -824,8 +838,8 @@ func (a *analyzer) resolveCustom(l label, r *rule) (target, error) {
 						}
 					}
 					d := &dependency{labelValue: labelValue{dep}, files: set, providers: child.providers}
-					if len(child.programs) == 1 || len(child.runfiles) != 0 || child.defaultSet != nil || child.dataSet != nil {
-						d.runtime = &dependencyRuntime{bin: cfg.binPrefix(), native: child.runfiles, defaults: child.defaultSet, data: child.dataSet}
+					if len(child.programs) == 1 || len(child.runfiles)+len(child.roots) != 0 || child.defaultSet != nil || child.dataSet != nil {
+						d.runtime = &dependencyRuntime{bin: cfg.binPrefix(), native: child.runfiles, roots: child.roots, defaults: child.defaultSet, data: child.dataSet}
 						if len(child.programs) == 1 {
 							d.runtime.program = child.programs[0]
 						}
@@ -853,9 +867,9 @@ func (a *analyzer) resolveCustom(l label, r *rule) (target, error) {
 							}
 							executables[key] = f
 							if actions.toolFiles == nil {
-								actions.toolFiles = make(map[*ruleFile][]string)
+								actions.toolFiles = make(map[*ruleFile]runfileManifest)
 							}
-							actions.toolFiles[f] = child.runfiles
+							actions.toolFiles[f] = child.manifest()
 						}
 					}
 				}
@@ -996,7 +1010,8 @@ func (a *analyzer) resolveCustom(l label, r *rule) (target, error) {
 		return target{}, err
 	}
 	if r.executable && t.defaultSet != nil {
-		t.runfiles = runfilePaths(t.defaultSet.appendNames(nil), a.binPrefix())
+		t.runfiles = runfilePaths(t.defaultSet.files.appendNames(nil), a.binPrefix())
+		t.roots = t.defaultSet.roots
 	}
 	if len(r.args) > 0 {
 		locations := make(map[label][]string)
@@ -1009,7 +1024,7 @@ func (a *analyzer) resolveCustom(l label, r *rule) (target, error) {
 	}
 	// Subsequent edges reuse the configured target. Keep only the fields
 	// needed before that lookup, not every attribute's dependency wrappers.
-	*c = customRule{cfg: c.cfg, incoming: c.incoming, setting: c.setting}
+	*c = customRule{class: c.class, cfg: c.cfg, incoming: c.incoming, setting: c.setting}
 	return t, nil
 }
 

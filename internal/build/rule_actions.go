@@ -95,7 +95,7 @@ type ruleActions struct {
 	analyzer  *analyzer
 	owner     label
 	outputs   map[string]declaredOutput
-	toolFiles map[*ruleFile][]string
+	toolFiles map[*ruleFile]runfileManifest
 }
 
 type declaredOutput struct {
@@ -411,20 +411,20 @@ func (act *action) addArguments(arguments *starlark.List) error {
 // These fields, like the argv and the tool's own bytes, participate in the
 // action key. A changed runtime dependency must invalidate the generator.
 type runAction struct {
-	Env        []string            `json:",omitempty"`
-	DefaultEnv bool                `json:",omitempty"`
-	Workspace  string              `json:",omitempty"`
-	Runfiles   map[string][]string `json:",omitempty"`
+	Env        []string                   `json:",omitempty"`
+	DefaultEnv bool                       `json:",omitempty"`
+	Workspace  string                     `json:",omitempty"`
+	Runfiles   map[string]runfileManifest `json:",omitempty"`
 }
 
-func (r *runAction) addRunfiles(g *graph, program string, files []string) error {
+func (r *runAction) addRunfiles(g *graph, program string, files runfileManifest) error {
 	if r.Runfiles == nil {
 		ws, err := g.workspace()
 		if err != nil {
 			return err
 		}
 		r.Workspace = ws
-		r.Runfiles = make(map[string][]string)
+		r.Runfiles = make(map[string]runfileManifest)
 	}
 	r.Runfiles[program] = files
 	return nil
@@ -514,11 +514,11 @@ func (s *ruleActions) addTools(act *action, tools starlark.Value) error {
 			return fmt.Errorf("unavailable tool %s", item)
 		}
 		act.Inputs = append(act.Inputs, f.name)
-		if runtime := s.toolFiles[f]; len(runtime) > 0 {
+		if runtime := s.toolFiles[f]; len(runtime.Files)+len(runtime.Roots) > 0 {
 			if err := act.Run.addRunfiles(&s.analyzer.graph, f.name, runtime); err != nil {
 				return err
 			}
-			act.Inputs = append(act.Inputs, runtime...)
+			act.Inputs = append(act.Inputs, runtime.inputs()...)
 		}
 	}
 	return nil

@@ -176,6 +176,7 @@ type configCondition struct {
 type flagMatch struct{ key, value string }
 
 type loader struct {
+	ruleNames   map[*starlark.Builtin]string
 	repoCode    string
 	repoLabels  []string
 	dynamicRepo bool
@@ -248,7 +249,16 @@ func (a *analyzer) newLoader(pkg string) *loader {
 	for _, name := range []string{"module_name", "module_version", "package_relative_label"} {
 		env[name] = starlark.NewBuiltin(name, p.builtin)
 	}
+	// rules_shell uses this capability check to choose between Bazel's
+	// embedded Bash library and its own implementation on Bazel 9.
+	shBinary, shLibrary, shTest := env["sh_binary"], env["sh_library"], env["sh_test"]
+	if strings.HasPrefix(a.bazelVersion, "9.") {
+		delete(env, "sh_binary")
+		delete(env, "sh_library")
+		delete(env, "sh_test")
+	}
 	env["native"] = starlarkstruct.FromStringDict(starlark.String("native"), env)
+	env["sh_binary"], env["sh_library"], env["sh_test"] = shBinary, shLibrary, shTest
 	delete(env, "bazel_version")
 	env["macro"] = starlark.NewBuiltin("macro", p.defineMacro)
 	env["exec_group"] = starlark.NewBuiltin("exec_group", func(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
@@ -573,6 +583,12 @@ func (p *loader) load(parent, text string) (starlark.StringDict, error) {
 		}
 	}
 	for _, symbol := range globals.Keys() {
+		if fn, ok := globals[symbol].(*starlark.Builtin); ok && p.schemas[fn] != nil && p.ruleNames[fn] == "" {
+			if p.ruleNames == nil {
+				p.ruleNames = make(map[*starlark.Builtin]string)
+			}
+			p.ruleNames[fn] = symbol
+		}
 		if provider, ok := globals[symbol].(*provider); ok && provider.key == "" {
 			provider.key = name + "%" + symbol
 		}

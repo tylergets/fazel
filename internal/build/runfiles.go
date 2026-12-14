@@ -4,14 +4,45 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 
 	"go.starlark.net/syntax"
 )
+
+// Root symlinks have their own destination names. Keep them separate from
+// ordinary files: the same artifact can be installed at several locations.
+type rootLinks map[string]string
+
+func (links *rootLinks) merge(other rootLinks) error {
+	if len(other) != 0 && *links == nil {
+		*links = make(rootLinks, len(other))
+	}
+	for dest, file := range other {
+		if prev := (*links)[dest]; prev != "" && prev != file {
+			return fmt.Errorf("conflicting root symlink %s: %s and %s", dest, prev, file)
+		}
+		(*links)[dest] = file
+	}
+	return nil
+}
+
+type runfileManifest struct {
+	Files []string
+	Roots rootLinks `json:",omitempty"`
+}
+
+func (m runfileManifest) inputs() []string {
+	if len(m.Roots) == 0 {
+		return m.Files
+	}
+	return slices.Concat(m.Files, slices.Sorted(maps.Values(m.Roots)))
+}
 
 // Bzlmod uses the canonical main repository name. For legacy projects
 // read the literal workspace declaration without executing repository rules.
@@ -261,13 +292,13 @@ func runfilePaths(files []string, binPrefix string) []string {
 	return out
 }
 
-func (e *executor) linkRunfiles(root, name string, files []string, source func(string, bool) string) error {
+func (e *executor) linkRunfiles(root, name string, manifest runfileManifest, source func(string, bool) string) error {
 	repo := filepath.Join(root, name)
 	if err := os.MkdirAll(repo, 0755); err != nil {
 		return err
 	}
 	linked := make(map[string]bool)
-	for _, file := range files {
+	for _, file := range manifest.Files {
 		rel, generated := relativeFile(file, e.binPrefix)
 		if !validPath(rel) {
 			return fmt.Errorf("invalid runfile %q", rel)
@@ -303,6 +334,27 @@ func (e *executor) linkRunfiles(root, name string, files []string, source func(s
 		}
 		if err := os.Symlink(target, dest); err != nil {
 			return err
+		}
+	}
+	if len(manifest.Roots) > 0 {
+		// A root entry must never traverse a directory symlink into
+		// the workspace or a previously staged repository.
+		tree, err := os.OpenRoot(root)
+		if err != nil {
+			return err
+		}
+		defer tree.Close()
+		for dest, file := range manifest.Roots {
+			rel, generated := relativeFile(file, e.binPrefix)
+			if !validPath(dest) || !validPath(rel) {
+				return fmt.Errorf("invalid root symlink %q -> %q", dest, file)
+			}
+			if err := tree.MkdirAll(filepath.Dir(dest), 0755); err != nil {
+				return err
+			}
+			if err := tree.Symlink(source(file, generated), dest); err != nil {
+				return err
+			}
 		}
 	}
 	return nil

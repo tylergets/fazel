@@ -287,6 +287,11 @@ func (a *analyzer) findToolchain(r *resolver, want label) (starlark.Value, error
 		if i == 0 && r.separator == "+" && want == (label{"external/bazel_tools/tools/test", "default_test_toolchain_type"}) {
 			return starlarkstruct.FromStringDict(toolchainInfo, nil), nil
 		}
+		// Bazel 9 registers its platform-specific launchers before any
+		// dependency modules. On Linux these select the empty.sh tool.
+		if i == 0 && r.separator == "+" && want.pkg == "external/bazel_tools/tools/launcher" {
+			return a.registeredToolchain("external/bazel_tools", "//tools/launcher:all", want)
+		}
 	}
 	return nil, nil
 }

@@ -32,8 +32,6 @@ func (*ruleContext) AttrNames() []string {
 	return []string{"actions", "attr", "bin_dir", "build_file_path", "build_setting_value", "configuration", "executable", "expand_location", "expand_make_variables", "file", "files", "label", "outputs", "runfiles", "split_attr", "target_platform_has_constraint", "toolchains", "var", "workspace_name"}
 }
 
-var runfilesBuiltin = starlark.NewBuiltin("runfiles", makeRunfiles)
-
 func (c *ruleContext) Attr(name string) (starlark.Value, error) {
 	switch name {
 	case "bin_dir":
@@ -102,7 +100,7 @@ func (c *ruleContext) Attr(name string) (starlark.Value, error) {
 		}
 		return c.methods, nil
 	case "runfiles":
-		return runfilesBuiltin, nil
+		return starlark.NewBuiltin(name, c.makeRunfiles), nil
 	case "expand_location":
 		return starlark.NewBuiltin(name, c.actions.expandLocation), nil
 	case "workspace_name":
@@ -167,10 +165,16 @@ func (o *ruleOutputs) checkExecutable(t *target) error {
 type ruleRunfiles struct {
 	*starlarkstruct.Struct
 	files *fileSet
+	roots rootLinks
 }
 
 func runfilesValue(set *fileSet) *ruleRunfiles {
-	return &ruleRunfiles{record("runfiles", starlark.StringDict{"files": set}), set}
+	return &ruleRunfiles{Struct: record("runfiles", starlark.StringDict{"files": set}), files: set}
+}
+
+func (r *ruleRunfiles) merge(other *ruleRunfiles) error {
+	r.files.transitive = append(r.files.transitive, other.files)
+	return r.roots.merge(other.roots)
 }
 
 func (*ruleRunfiles) AttrNames() []string { return []string{"files", "merge", "merge_all"} }
@@ -190,22 +194,30 @@ func (r *ruleRunfiles) Attr(name string) (starlark.Value, error) {
 		} else if err := starlark.UnpackArgs(name, args, kwargs, "other", &items); err != nil {
 			return nil, err
 		}
-		set := &fileSet{transitive: []*fileSet{r.files}}
+		result := runfilesValue(new(fileSet))
+		if err := result.merge(r); err != nil {
+			return nil, err
+		}
 		for item := range starlark.Elements(items) {
 			other, ok := item.(*ruleRunfiles)
 			if !ok {
 				return nil, fmt.Errorf("expected runfiles, got %s", item.Type())
 			}
-			set.transitive = append(set.transitive, other.files)
+			if err := result.merge(other); err != nil {
+				return nil, err
+			}
 		}
-		return runfilesValue(set), nil
+		return result, nil
 	}), nil
 }
 
-func makeRunfiles(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+func (c *ruleContext) makeRunfiles(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 	var files *starlark.List
 	var transitive *fileSet
-	if err := starlark.UnpackArgs("runfiles", args, kwargs, "files?", &files, "transitive_files??", &transitive); err != nil {
+	var roots *starlark.Dict
+	var collect, skipConflicts bool
+	if err := starlark.UnpackArgs("runfiles", args, kwargs, "files?", &files, "transitive_files??", &transitive,
+		"root_symlinks?", &roots, "skip_conflict_checking?", &skipConflicts, "collect_default?", &collect); err != nil {
 		return nil, err
 	}
 	set := new(fileSet)
@@ -223,7 +235,42 @@ func makeRunfiles(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, 
 		}
 		set.transitive = []*fileSet{transitive}
 	}
-	return runfilesValue(set), nil
+	result := runfilesValue(set)
+	if roots != nil {
+		result.roots = make(rootLinks, roots.Len())
+		for _, pair := range roots.Items() {
+			name, ok := starlark.AsString(pair[0])
+			file, valid := pair[1].(*ruleFile)
+			if !ok || !validPath(name) || !valid {
+				return nil, fmt.Errorf("invalid runfiles root symlink %s -> %s", pair[0], pair[1])
+			}
+			result.roots[name] = file.name
+		}
+	}
+	if collect {
+		for _, key := range []string{"srcs", "deps", "data"} {
+			v, _ := c.attr.Attr(key)
+			list, ok := v.(*starlark.List)
+			if !ok {
+				continue
+			}
+			for item := range list.Elements() {
+				d, ok := item.(*dependency)
+				if !ok {
+					continue
+				}
+				if key == "data" {
+					set.transitive = append(set.transitive, d.files)
+				}
+				if d.runtime != nil {
+					if err := result.merge(d.defaultRunfiles()); err != nil {
+						return nil, err
+					}
+				}
+			}
+		}
+	}
+	return result, nil
 }
 
 var locationPattern = regexp.MustCompile(`\$\((location|execpath|rootpath|rlocationpath)s? [^)]*\)`)

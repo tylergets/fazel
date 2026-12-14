@@ -404,7 +404,7 @@ type runfilesKey string
 
 // Only cache misses need a runfiles tree. Shared workers launching the
 // same tool must wait for its entire tree before entering the executable.
-func (e *executor) stageTool(dir, program, workspace string, files []string) error {
+func (e *executor) stageTool(dir, program, workspace string, files runfileManifest) error {
 	create := func() error {
 		base, err := filepath.Abs(dir)
 		if err != nil {

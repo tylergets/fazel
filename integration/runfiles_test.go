@@ -144,3 +144,55 @@ local_path_override(module_name="assets",path="vendor")`
 		}
 	}
 }
+
+// rules_shell 0.10.0 installs the Bash wrapper and the POSIX implementation
+// at fixed runfiles paths. The same launcher is also used as a genrule tool.
+func TestBashRunfiles(t *testing.T) {
+	s := setup(t)
+	module, err := os.ReadFile(filepath.Join(os.Getenv(vitestSDKProject.src), "MODULE.base"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkout := func() string {
+		dir := vitestSDKProject.checkout(t)
+		writeWorkspace(t, dir, map[string]string{
+			"MODULE.bazel": string(module) + "\n" + `bazel_dep(name = "rules_shell", version = "0.10.0")`,
+			"BUILD": `load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
+exports_files(["bash.patch"])
+sh_binary(name = "format", srcs = ["format.sh"], deps = ["@bazel_tools//tools/bash/runfiles"], data = ["message"])
+genrule(name = "use_format", tools = [":format"], outs = ["result"], cmd = "$(location :format) > $@")`,
+			"message": "found\n",
+			"format.sh": "#!" + os.Getenv("BAZEL_SH") + `
+set -eu
+export RUNFILES_DIR="${RUNFILES_DIR:-$0.runfiles}"
+source "$RUNFILES_DIR/bazel_tools/tools/bash/runfiles/runfiles.bash"
+cat "$(rlocation _main/message)"
+`,
+		})
+		if err := os.Chmod(filepath.Join(dir, "format.sh"), 0755); err != nil {
+			t.Fatal(err)
+		}
+		return dir
+	}
+	ref := checkout()
+	run(t, ref, os.Getenv("BAZEL_9"), bazel9Args(t.TempDir(), "build", "//:use_format", "//:format")...)
+	want, err := os.ReadFile(filepath.Join(ref, "bazel-bin/result"))
+	if err != nil || string(want) != "found\n" {
+		t.Fatalf("Bazel runfiles: %q: %v", want, err)
+	}
+	cache := t.TempDir()
+	for _, version := range []string{"", "9.3.3"} {
+		t.Setenv("USE_BAZEL_VERSION", version)
+		dir := checkout()
+		s.build(t, dir, cache, "//:use_format", "//:format")
+		if got, err := os.ReadFile(filepath.Join(dir, "fazel-bin/result")); err != nil || !bytes.Equal(want, got) {
+			t.Fatalf("genrule: %q: %v", got, err)
+		}
+		for range 2 {
+			dir := checkout()
+			if got := run(t, dir, s.binary, "run", "--repository_disable_download", "--cache-dir="+cache, "//:format"); !bytes.Equal(want, got) {
+				t.Fatalf("launcher: %q", got)
+			}
+		}
+	}
+}

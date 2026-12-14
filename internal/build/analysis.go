@@ -95,8 +95,8 @@ type graph struct {
 	Sources      []string
 	Actions      []action // topological order
 	Programs     []string
-	ProgramArgs  map[string][]string `json:",omitempty"`
-	Runfiles     map[string][]string `json:",omitempty"`
+	ProgramArgs  map[string][]string        `json:",omitempty"`
+	Runfiles     map[string]runfileManifest `json:",omitempty"`
 }
 
 type packageFile struct {
@@ -108,15 +108,21 @@ type packageFile struct {
 }
 
 type target struct {
+	class               string
 	providers           starlark.StringDict
 	defaults            *fileSet
 	files               []string
 	programs            []string
 	runfiles            []string
-	defaultSet, dataSet *fileSet
+	roots               rootLinks
+	defaultSet, dataSet *ruleRunfiles
 	cc                  *ccInfo
 	java                *javaInfo
 	proto               *protoInfo
+}
+
+func (t target) manifest() runfileManifest {
+	return runfileManifest{Files: t.runfiles, Roots: t.roots}
 }
 
 // Starlark rules can define separate actions for default and optional
@@ -136,7 +142,7 @@ func (a *analyzer) materialize(t target) []string {
 		a.materializeFiles(t.files)
 		if len(t.programs) != 0 {
 			a.materializeFiles(t.programs)
-			a.materializeFiles(t.runfiles)
+			a.materializeFiles(t.manifest().inputs())
 		}
 	}
 	return t.files
@@ -465,7 +471,7 @@ func analyze(targets []string, store cache.Store, stats *Stats, opts Options) (g
 	if err != nil {
 		return graph{}, err
 	}
-	keyParts := []string{"graph-v54", runtime.GOOS, runtime.GOARCH, version, opts.Mode, opts.Command, os.Getenv("FAZEL_SCRIPT_SHELL"), ignoreDigest}
+	keyParts := []string{"graph-v55", runtime.GOOS, runtime.GOARCH, version, opts.Mode, opts.Command, os.Getenv("FAZEL_SCRIPT_SHELL"), ignoreDigest}
 	// Worktrees often build identical labels with different SDK versions.
 	// Keep their analysis records side by side rather than overwriting the
 	// last graph whenever a checkout changes the root module.
@@ -582,7 +588,7 @@ func (g *graph) trimSDKInputs(requested []string) {
 	keep(requested)
 	keep(g.Programs)
 	for _, files := range g.Runfiles {
-		keep(files)
+		keep(files.inputs())
 	}
 	headers := make(map[*compileHeaders]bool)
 	for i := range g.Actions {
@@ -725,6 +731,11 @@ func (a *analyzer) resolveConfigured(l label, r *rule) (target, error) {
 		if err != nil {
 			return target{}, fmt.Errorf("%s: %w", l, err)
 		}
+		if r.custom != nil {
+			t.class = r.custom.class
+		} else if r.kind != "alias" {
+			t.class = r.kind
+		}
 		if a.opts.Command != "build" && len(t.programs) == 1 && r.kind != "alias" && r.kind != "test_suite" {
 			if v := a.settings[testArgOption]; r.isTest() && v != nil {
 				var args stringList
@@ -738,9 +749,9 @@ func (a *analyzer) resolveConfigured(l label, r *rule) (target, error) {
 				a.graph.ProgramArgs[program] = append(a.graph.ProgramArgs[program], args...)
 			}
 			if a.graph.Runfiles == nil {
-				a.graph.Runfiles = make(map[string][]string)
+				a.graph.Runfiles = make(map[string]runfileManifest)
 			}
-			a.graph.Runfiles[t.programs[0]] = unique(append(t.runfiles, t.programs[0]))
+			a.graph.Runfiles[t.programs[0]] = runfileManifest{Files: unique(append(t.runfiles, t.programs[0])), Roots: t.roots}
 		}
 	}
 	a.done[l] = t
@@ -756,6 +767,7 @@ func (a *analyzer) resolveRule(l label, r *rule) (target, error) {
 	}
 	binPrefix := a.binPrefix()
 	locations := make(map[label][]string)
+	var roots rootLinks
 	get := func(labels []string, runtime bool) ([]string, error) {
 		var files []string
 		for _, text := range labels {
@@ -788,10 +800,14 @@ func (a *analyzer) resolveRule(l label, r *rule) (target, error) {
 			if runtime {
 				if t.dataSet != nil {
 					start := len(files)
-					files = t.dataSet.appendNames(files)
+					files = t.dataSet.files.appendNames(files)
+					t.roots = t.dataSet.roots
 					a.materializeFiles(files[start:])
 				} else {
 					files = append(files, t.runfiles...)
+				}
+				if err := roots.merge(t.roots); err != nil {
+					return nil, err
 				}
 			}
 		}
@@ -854,9 +870,11 @@ func (a *analyzer) resolveRule(l label, r *rule) (target, error) {
 	case "proto_library", "cc_proto_library":
 		return a.resolveProto(l, r, srcs)
 	case "filegroup", "sh_library", "py_library", "package_group":
-		return target{files: srcs, runfiles: runtimeFiles}, nil
+		return target{files: srcs, runfiles: runtimeFiles, roots: roots}, nil
 	case "py_binary", "py_test":
-		return a.python(l, r.main, srcs, runtimeFiles)
+		t, err := a.python(l, r.main, srcs, runtimeFiles)
+		t.roots = roots
+		return t, err
 	case "java_binary", "java_library", "java_test", "java_plugin", "java_import":
 		r.java.opts, err = a.expandTokens(l.pkg, r.java.opts, locations, vars, false)
 		if err != nil {
@@ -866,14 +884,16 @@ func (a *analyzer) resolveRule(l label, r *rule) (target, error) {
 		if err != nil {
 			return target{}, err
 		}
-		return a.compileJava(l, r, srcs, runtimeFiles)
+		t, err := a.compileJava(l, r, srcs, runtimeFiles)
+		t.roots = roots
+		return t, err
 	case "sh_binary", "sh_test":
 		if len(srcs) != 1 {
 			return target{}, fmt.Errorf("expected one script")
 		}
 		out := binPrefix + path.Join(l.pkg, l.name)
 		a.graph.Actions = append(a.graph.Actions, action{Inputs: srcs, Outputs: []string{out}, Link: shellLink})
-		return target{files: []string{out}, programs: []string{out}, runfiles: unique(append(runtimeFiles, srcs...))}, nil
+		return target{files: []string{out}, programs: []string{out}, runfiles: unique(append(runtimeFiles, srcs...)), roots: roots}, nil
 	case "cc_binary", "cc_library", "cc_test":
 		if a.cpu() != "k8" {
 			return target{}, fmt.Errorf("no C++ toolchain for CPU %s", a.cpu())
@@ -886,7 +906,11 @@ func (a *analyzer) resolveRule(l label, r *rule) (target, error) {
 		if err != nil {
 			return target{}, err
 		}
-		return a.compile(l, r, srcs, hdrs, runtimeFiles, nil)
+		t, err := a.compile(l, r, srcs, hdrs, runtimeFiles, nil)
+		if err == nil {
+			err = t.roots.merge(roots)
+		}
+		return t, err
 	}
 	var tools []string
 	var run *runAction
@@ -912,14 +936,14 @@ func (a *analyzer) resolveRule(l label, r *rule) (target, error) {
 				locations[dep] = tool.programs
 			}
 			tools = append(tools, tool.files...)
-			if len(tool.programs) == 1 && len(tool.runfiles) != 0 {
+			if len(tool.programs) == 1 && len(tool.runfiles)+len(tool.roots) != 0 {
 				if run == nil {
 					run = &runAction{DefaultEnv: true}
 				}
-				if err := run.addRunfiles(&a.graph, tool.programs[0], tool.runfiles); err != nil {
+				if err := run.addRunfiles(&a.graph, tool.programs[0], tool.manifest()); err != nil {
 					return target{}, err
 				}
-				tools = append(tools, tool.runfiles...)
+				tools = append(tools, tool.manifest().inputs()...)
 			}
 		}
 	}
