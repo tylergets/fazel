@@ -371,6 +371,8 @@ func (p *loader) program(name string, data []byte) (*starlark.Program, error) {
 	if program := p.a.modules[name]; program != nil {
 		return program, nil
 	}
+	var key string
+	var local cache.Store
 	if data == nil {
 		var err error
 		data, err = p.a.graph.Repositories.readFile(name)
@@ -378,10 +380,29 @@ func (p *loader) program(name string, data []byte) (*starlark.Program, error) {
 			return nil, err
 		}
 		p.a.graph.Modules[name] = cache.Digest(data)
+		// A watched lockfile change invalidates the graph, but not most
+		// rule implementations. Keep large compiled modules local: bytecode
+		// is trusted input to the interpreter, never an HTTP cache payload.
+		if len(data) >= 16<<10 {
+			local.Dir = path.Join(p.a.store.Dir, "starlark")
+			key = cache.Key("bzl-v1", []any{starlark.CompilerVersion, name, p.a.graph.Modules[name], p.env.Keys()})
+		}
 	}
-	program, err := compileStarlark(name, data, p.env.Has)
-	if err != nil {
-		return nil, err
+	var program *starlark.Program
+	if key != "" {
+		if code, ok := local.Get(key); ok {
+			program, _ = starlark.CompiledProgram(bytes.NewReader(code))
+		}
+	}
+	if program == nil {
+		var err error
+		program, err = compileStarlark(name, data, p.env.Has)
+		if err != nil {
+			return nil, err
+		}
+		if key != "" {
+			_ = local.PutStream(key, nil, program.Write)
+		}
 	}
 	if p.a.modules == nil {
 		p.a.modules = make(map[string]*starlark.Program)

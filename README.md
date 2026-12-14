@@ -959,7 +959,11 @@ in the distdir nor another extraction on that worker.
 Recursive patterns and globs skip directory prefixes listed in the main
 workspace’s `.bazelignore`. Editing it invalidates cached analysis.
 Within each request, packages that load the same macro reuse its compiled
-Starlark program. Globs share directory listings and skip unrelated subtrees.
+Starlark program. For `.bzl` files of 16 KiB or more, Fazel also caches
+bytecode locally across requests. The key includes the file path, source
+digest, compiler version and predeclared names. Each package still evaluates
+the program with its own bindings. Globs share directory listings and skip
+unrelated subtrees.
 
 **Execution.** An edit to a source file can reuse analysis. Fazel checks each
 action's expanded command, input paths, bytes, executable bits, platform and
