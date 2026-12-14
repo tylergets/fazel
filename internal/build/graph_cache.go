@@ -3,14 +3,16 @@ package build
 import (
 	"encoding/binary"
 	"encoding/json"
+	"slices"
 )
 
-// A single transitive header can occur in thousands of compile actions.
-// Store each ordered list once. IDs first index Sources, then Generated
-// so one generated header doesn't force all paths back into every action.
+// Store each shared header set once. Compiler and linker command lines
+// reference the same flags and object paths across many binaries. Encode
+// these strings as IDs into Sources followed by the remaining Words.
 type graphRecord struct {
 	graph
-	Generated      []string                  `json:",omitempty"`
+	Words          []string                  `json:",omitempty"`
+	Commands       map[int][]byte            `json:",omitempty"`
 	HeaderSets     [][]byte                  `json:",omitempty"`
 	VirtualHeaders map[int]map[string]string `json:",omitempty"`
 	CompileHeaders map[int]int               `json:",omitempty"`
@@ -20,16 +22,40 @@ func encodeGraph(g graph) ([]byte, error) {
 	record := graphRecord{graph: g}
 	var ids map[string]uint64
 	var sets map[string]int
-	for i := range g.Actions {
-		headers := g.Actions[i].headers
-		if headers == nil {
-			continue
-		}
+	pack := func(buf []byte, words []string) []byte {
 		if ids == nil {
 			ids = make(map[string]uint64, len(g.Sources))
 			for j, name := range g.Sources {
 				ids[name] = uint64(j)
 			}
+		}
+		for _, name := range words {
+			id, ok := ids[name]
+			if !ok {
+				id = uint64(len(g.Sources) + len(record.Words))
+				ids[name] = id
+				record.Words = append(record.Words, name)
+			}
+			buf = binary.AppendUvarint(buf, id)
+		}
+		return buf
+	}
+	for i := range g.Actions {
+		a := &g.Actions[i]
+		if len(a.Args) > 0 && a.Run == nil && (a.Args[0] == "gcc" || a.Args[0] == "ar") {
+			if record.Commands == nil {
+				record.Commands = make(map[int][]byte)
+				record.Actions = slices.Clone(g.Actions)
+			}
+			buf := binary.AppendUvarint(make([]byte, 0, 2*(len(a.Inputs)+len(a.Args))), uint64(len(a.Inputs)))
+			record.Commands[i] = pack(pack(buf, a.Inputs), a.Args)
+			record.Actions[i].Inputs, record.Actions[i].Args = nil, nil
+		}
+		headers := a.headers
+		if headers == nil {
+			continue
+		}
+		if sets == nil {
 			sets = make(map[string]int)
 			record.CompileHeaders = make(map[int]int)
 		}
@@ -37,16 +63,7 @@ func encodeGraph(g graph) ([]byte, error) {
 			record.CompileHeaders[i] = set
 			continue
 		}
-		buf := make([]byte, 0, 2*len(headers.names))
-		for _, name := range headers.names {
-			id, ok := ids[name]
-			if !ok {
-				id = uint64(len(g.Sources) + len(record.Generated))
-				ids[name] = id
-				record.Generated = append(record.Generated, name)
-			}
-			buf = binary.AppendUvarint(buf, id)
-		}
+		buf := pack(make([]byte, 0, 2*len(headers.names)), headers.names)
 		sets[headers.digest] = len(record.HeaderSets)
 		if len(headers.virtual) != 0 {
 			if record.VirtualHeaders == nil {
@@ -65,23 +82,39 @@ func decodeGraph(data []byte) (graph, bool) {
 	if json.Unmarshal(data, &record) != nil {
 		return graph{}, false
 	}
-	sets := make([]*compileHeaders, len(record.HeaderSets))
-	for i, buf := range record.HeaderSets {
-		if len(buf) == 0 {
-			return graph{}, false
-		}
+	unpack := func(buf []byte) []string {
 		inputs := make([]string, 0, len(buf))
 		for len(buf) > 0 {
 			id, n := binary.Uvarint(buf)
-			if n <= 0 || id >= uint64(len(record.Sources)+len(record.Generated)) {
-				return graph{}, false
+			if n <= 0 || id >= uint64(len(record.Sources)+len(record.Words)) {
+				return nil
 			}
 			if id < uint64(len(record.Sources)) {
 				inputs = append(inputs, record.Sources[id])
 			} else {
-				inputs = append(inputs, record.Generated[int(id)-len(record.Sources)])
+				inputs = append(inputs, record.Words[int(id)-len(record.Sources)])
 			}
 			buf = buf[n:]
+		}
+		return inputs
+	}
+	for i, buf := range record.Commands {
+		count, n := binary.Uvarint(buf)
+		if n <= 0 || i < 0 || i >= len(record.Actions) {
+			return graph{}, false
+		}
+		words := unpack(buf[n:])
+		if count >= uint64(len(words)) {
+			return graph{}, false
+		}
+		record.Actions[i].Inputs = words[:count:count]
+		record.Actions[i].Args = words[count:]
+	}
+	sets := make([]*compileHeaders, len(record.HeaderSets))
+	for i, buf := range record.HeaderSets {
+		inputs := unpack(buf)
+		if len(inputs) == 0 {
+			return graph{}, false
 		}
 		sets[i] = newCompileHeaders(inputs, record.VirtualHeaders[i])
 	}
