@@ -724,14 +724,19 @@ func TestOxfmt(t *testing.T) {
 load("@npm//:oxfmt/package_json.bzl", "bin")
 exports_files(["bash.patch", "pnpm-lock.yaml", "pnpm-workspace.yaml", "package.json"])
 npm_link_all_packages()
-bin.oxfmt_binary(name = "format", data = [":node_modules/oxfmt"])`,
+bin.oxfmt_binary(
+    name = "format",
+    data = [":node_modules/oxfmt"],
+    env = {"STATUS_PATHS": "$(VERSION_FILE) $(INFO_FILE)"},
+    fixed_args = ["--write"],
+)`,
 			"sample.js": "const values=[1,2,3]\n",
 		})
 		return dir
 	}
 	ref := checkout()
 	registerGazelle(t, ref, true)
-	run(t, ref, os.Getenv("BAZEL_9"), bazel9Args(t.TempDir(), "run", "//:format", "--", "--write", filepath.Join(ref, "sample.js"))...)
+	run(t, ref, os.Getenv("BAZEL_9"), bazel9Args(t.TempDir(), "run", "//:format", "--", filepath.Join(ref, "sample.js"))...)
 	want, err := os.ReadFile(filepath.Join(ref, "sample.js"))
 	if err != nil || string(want) != "const values = [1, 2, 3];\n" {
 		t.Fatalf("Bazel oxfmt: %q: %v", want, err)
@@ -747,7 +752,7 @@ bin.oxfmt_binary(name = "format", data = [":node_modules/oxfmt"])`,
 			registerGazelle(t, dir, false)
 			file := filepath.Join(dir, "sample.js")
 			log := run(t, dir, s.binary, "run", "--stats", "--repository_disable_download",
-				"--cache-dir="+worker, "--remote-cache="+remote.URL, "//:format", "--", "--write", file)
+				"--cache-dir="+worker, "--remote-cache="+remote.URL, "//:format", "--", file)
 			log = bytes.TrimSpace(log)
 			var st stats
 			err := json.Unmarshal(log[bytes.LastIndexByte(log, '\n')+1:], &st)

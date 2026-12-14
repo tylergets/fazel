@@ -80,6 +80,21 @@ func firstURL(v starlark.Value) (string, error) {
 	return urls[0], nil
 }
 
+// rules_nodejs passes {url: {}} even when no credentials are configured.
+func publicDownload(auth, headers *starlark.Dict) bool {
+	if headers != nil && headers.Len() != 0 {
+		return false
+	}
+	if auth != nil {
+		for _, pair := range auth.Items() {
+			if entry, ok := pair[1].(*starlark.Dict); !ok || entry.Len() != 0 {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 // Resolve only pinned files. npm uses SHA-512 SRI;
 // also record a SHA-256 digest for local reconstruction and action keys.
 func (w *repoWork) pinnedDownload(raw, output, digest, integrity string, executable, public, block bool) (func() (starlark.Value, error), error) {

@@ -18,8 +18,13 @@ type ruleFile struct {
 	directory, symlink bool
 }
 
-func (*ruleFile) Type() string            { return "File" }
-func (f *ruleFile) String() string        { return f.name }
+func (*ruleFile) Type() string { return "File" }
+func (f *ruleFile) String() string {
+	if isStatusFile(f.name) {
+		return "<generated file " + f.short + ">"
+	}
+	return f.name
+}
 func (*ruleFile) Freeze()                 {}
 func (*ruleFile) Truth() starlark.Bool    { return true }
 func (f *ruleFile) Hash() (uint32, error) { return starlark.String(f.name).Hash() }
@@ -27,12 +32,25 @@ func (f *ruleFile) Cmp(other starlark.Value, _ int) (int, error) {
 	return strings.Compare(f.name, other.(*ruleFile).name), nil
 }
 func (*ruleFile) AttrNames() []string {
-	return []string{"basename", "extension", "is_directory", "is_source", "is_symlink", "owner", "path", "short_path"}
+	return []string{"basename", "dirname", "extension", "is_directory", "is_source", "is_symlink", "owner", "path", "root", "short_path"}
 }
 func (f *ruleFile) Attr(name string) (starlark.Value, error) {
 	switch name {
 	case "basename":
 		return starlark.String(path.Base(f.name)), nil
+	case "dirname":
+		dir, _ := path.Split(f.name)
+		return starlark.String(strings.TrimSuffix(dir, "/")), nil
+	case "root":
+		root := ""
+		if isStatusFile(f.name) {
+			root = "bazel-out"
+		} else if strings.HasPrefix(f.name, "bazel-out/") {
+			if dir, _, ok := strings.Cut(f.name, "/bin/"); ok {
+				root = dir + "/bin"
+			}
+		}
+		return record("root", starlark.StringDict{"path": starlark.String(root)}), nil
 	case "extension":
 		return starlark.String(strings.TrimPrefix(path.Ext(f.name), ".")), nil
 	case "is_directory":

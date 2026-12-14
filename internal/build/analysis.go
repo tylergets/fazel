@@ -48,6 +48,9 @@ func (a *analyzer) binPrefix() string {
 // File.short_path, rootpath and runfiles strip the producing configuration,
 // which may differ from the consumer's after a transition.
 func relativeFile(file, prefix string) (string, bool) {
+	if isStatusFile(file) {
+		return path.Base(file), true
+	}
 	if rel, ok := strings.CutPrefix(file, prefix); ok {
 		return rel, true
 	}
@@ -79,6 +82,7 @@ type action struct {
 }
 
 type graph struct {
+	WorkspaceStatus   bool                `json:",omitempty"`
 	Mirrors           map[string]string   `json:",omitempty"` // additional published paths for shared outputs
 	ExecPrefix        string              `json:",omitempty"`
 	Workspace         string              `json:",omitempty"`
@@ -140,7 +144,7 @@ func (a *analyzer) materialize(t target) []string {
 	if t.defaults != nil {
 		t.files = t.defaults.appendNames(nil)
 	}
-	if len(a.producers) != 0 {
+	if len(a.producers) != 0 || t.defaults != nil {
 		a.materializeFiles(t.files)
 		if len(t.programs) != 0 {
 			a.materializeFiles(t.programs)
@@ -152,6 +156,10 @@ func (a *analyzer) materialize(t target) []string {
 
 func (a *analyzer) materializeFiles(files []string) {
 	for _, name := range files {
+		if isStatusFile(name) {
+			a.graph.WorkspaceStatus = true
+			continue
+		}
 		if act := a.producers[name]; act != nil && !act.emitted {
 			act.emitted = true
 			a.materializeFiles(act.Inputs)
@@ -488,7 +496,7 @@ func analyze(targets []string, store cache.Store, stats *Stats, opts Options) (g
 	if err != nil {
 		return graph{}, err
 	}
-	keyParts := []string{"graph-v57", runtime.GOOS, runtime.GOARCH, version, opts.Mode, opts.Command, os.Getenv("FAZEL_SCRIPT_SHELL"), ignoreDigest}
+	keyParts := []string{"graph-v58", runtime.GOOS, runtime.GOARCH, version, opts.Mode, opts.Command, os.Getenv("FAZEL_SCRIPT_SHELL"), ignoreDigest}
 	// Worktrees often build identical labels with different SDK versions.
 	// Keep their analysis records side by side rather than overwriting the
 	// last graph whenever a checkout changes the root module.

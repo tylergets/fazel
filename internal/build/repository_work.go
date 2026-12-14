@@ -143,7 +143,7 @@ func (w *repoWork) downloadAndExtract(_ *starlark.Thread, fn *starlark.Builtin, 
 		return nil, err
 	}
 	src.Output = output
-	if (auth == nil || auth.Len() == 0) && (headers == nil || headers.Len() == 0) {
+	if publicDownload(auth, headers) {
 		src.Release = releaseURL(raw)
 	}
 	// Separate extracted trees even when the basename and checksum match.

@@ -74,6 +74,44 @@ browser_module(name="bundle", srcs=["source"], visibility=["//visibility:public"
 	}
 }
 
+func TestWorkspaceStatus(t *testing.T) {
+	s := setup(t)
+	dir, local := t.TempDir(), t.TempDir()
+	writeWorkspace(t, dir, map[string]string{
+		"WORKSPACE": "",
+		"pkg/BUILD": `load(":status.bzl", "status")
+status(name="stamp", src="input")`,
+		"pkg/input": "first\n",
+		"pkg/status.bzl": `def _impl(ctx):
+    out = ctx.actions.declare_file("report")
+    files = [ctx.info_file, ctx.version_file]
+    paths = [repr([f.path, f.short_path, f.dirname, f.root.path, f.is_source, f.owner]) for f in files]
+    ctx.actions.run_shell(
+        inputs = files + [ctx.file.src],
+        outputs = [out],
+        use_default_shell_env = True,
+        arguments = ["\n".join(paths), out.path, ctx.file.src.path] + [f.path for f in files],
+        command = 'echo "$1" > "$2"; cat "$3" "$4" "$5" >> "$2"',
+    )
+    return [DefaultInfo(files=depset([out]))]
+status = rule(implementation=_impl, attrs={"src":attr.label(allow_single_file=True)})`,
+	})
+	t.Setenv("SOURCE_DATE_EPOCH", "1234567890")
+	want := s.bazel(t, dir, "//pkg:stamp")
+	s.build(t, dir, local, "//pkg:stamp")
+	compare(t, want, dir, "pkg")
+	t.Setenv("SOURCE_DATE_EPOCH", "1234567990")
+	if st := s.build(t, dir, local, "//pkg:stamp"); !st.Hit || st.Restored != 1 {
+		t.Fatalf("volatile status invalidated the action: %+v", st)
+	}
+	compare(t, want, dir, "pkg")
+	writeWorkspace(t, dir, map[string]string{"pkg/input": "second\n"})
+	if st := s.build(t, dir, local, "//pkg:stamp"); !st.Hit || st.Executed != 1 {
+		t.Fatalf("expected fresh status on input edit: %+v", st)
+	}
+	compare(t, s.bazel(t, dir, "//pkg:stamp"), dir, "pkg")
+}
+
 // Exercise a source executable, explicit tool files and argument boundaries.
 // The upstream Python generator instead uses an executable target with runfiles.
 func TestRunAction(t *testing.T) {

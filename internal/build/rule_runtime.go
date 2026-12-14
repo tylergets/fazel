@@ -29,11 +29,15 @@ func (*ruleContext) Freeze()               {}
 func (*ruleContext) Truth() starlark.Bool  { return true }
 func (*ruleContext) Hash() (uint32, error) { return 0, fmt.Errorf("unhashable: ctx") }
 func (*ruleContext) AttrNames() []string {
-	return []string{"actions", "attr", "bin_dir", "build_file_path", "build_setting_value", "configuration", "executable", "expand_location", "expand_make_variables", "file", "files", "label", "outputs", "runfiles", "split_attr", "target_platform_has_constraint", "toolchains", "var", "workspace_name"}
+	return []string{"actions", "attr", "bin_dir", "build_file_path", "build_setting_value", "configuration", "executable", "expand_location", "expand_make_variables", "file", "files", "info_file", "label", "outputs", "runfiles", "split_attr", "target_platform_has_constraint", "toolchains", "var", "version_file", "workspace_name"}
 }
 
 func (c *ruleContext) Attr(name string) (starlark.Value, error) {
 	switch name {
+	case "info_file":
+		return &ruleFile{name: stableStatus, short: "stable-status.txt"}, nil
+	case "version_file":
+		return &ruleFile{name: volatileStatus, short: "volatile-status.txt"}, nil
 	case "bin_dir":
 		return record("root", starlark.StringDict{"path": starlark.String(strings.TrimSuffix(c.actions.analyzer.binPrefix(), "/"))}), nil
 	case "build_file_path":

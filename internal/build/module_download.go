@@ -21,6 +21,7 @@ import (
 // Key small, non-executable metadata by the entire URL, never by a common
 // filename such as manifest.json. Never send it to the remote action cache.
 var rustChecksum = regexp.MustCompile(`^https://static\.rust-lang\.org/dist/([0-9]{4}-[0-9]{2}-[0-9]{2}/)?[a-zA-Z0-9_.+-]+\.tar\.xz\.sha256$`)
+var nodeChecksums = regexp.MustCompile(nodeDist + `SHASUMS256\.txt$`)
 
 const goReleaseIndex = "https://go.dev/dl/?mode=json&include=all"
 
@@ -40,7 +41,8 @@ func (c repositoryCache) localMetadata(raw string) ([]byte, error) {
 
 func (c repositoryCache) moduleMetadata(raw string) (_ []byte, err error) {
 	checksum := rustChecksum.MatchString(raw)
-	if !checksum && raw != goReleaseIndex && (releaseURL(raw) == "" || !strings.HasSuffix(raw, ".json")) {
+	node := nodeChecksums.MatchString(raw)
+	if !checksum && !node && raw != goReleaseIndex && (releaseURL(raw) == "" || !strings.HasSuffix(raw, ".json")) {
 		return nil, fmt.Errorf("module download requires sha256 or integrity")
 	}
 	if data, err := c.localMetadata(raw); !os.IsNotExist(err) {
@@ -75,10 +77,12 @@ func (c repositoryCache) moduleMetadata(raw string) (_ []byte, err error) {
 	if len(data) > limit {
 		return nil, fmt.Errorf("module metadata too large: %s", raw)
 	}
-	if checksum {
-		sum, _, _ := strings.Cut(strings.TrimSpace(string(data)), " ")
-		if _, err := hex.DecodeString(sum); err != nil || len(sum) != 64 {
-			return nil, fmt.Errorf("invalid checksum file: %s", raw)
+	if checksum || node {
+		for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
+			sum, name, _ := strings.Cut(line, " ")
+			if _, err := hex.DecodeString(sum); err != nil || len(sum) != 64 || node && !validPath(strings.TrimSpace(name)) {
+				return nil, fmt.Errorf("invalid checksum file: %s", raw)
+			}
 		}
 	} else if !json.Valid(data) {
 		return nil, fmt.Errorf("invalid JSON metadata: %s", raw)
@@ -134,7 +138,7 @@ func (w *repoWork) download(_ *starlark.Thread, fn *starlark.Builtin, args starl
 		return nil, err
 	}
 	var complete func() (starlark.Value, error)
-	public := (auth == nil || auth.Len() == 0) && (headers == nil || headers.Len() == 0)
+	public := publicDownload(auth, headers)
 	if digest != "" || integrity != "" {
 		complete, err = w.pinnedDownload(raw, output, digest, integrity, executable, public, block)
 		if err != nil {

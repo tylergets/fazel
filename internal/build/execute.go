@@ -268,7 +268,7 @@ func (e *executor) publishLink(a *action, key string, store cache.Store) (bool, 
 		in := e.files[src]
 		out.digest, out.mode = in.digest, in.mode
 		target = e.repos.sourcePath(src)
-		if in.producer != nil {
+		if in.producer != nil || isStatusFile(src) {
 			target = outputPath(src)
 		}
 		var err error
