@@ -106,10 +106,10 @@ cold and **10.892 s** warm with Fazel, versus **104.711 s** and **21.557 s**
 with Bazel. All 100,001 artifacts matched. The report also lists the earlier
 sample, where both tools were faster on the warm build.
 
-On the catalog, a paired cold run with immediate cleanup took **132.599 s**
-with a private execution tree per action and **40.207 s** with a shared tree
-per build. Both ran the same 100,001 Bash commands and produced identical files.
-This is a single staging comparison, separate from the Bazel measurements.
+In a separate [cold staging comparison](BENCHMARKS.md#execution-tree-staging),
+the catalog took **110.386 s** with a private tree per action, **23.102 s**
+with a shared tree and **22.250 s** with a shared tree and deferred cleanup.
+All three produced identical files. These are single samples.
 Run `nix develop -c python3 scripts/benchmark_staging.py --rounds 3` to
 compare isolated and shared staging, then measure deferred cleanup separately.
 
