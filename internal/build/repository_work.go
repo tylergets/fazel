@@ -12,6 +12,7 @@ import (
 	"path"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"time"
 
 	"fazel/internal/cache"
@@ -223,8 +224,15 @@ func (w *repoWork) relativePath(value starlark.Value) (string, error) {
 	if p, ok := value.(repoPath); ok && p.root == w.root {
 		return p.name, nil
 	}
-	if name, ok := starlark.AsString(value); ok && validPath(name) {
-		return name, nil
+	if name, ok := starlark.AsString(value); ok {
+		// Some generators return paths like "./booklist.json". Strip
+		// current-directory prefixes without resolving parent traversals.
+		for strings.HasPrefix(name, "./") {
+			name = name[2:]
+		}
+		if validPath(name) {
+			return name, nil
+		}
 	}
 	return "", fmt.Errorf("invalid repository path %s", value)
 }
