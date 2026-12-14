@@ -53,10 +53,11 @@ type rule struct {
 	custom                                           *customRule
 	toolchainType                                    string
 	execConstraints, targetConstraints               stringList
+	packages                                         stringList
 }
 
 func (r *rule) isTest() bool { return strings.HasSuffix(r.kind, "_test") || r.kind == "test_suite" }
-func (r *rule) visible(owner, pkg string) bool {
+func (a *analyzer) visible(r *rule, owner, pkg string) bool {
 	repo, _ := splitRepository(owner)
 	from, pkg := splitRepository(pkg)
 	for _, v := range r.visibility {
@@ -74,9 +75,36 @@ func (r *rule) visible(owner, pkg string) bool {
 			if base == "" || pkg == base || strings.HasPrefix(pkg, base+"/") {
 				return true
 			}
+			continue
+		}
+		if v == "//visibility:private" || strings.HasSuffix(v, ":__pkg__") {
+			continue
+		}
+		group, err := a.parseLabel(owner, v)
+		if err != nil {
+			continue
+		}
+		f, err := a.load(group.pkg)
+		if err == nil && f.rules[group.name] != nil && f.rules[group.name].matchesPackage(pkg) {
+			return true
 		}
 	}
 	return false
+}
+
+func (r *rule) matchesPackage(pkg string) bool {
+	match := false
+	for _, spec := range r.packages {
+		pattern, exclude := strings.CutPrefix(spec, "-")
+		base, tree := strings.CutSuffix(pattern, "/...")
+		if pattern == "public" || pattern == "//..." || base == "//"+pkg || (tree && strings.HasPrefix("//"+pkg, base+"/")) {
+			if exclude {
+				return false
+			}
+			match = true
+		}
+	}
+	return match
 }
 
 type stringList []string
@@ -130,7 +158,7 @@ func (p *loader) deferRule(fn *starlark.Builtin, kwargs []starlark.Tuple, err er
 func (a *analyzer) newLoader(pkg string) *loader {
 	p := &loader{a: a, pkg: pkg, rules: make(map[string]*rule), conditions: make(map[string]bool), modules: make(map[string]starlark.StringDict)}
 	env := starlark.StringDict{}
-	for _, kind := range []string{"filegroup", "genrule", "alias", "sh_binary", "sh_test", "sh_library", "py_binary", "py_library", "py_test", "test_suite", "cc_library", "cc_binary", "cc_test", "java_binary", "java_library", "toolchain"} {
+	for _, kind := range []string{"filegroup", "genrule", "alias", "sh_binary", "sh_test", "sh_library", "py_binary", "py_library", "py_test", "test_suite", "cc_library", "cc_binary", "cc_test", "java_binary", "java_library", "java_import", "java_plugin", "java_test", "package_group", "toolchain"} {
 		env[kind] = starlark.NewBuiltin(kind, p.declare)
 	}
 	for _, name := range []string{"package", "licenses", "exports_files", "config_setting", "select", "glob", "package_name", "repository_name"} {
@@ -324,7 +352,7 @@ func (p *loader) declare(_ *starlark.Thread, fn *starlark.Builtin, args starlark
 		return starlark.None, p.add(r.name, r)
 	}
 	var bash, size, timeout, message string
-	var testonly, bindir starlark.Value
+	var testonly, bindir, linkshared starlark.Value
 	var features stringList
 	params := []any{"name", &r.name}
 	switch r.kind {
@@ -343,11 +371,27 @@ func (p *loader) declare(_ *starlark.Thread, fn *starlark.Builtin, args starlark
 		params = append(params, "build_setting_default", &r.actual)
 	case "test_suite":
 		params = append(params, "tests?", &r.tests)
-	case "java_binary", "java_library":
-		r.java = new(javaAttrs)
-		params = append(params, "deps?", &r.java.deps, "runtime_deps?", &r.java.runtime, "javacopts?", &r.java.opts)
-		if r.kind == "java_binary" {
-			params = append(params, "main_class?", &r.main)
+	case "package_group":
+		params = append(params, "packages?", &r.packages)
+	case "java_binary", "java_library", "java_test", "java_plugin", "java_import":
+		j := &javaAttrs{runner: r.kind == "java_test"}
+		r.java = j
+		params = append(params, "deps?", &j.deps, "runtime_deps?", &j.runtime)
+		if r.kind == "java_import" {
+			params = append(params, "jars", &r.srcs)
+		} else {
+			params = append(params, "javacopts?", &j.opts, "plugins?", &j.plugins)
+		}
+		switch r.kind {
+		case "java_test", "java_binary":
+			params = append(params, "main_class?", &r.main, "jvm_flags?", &j.flags, "use_testrunner?", &j.runner)
+			if r.kind == "java_test" {
+				params = append(params, "test_class?", &j.testClass)
+			}
+		case "java_library", "java_import":
+			params = append(params, "exports?", &j.exports, "exported_plugins?", &j.exportedPlugins)
+		case "java_plugin":
+			params = append(params, "processor_class", &j.processor)
 		}
 	case "sh_library", "sh_binary", "sh_test", "py_library", "py_binary", "py_test":
 		params = append(params, "deps?", &r.runtimeDeps)
@@ -355,11 +399,14 @@ func (p *loader) declare(_ *starlark.Thread, fn *starlark.Builtin, args starlark
 			params = append(params, "main?", &r.main)
 		}
 	case "cc_library", "cc_binary", "cc_test":
+		if r.kind == "cc_binary" {
+			params = append(params, "linkshared?", &linkshared)
+		}
 		r.cc = new(ccAttrs)
 		params = append(params, "toolchains?", &r.templateDeps)
 		params = append(params, r.cc.params()...)
 	}
-	if r.kind != "alias" && r.kind != "test_suite" {
+	if r.kind != "alias" && r.kind != "test_suite" && r.kind != "java_import" {
 		params = append(params, "srcs?", &r.srcs)
 	}
 	if r.isTest() {
@@ -376,6 +423,9 @@ func (p *loader) declare(_ *starlark.Thread, fn *starlark.Builtin, args starlark
 	}
 	if err := checkFeatures(features, r.cc); err != nil {
 		return nil, err
+	}
+	if linkshared != nil && linkshared.Truth() {
+		r.selectErr = fmt.Errorf("linkshared is unsupported")
 	}
 	if r.visibility == nil {
 		r.visibility = p.visibility

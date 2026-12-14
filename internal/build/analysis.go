@@ -378,7 +378,7 @@ func analyze(targets []string, store cache.Store, stats *Stats, opts Options) (g
 	if err != nil {
 		return graph{}, err
 	}
-	keyParts := []string{"graph-v30", opts.Mode, opts.Command, os.Getenv("FAZEL_SCRIPT_SHELL"), ignoreDigest}
+	keyParts := []string{"graph-v31", opts.Mode, opts.Command, os.Getenv("FAZEL_SCRIPT_SHELL"), ignoreDigest}
 	if len(opts.Cxxopts) > 0 {
 		keyParts = append(keyParts, cache.Key("cxxopt", opts.Cxxopts))
 	}
@@ -504,7 +504,7 @@ func (a *analyzer) resolve(l label, from string) (target, error) {
 		return target{}, err
 	}
 	r := f.rules[l.name]
-	if from != l.pkg && (r == nil || !r.visible(l.pkg, from)) {
+	if from != l.pkg && (r == nil || !a.visible(r, l.pkg, from)) {
 		return target{}, fmt.Errorf("%s is not visible to //%s", l, from)
 	}
 	// Apply a rule transition exactly once on the incoming edge. Its own
@@ -665,12 +665,16 @@ func (a *analyzer) resolveRule(l label, r *rule) (target, error) {
 		}
 	}
 	switch r.kind {
-	case "filegroup", "sh_library", "py_library":
+	case "filegroup", "sh_library", "py_library", "package_group":
 		return target{files: srcs, runfiles: runtimeFiles}, nil
 	case "py_binary", "py_test":
 		return a.python(l, r.main, srcs, runtimeFiles)
-	case "java_binary", "java_library":
+	case "java_binary", "java_library", "java_test", "java_plugin", "java_import":
 		r.java.opts, err = a.expandTokens(l.pkg, r.java.opts, locations, vars, false)
+		if err != nil {
+			return target{}, err
+		}
+		r.java.flags, err = a.expandTokens(l.pkg, r.java.flags, locations, vars, true)
 		if err != nil {
 			return target{}, err
 		}

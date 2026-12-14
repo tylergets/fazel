@@ -43,8 +43,8 @@
         "sha256-IkKH7ytYF5U5LL2LG59DBtEau5W7pB6nKBDMnHhypfg=";
       javaTools = pkgs.runCommand "fazel-java-tools-13.8" {} ''
         mkdir "$out"
-        ${pkgs.unzip}/bin/unzip -j ${javaArchive.path} java_tools/JavaBuilder_deploy.jar \
-          java_tools/turbine_direct_binary_deploy.jar -d "$out"
+        ${pkgs.unzip}/bin/unzip ${javaArchive.path} java_tools/JavaBuilder_deploy.jar \
+          java_tools/Runner_deploy.jar java_tools/turbine_direct_binary_deploy.jar -d "$out"
       '';
       distdir = pkgs.linkFarm "bazel-7-distdir" ([
         javaArchive
@@ -105,7 +105,7 @@
         FAZEL_BAZEL_TOOLS = "${bazelTools}";
         FAZEL_PYTHON = "${pkgs.python3}/bin/python3";
         FAZEL_JAVA_HOME = pkgs.jdk21_headless.home;
-        FAZEL_JAVA_TOOLS = "${javaTools}";
+        FAZEL_JAVA_TOOLS = "${javaTools}/java_tools";
         MODULE_DATA_SRC = "${examples}/bzlmod/03-introduce_dependencies_with_module_extension";
         MODULE_SHELL_SRC = "${examples}/bzlmod/04-local_config_and_register_toolchains";
         FAZEL_TOOL_PATH = toolPath;
@@ -115,6 +115,7 @@
         MODULE_GENERATORS_SRC = "${generators}/rules";
         MODULE_TRANSITIONS_SRC = "${generators}/configurations";
         MODULE_JAVA_SRC = "${generators}/java-tutorial";
+        MODULE_STARLARK_SRC = import ./integration/starlark.nix { inherit pkgs bazelSrc; };
         MODULE_LOGGING_SRC = "${generators}/bzlmod/01-depend_on_bazel_module";
         # Run the three targets in SQLite's upstream BCR presubmit as a consumer.
         MODULE_SQLITE_SRC = pkgs.writeTextDir "MODULE.bazel" ''
@@ -168,7 +169,7 @@
             --set FAZEL_SCRIPT_SHELL "${env.FAZEL_SCRIPT_SHELL}" \
             --set FAZEL_PYTHON "${env.FAZEL_PYTHON}" \
             --set FAZEL_JAVA_HOME "${env.FAZEL_JAVA_HOME}" \
-            --set FAZEL_JAVA_TOOLS "${javaTools}" \
+            --set FAZEL_JAVA_TOOLS "${env.FAZEL_JAVA_TOOLS}" \
             --set FAZEL_BAZEL_TOOLS "${bazelTools}"
         '';
         meta.mainProgram = "fazel";

@@ -49,6 +49,12 @@ var sqliteProject = project{"SQLite 3.49.1", "MODULE_SQLITE_SRC",
 	[]string{"@sqlite3//:sqlite3", "@sqlite3//:shell", "@sqlite3//:sqlite3ext"}, 5}
 
 var javaProject = project{"Bazel Java tutorial b3cd192", "MODULE_JAVA_SRC", []string{"//:all"}, 8}
+var starlarkProject = project{"Bazel Starlark Java 7.6.0", "MODULE_STARLARK_SRC", []string{
+	"//src/test/java/net/starlark/java/spelling:SpellCheckerTest",
+	"//src/test/java/net/starlark/java/syntax:SyntaxTests",
+	"//src/test/java/net/starlark/java/eval:EvalTests",
+	"//src/test/java/net/starlark/java/eval:ScriptTest",
+}, 71}
 
 var extensionProjects = []project{
 	{"Bzlmod package manager b3cd192", "MODULE_BOOKS_SRC", []string{"//:all"}, 1},
@@ -95,10 +101,17 @@ func (p project) usesPython() bool {
 }
 
 func (p project) compareExec() bool {
-	return p.usesPython() || p.src == flatbuffersProject.src || p.src == variablesProject.src || p.src == filtersProject.src || p.src == "EXEC_FIXTURE" || p.name == javaToolProject.name
+	return p.usesPython() || p.src == flatbuffersProject.src || p.src == variablesProject.src || p.src == filtersProject.src || p.src == "EXEC_FIXTURE" || p.name == javaToolProject.name || p.src == starlarkProject.src
+}
+
+func (p project) usesJava() bool {
+	return p.src == javaProject.src || p.src == starlarkProject.src
 }
 
 func (p project) actions() int {
+	if p.src == starlarkProject.src {
+		return 25 // 11 compiles, six headers, four launchers, two toolchain pairs
+	}
 	if p.src == javaProject.src {
 		return 4 // compile and run DumpPlatformClassPath, JavaBuilder, launcher
 	}
@@ -132,11 +145,14 @@ func (p project) bazelTargets() []string {
 	if p.src == sqliteProject.src {
 		args = append(args, "--distdir="+filepath.Join(os.Getenv("BAZEL_REGISTRY"), "modules/sqlite3/3.49.1/overlay"))
 	}
-	if p.src == javaProject.src {
+	if p.usesJava() {
 		args = append(args, "--repo_env=JAVA_HOME="+os.Getenv("FAZEL_JAVA_HOME"),
 			"--java_runtime_version=local_jdk", "--tool_java_runtime_version=local_jdk",
 			"--java_language_version=17", "--tool_java_language_version=17",
 			"--distdir="+filepath.Join(os.Getenv("BAZEL_REGISTRY"), "modules/abseil-cpp/20230802.1/patches"))
+	}
+	if p.src == starlarkProject.src {
+		args = append(args, "--nouse_ijars")
 	}
 	return append(args, p.buildArgs()...)
 }
@@ -225,7 +241,7 @@ func (p project) scan(t testing.TB, root, workspace string) map[string]fingerpri
 			return err
 		}
 		if entry.IsDir() {
-			if p.src == javaProject.src && name == "external/rules_java~/toolchains/platformclasspath_classes" {
+			if p.usesJava() && name == "external/rules_java~/toolchains/platformclasspath_classes" {
 				// Bazel protects this tree artifact even from TempDir cleanup.
 				dir, err := filepath.EvalSymlinks(filepath.Join(root, name))
 				if err != nil {
@@ -233,7 +249,7 @@ func (p project) scan(t testing.TB, root, workspace string) map[string]fingerpri
 				}
 				t.Cleanup(func() { os.Chmod(dir, 0755) })
 			}
-			if p.src == javaProject.src && entry.Name() == "_javac" {
+			if p.usesJava() && entry.Name() == "_javac" {
 				// JavaBuilder's scratch directory is absent on Bazel disk hits.
 				// Compare the complete JAR containing those classes instead.
 				return fs.SkipDir
@@ -340,7 +356,7 @@ func TestUpstream(t *testing.T) {
 	s := setup(t)
 	t.Setenv("USE_BAZEL_VERSION", "7.6.0")
 	t.Setenv("MY_SHELL_BIN_PATH", os.Getenv("BAZEL_SH"))
-	projects := append(slices.Clone(upstreamProjects), registryProject, generatorProject, providersProject, loggingProject, runtimeProject, variablesProject, filtersProject, wrappersProject, sqliteProject, transitionsProject, javaProject)
+	projects := append(slices.Clone(upstreamProjects), registryProject, generatorProject, providersProject, loggingProject, runtimeProject, variablesProject, filtersProject, wrappersProject, sqliteProject, transitionsProject, javaProject, starlarkProject)
 	for _, p := range append(projects, extensionProjects...) {
 		t.Run(p.name, func(t *testing.T) {
 			oracle := p.checkout(t)
@@ -359,6 +375,14 @@ func TestUpstream(t *testing.T) {
 					continue
 				}
 				switch p.src {
+				case "MODULE_STARLARK_SRC":
+					got := run(t, dir, s.binary, append([]string{"test", "--cache-dir", cacheDir}, p.targets...)...)
+					for _, suite := range []string{"OK (4 tests)", "OK (232 tests)", "OK (372 tests)"} {
+						if !bytes.Contains(got, []byte(suite)) {
+							t.Fatalf("missing %s in JUnit output: %s", suite, got)
+						}
+					}
+					t.Log("608 JUnit tests and ScriptTest passed")
 				case "MODULE_JAVA_SRC":
 					want := run(t, oracle, filepath.Join(ref, "ProjectRunner"))
 					got := run(t, dir, s.binary, "run", "--cache-dir", cacheDir, "//:ProjectRunner")
@@ -647,12 +671,25 @@ func benchmarkProjects(b *testing.B, projects []project, scope string) {
 	// Exclude one-time unpacking of Bazel itself from both cold and warm.
 	run(b, s.repo, "bazel", "--batch", "--nohome_rc", "--output_user_root="+install, "version")
 	type sample struct{ faz, baz, analysis, inputs, execution, init, build []time.Duration }
-	results := make([][2]sample, len(projects))
+	tiers := []string{"Cold", "Warm disk"}
+	if len(projects) == 1 && projects[0].src == starlarkProject.src {
+		tiers = append(tiers, "Processor edit")
+	}
+	results := make([][]sample, len(projects))
+	for i := range results {
+		results[i] = make([]sample, len(tiers))
+	}
 	for b.Loop() {
 		for i, p := range projects {
 			bazelCache, fazelCache := b.TempDir(), b.TempDir()
 			var want map[string]fingerprint
-			for tier := range 2 {
+			for tier := range tiers {
+				edit := tier == 2
+				hits := p.expectedHits(tier != 0)
+				if edit {
+					hits -= 5
+					want = nil
+				}
 				row := &results[i][tier]
 				tools := []string{"bazel", "fazel"}
 				if len(row.baz)%2 == 1 {
@@ -660,6 +697,9 @@ func benchmarkProjects(b *testing.B, projects []project, scope string) {
 				}
 				for _, tool := range tools {
 					dir := p.checkout(b)
+					if edit {
+						editJavaProcessor(b, dir)
+					}
 					program := s.binary
 					args := append([]string{"build", "--stats", "--cache-dir=" + fazelCache}, p.buildArgs()...)
 					if tool == "bazel" {
@@ -682,7 +722,7 @@ func benchmarkProjects(b *testing.B, projects []project, scope string) {
 						local := bytes.Contains(log, []byte(" local."))
 						// Bazel runs FileWrite internally, outside its disk action cache.
 						cacheable := p.src != "MODULE_SHELL_SRC"
-						if disk != (cacheable && tier == 1) || local != (cacheable && (tier == 0 || p.expectedHits(true) < p.actions())) {
+						if disk != (cacheable && tier != 0) || local != (cacheable && hits < p.actions()) {
 							b.Fatalf("unexpected Bazel action summary: %s", log)
 						}
 						row.baz = append(row.baz, elapsed)
@@ -691,7 +731,7 @@ func benchmarkProjects(b *testing.B, projects []project, scope string) {
 						row.build = append(row.build, build)
 					} else {
 						var st stats
-						if json.Unmarshal(log, &st) != nil || st.Hit != (tier == 1) || st.Restored != p.expectedHits(tier == 1) {
+						if json.Unmarshal(log, &st) != nil || st.Hit != (tier != 0) || st.Restored != hits {
 							b.Fatalf("unexpected Fazel action summary: %s", log)
 						}
 						if st.Restored+st.Executed != p.actions() {
@@ -738,7 +778,7 @@ executable bits and any symlink targets after every build.
 		return (v[(len(v)-1)/2] + v[len(v)/2]).Seconds() / 2
 	}
 	for i, p := range projects {
-		for tier, cacheName := range []string{"Cold", "Warm disk"} {
+		for tier, cacheName := range tiers {
 			row := results[i][tier]
 			faz, baz := median(row.faz), median(row.baz)
 			fmt.Fprintf(&report, "| %s | %d | %s | %.3f | %.3f | %.2f× |\n", p.name, p.count, cacheName, faz, baz, baz/faz)
@@ -757,7 +797,7 @@ Separate medians exclude some process overhead and need not sum to wall time.
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
 `)
 	for i, p := range projects {
-		for tier, cacheName := range []string{"Cold", "Warm disk"} {
+		for tier, cacheName := range tiers {
 			row := results[i][tier]
 			fmt.Fprintf(&report, "| %s | %s | %.3f | %.3f | %.3f | %.3f | %.3f |\n", p.name, cacheName,
 				1000*median(row.analysis), 1000*median(row.inputs), 1000*median(row.execution), 1000*median(row.init), 1000*median(row.build))

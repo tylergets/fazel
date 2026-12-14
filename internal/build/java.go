@@ -11,6 +11,8 @@ const (
 	javaRuntime = "rules_java~~toolchains~local_jdk"
 	javaBin     = "external/" + javaRuntime + "/bin/java"
 	javaStub    = "external/bazel_tools/tools/jdk/java_stub_template.txt"
+	javaTools   = "rules_java~~toolchains~remote_java_tools"
+	javaRunner  = "external/" + javaTools + "/java_tools/Runner_deploy.jar"
 	// One-shot compiler processes finish before the optimizing JIT pays off.
 	javaStartup = "-XX:TieredStopAtLevel=1"
 )
@@ -21,14 +23,36 @@ type javaToolchain struct {
 }
 
 type javaAttrs struct {
-	deps, runtime, opts stringList
+	deps, runtime, opts, flags, exports stringList
+	plugins, exportedPlugins            stringList
+	processor, testClass                string
+	runner                              bool
 }
 
 type javaInfo struct {
-	jar, hjar, jdeps string
-	deps, runtime    []*javaInfo
-	data             []string
-	header           *action
+	jar, hjar, jdeps       string
+	deps, runtime, exports []*javaInfo
+	plugins                []*javaInfo
+	processor              string
+	data                   []string
+	header                 *action
+}
+
+func (a *analyzer) javaPlugins(pkg string, labels []string) ([]*javaInfo, error) {
+	if len(labels) == 0 {
+		return nil, nil
+	}
+	exec, err := a.execution()
+	if err != nil {
+		return nil, err
+	}
+	plugins, err := exec.javaDeps(pkg, labels)
+	for _, plugin := range plugins {
+		if plugin.processor == "" {
+			return nil, fmt.Errorf("expected java_plugin in %v", labels)
+		}
+	}
+	return plugins, err
 }
 
 func (a *analyzer) javaDeps(pkg string, labels []string) ([]*javaInfo, error) {
@@ -50,9 +74,17 @@ func (a *analyzer) javaDeps(pkg string, labels []string) ([]*javaInfo, error) {
 	return deps, nil
 }
 
-// Both classpaths use preorder, but only the compile classpath gives all
-// direct dependencies priority over transitive ones. Visit diamonds once.
-func javaClasspath(deps []*javaInfo, runtime bool) []*javaInfo {
+type javaPath int
+
+const (
+	javaDirect javaPath = iota
+	javaCompile
+	javaRun
+)
+
+// Exports count as direct deps, including through source-free libraries.
+// Preserve preorder and visit shared subgraphs once on each classpath.
+func javaClasspath(deps []*javaInfo, mode javaPath) []*javaInfo {
 	seen := make(map[*javaInfo]bool)
 	var result []*javaInfo
 	var visit func([]*javaInfo)
@@ -63,10 +95,13 @@ func javaClasspath(deps []*javaInfo, runtime bool) []*javaInfo {
 			}
 			seen[dep] = true
 			result = append(result, dep)
-			if runtime {
+			if mode == javaRun {
 				visit(dep.runtime)
 			}
-			visit(dep.deps)
+			if mode != javaDirect {
+				visit(dep.deps)
+			}
+			visit(dep.exports)
 		}
 	}
 	visit(deps)
@@ -99,9 +134,8 @@ func (a *analyzer) javaToolchain() (*javaToolchain, error) {
 	}
 	// Resolve the local runtime and compiler tools without instantiating
 	// the extension's remote JDK repositories for every host platform.
-	const tools = "rules_java~~toolchains~remote_java_tools"
-	r.imports[repo]["remote_java_tools"] = repoImport{name: tools}
-	a.graph.Repositories[tools] = &repository{Root: tc.tools}
+	r.imports[repo]["remote_java_tools"] = repoImport{name: javaTools}
+	a.graph.Repositories[javaTools] = &repository{Root: path.Dir(tc.tools)}
 	a.graph.Repositories[javaRuntime] = &repository{Root: tc.home}
 	const pkg = "external/" + repo + "/toolchains"
 	defs, err := a.newLoader(pkg).load(pkg, ":default_java_toolchain.bzl")
@@ -160,7 +194,45 @@ func javaMain(l label, srcs []string) (string, error) {
 }
 
 func (a *analyzer) compileJava(l label, r *rule, srcs, runtime []string) (target, error) {
+	deps, err := a.javaDeps(l.pkg, r.java.deps)
+	if err != nil {
+		return target{}, err
+	}
+	extra, err := a.javaDeps(l.pkg, r.java.runtime)
+	if err != nil {
+		return target{}, err
+	}
+	exports, err := a.javaDeps(l.pkg, r.java.exports)
+	if err != nil {
+		return target{}, err
+	}
+	exported, err := a.javaPlugins(l.pkg, r.java.exportedPlugins)
+	if err != nil {
+		return target{}, err
+	}
+	info := &javaInfo{deps: deps, runtime: extra, exports: exports, plugins: exported, data: runtime, processor: r.java.processor}
+	if r.kind == "java_import" {
+		if len(srcs) == 0 {
+			return target{}, fmt.Errorf("java_import requires jars")
+		}
+		// Like Bazel with --nouse_ijars, each imported JAR contributes
+		// its full contents to both compilation and runtime.
+		for i, jar := range srcs {
+			if !strings.HasSuffix(jar, ".jar") {
+				return target{}, fmt.Errorf("expected a .jar, got %s", jar)
+			}
+			if i == 0 {
+				info.jar, info.hjar = jar, jar
+			} else {
+				info.exports = append(info.exports, &javaInfo{jar: jar, hjar: jar})
+			}
+		}
+		return target{files: srcs, java: info, runfiles: runtime}, nil
+	}
 	if len(srcs) == 0 {
+		if r.kind == "java_library" || r.kind == "java_plugin" {
+			return target{java: info, runfiles: runtime}, nil
+		}
 		return target{}, fmt.Errorf("%s requires Java sources", r.kind)
 	}
 	for _, src := range srcs {
@@ -172,31 +244,40 @@ func (a *analyzer) compileJava(l label, r *rule, srcs, runtime []string) (target
 	if err != nil {
 		return target{}, err
 	}
-	deps, err := a.javaDeps(l.pkg, r.java.deps)
-	if err != nil {
-		return target{}, err
+	if r.java.runner {
+		a.graph.Sources = append(a.graph.Sources, javaRunner)
+		deps = append(deps, &javaInfo{jar: javaRunner, hjar: javaRunner})
 	}
-	extra, err := a.javaDeps(l.pkg, r.java.runtime)
+	plugins, err := a.javaPlugins(l.pkg, r.java.plugins)
 	if err != nil {
 		return target{}, err
 	}
 	var direct, manifests []string
-	for _, dep := range deps {
+	for _, dep := range javaClasspath(deps, javaDirect) {
+		plugins = append(plugins, dep.plugins...)
+		if dep.hjar == "" {
+			continue
+		}
 		// A library used only at runtime never needs its Turbine action.
 		if dep.header != nil {
 			a.graph.Actions = append(a.graph.Actions, *dep.header)
 			dep.header = nil
 		}
 		direct = append(direct, dep.hjar)
-		manifests = append(manifests, dep.jdeps)
+		if dep.jdeps != "" {
+			manifests = append(manifests, dep.jdeps)
+		}
 	}
+	direct = unique(direct)
 	classpath := append([]string(nil), direct...)
-	for _, dep := range javaClasspath(deps, false) {
-		classpath = append(classpath, dep.hjar)
+	for _, dep := range javaClasspath(deps, javaCompile) {
+		if dep.hjar != "" {
+			classpath = append(classpath, dep.hjar)
+		}
 	}
 	classpath = unique(classpath)
 	name := l.name
-	if r.kind == "java_library" {
+	if r.kind == "java_library" || r.kind == "java_plugin" {
 		name = "lib" + name
 	}
 	base := a.binPrefix() + path.Join(l.pkg, name)
@@ -209,7 +290,7 @@ func (a *analyzer) compileJava(l label, r *rule, srcs, runtime []string) (target
 	inputs := append([]string{tc.boot}, srcs...)
 	outputs := []string{jar, base + "-native-header.jar", jar + "_manifest_proto", base + ".jdeps"}
 	jvm := []string{tc.home + "/bin/java"}
-	if len(srcs) <= 16 {
+	if len(srcs) <= 64 {
 		jvm = append(jvm, javaStartup)
 	}
 	jvm = append(jvm, tc.jvm...)
@@ -217,6 +298,25 @@ func (a *analyzer) compileJava(l label, r *rule, srcs, runtime []string) (target
 	args = append(args,
 		"--output", jar, "--native_header_output", outputs[1], "--output_manifest_proto", outputs[2],
 		"--compress_jar", "--output_deps_proto", outputs[3], "--bootclasspath", tc.boot, "--system", tc.home)
+	var processorInputs []string
+	if len(plugins) != 0 {
+		var processors, jars []string
+		for _, plugin := range plugins {
+			processors = append(processors, plugin.processor)
+		}
+		for _, dep := range javaClasspath(plugins, javaRun) {
+			if dep.jar != "" {
+				jars = append(jars, dep.jar)
+			}
+			processorInputs = append(processorInputs, dep.data...)
+		}
+		jars = unique(jars)
+		processorInputs = append(processorInputs, jars...)
+		outputs = append(outputs, base+"-gensrc.jar")
+		args = append(args, "--generated_sources_output", base+"-gensrc.jar", "--processorpath")
+		args = append(args, jars...)
+		args = append(append(args, "--processors"), unique(processors)...)
+	}
 	args = append(args, sources...)
 	args = append(args, "--strict_java_deps", "ERROR")
 	if len(direct) > 0 {
@@ -231,9 +331,10 @@ func (a *analyzer) compileJava(l label, r *rule, srcs, runtime []string) (target
 		args = append(append(args, "--deps_artifacts"), manifests...)
 	}
 	full := append(inputs[:len(inputs):len(inputs)], classpath...)
-	a.graph.Actions = append(a.graph.Actions, action{Inputs: append(full, manifests...), Outputs: outputs, Args: args})
-	if r.kind == "java_library" {
-		info := &javaInfo{jar: jar, hjar: base + "-hjar.jar", jdeps: base + "-hjar.jdeps", deps: deps, runtime: extra, data: runtime}
+	full = append(full, manifests...)
+	a.graph.Actions = append(a.graph.Actions, action{Inputs: unique(append(full, processorInputs...)), Outputs: outputs, Args: args})
+	if r.kind == "java_library" || r.kind == "java_plugin" {
+		info.jar, info.hjar, info.jdeps = jar, base+"-hjar.jar", base+"-hjar.jdeps"
 		header := append(jvm, "-Dturbine.ctSymPath="+tc.home+"/lib/ct.sym", "-jar", tc.tools+"/turbine_direct_binary_deploy.jar",
 			"--output", info.hjar, "--output_deps", info.jdeps, "--bootclasspath", tc.boot)
 		header = append(header, sources...)
@@ -245,8 +346,31 @@ func (a *analyzer) compileJava(l label, r *rule, srcs, runtime []string) (target
 		return target{files: []string{jar}, java: info, runfiles: runtime}, nil
 	}
 
+	return a.javaLauncher(l, r, srcs, base, jar, append(extra, deps...), runtime)
+}
+
+func (a *analyzer) javaLauncher(l label, r *rule, srcs []string, base, jar string, deps []*javaInfo, runtime []string) (target, error) {
 	main := r.main
+	flags := r.java.flags
+	if r.java.runner {
+		test := r.java.testClass
+		if test == "" {
+			var err error
+			test, err = javaMain(l, srcs)
+			if err != nil {
+				return target{}, err
+			}
+		}
+		if !simpleName.MatchString(test) {
+			return target{}, fmt.Errorf("unsupported test_class %q", test)
+		}
+		if main == "" {
+			main = "com.google.testing.junit.runner.BazelTestRunner"
+		}
+		flags = append(flags, "-Djava.security.manager=allow", "-ea", "-Dbazel.test_suite="+test)
+	}
 	if main == "" {
+		var err error
 		main, err = javaMain(l, srcs)
 		if err != nil {
 			return target{}, err
@@ -260,17 +384,19 @@ func (a *analyzer) compileJava(l label, r *rule, srcs, runtime []string) (target
 		return target{}, fmt.Errorf("unsupported main_class %q", main)
 	}
 	jars := []string{jar}
-	for _, dep := range javaClasspath(append(extra, deps...), true) {
-		jars = append(jars, dep.jar)
+	for _, dep := range javaClasspath(deps, javaRun) {
+		if dep.jar != "" {
+			jars = append(jars, dep.jar)
+		}
 		runtime = append(runtime, dep.data...)
 	}
+	jars = unique(jars)
 	entries := make([]string, len(jars))
 	for i, file := range jars {
 		entries[i] = "${RUNPATH}" + shortPath(strings.TrimPrefix(file, a.binPrefix()))
 	}
-	flags := ""
 	if a == a.exec {
-		flags = "-XX:ErrorFile=/dev/stderr"
+		flags = append(flags, "-XX:ErrorFile=/dev/stderr")
 	}
 	a.graph.Actions = append(a.graph.Actions, action{
 		Inputs: []string{javaStub}, Outputs: []string{base},
@@ -278,7 +404,7 @@ func (a *analyzer) compileJava(l label, r *rule, srcs, runtime []string) (target
 			{"%runfiles_manifest_only%", ""}, {"%workspace_prefix%", ws + "/"},
 			{"%javabin%", "JAVABIN=${JAVABIN:-${JAVA_RUNFILES}/" + javaRuntime + "/bin/java}"},
 			{"%needs_runfiles%", "1"}, {"%set_jacoco_metadata%", ""}, {"%set_jacoco_main_class%", ""},
-			{"%set_jacoco_java_runfiles_root%", ""}, {"%java_start_class%", main}, {"%jvm_flags%", flags},
+			{"%set_jacoco_java_runfiles_root%", ""}, {"%java_start_class%", main}, {"%jvm_flags%", strings.Join(flags, " ")},
 			{"%classpath%", `"` + strings.Join(entries, ":") + `"`},
 		}},
 	})

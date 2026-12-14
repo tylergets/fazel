@@ -1,11 +1,43 @@
 package integration_test
 
 import (
+	"bytes"
 	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
 )
+
+func BenchmarkStarlark(b *testing.B) {
+	benchmarkProjects(b, []project{starlarkProject}, `- Build the interpreter and four test targets from Bazel 7.6.0. Nix copies
+  the original Java packages and BUILD files, provides a root module and
+  binds 17 JARs from Bazel's maven_install.json using java_import.
+  Both tools use full imported JARs (Bazel --nouse_ijars), Turbine for
+  source dependencies, JavaBuilder 13.8 and the pinned OpenJDK 21.
+- The 71 files include 13 exec products, all five generated source JARs,
+  four test launchers and both platform JARs. The upstream packages
+  compile 124 distinct Java sources. Test execution is outside the timer.
+- Each edit changes a diagnostic in StarlarkMethodProcessor in a fresh
+  checkout with warm disk caches. Its compiler and four consumers must
+  rerun, with 20 other Fazel actions restored. Check all outputs against
+  the edited Bazel build, including the processor implementation JAR.
+`)
+}
+
+func editJavaProcessor(b *testing.B, dir string) {
+	file := filepath.Join(dir, "src/main/java/net/starlark/java/annot/processor/StarlarkMethodProcessor.java")
+	data, err := os.ReadFile(file)
+	if err != nil {
+		b.Fatal(err)
+	}
+	edited := bytes.Replace(data, []byte(`"unreachable"`), []byte(`"expected a mirrored type"`), 1)
+	if bytes.Equal(data, edited) {
+		b.Fatal("processor diagnostic not found")
+	}
+	if err := os.WriteFile(file, edited, 0644); err != nil {
+		b.Fatal(err)
+	}
+}
 
 func BenchmarkJavaFootprint(b *testing.B) {
 	benchmarkBuild(b, javaProject, func(dir string) {
