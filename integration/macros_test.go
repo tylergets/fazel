@@ -23,6 +23,52 @@ func writeWorkspace(t testing.TB, dir string, files map[string]string) {
 	}
 }
 
+// The default loader must accept symbolic macros without a version override.
+// Use Bazel 9 as the oracle: its macro defaults refer to the definition
+// package while caller-supplied labels refer to the BUILD package.
+func TestSymbolicMacro(t *testing.T) {
+	s := setup(t)
+	module, err := os.ReadFile(filepath.Join(os.Getenv(vitestSDKProject.src), "MODULE.base"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	files := map[string]string{
+		"MODULE.bazel": string(module),
+		"BUILD": `exports_files(["bash.patch"])
+genrule(name="bundle", srcs=["//app:bundle"], outs=["combined"], cmd="cat $(SRCS) > $@")`,
+		"tools/browser_module/BUILD":  `exports_files(["header"])`,
+		"tools/browser_module/header": "definition\n",
+		"tools/browser_module/defs.bzl": `def _impl(name, visibility, header, srcs, **kwargs):
+    if type(srcs) != "select" or type(header) != "Label" or kwargs["data"] != None:
+        fail("incorrect symbolic arguments")
+    native.filegroup(name=name, visibility=visibility, srcs=[header] + srcs, **kwargs)
+
+browser_module = macro(
+    implementation = _impl,
+    inherit_attrs = native.filegroup,
+    attrs = {
+        "header": attr.label(default = ":header", configurable = False, allow_files = True),
+        "output_group": None,
+    },
+)`,
+		"app/BUILD": `load("//tools/browser_module:defs.bzl", "browser_module")
+browser_module(name="bundle", srcs=["source"], visibility=["//visibility:public"])`,
+		"app/source": "caller\n",
+	}
+	ref := vitestSDKProject.checkout(t)
+	writeWorkspace(t, ref, files)
+	run(t, ref, os.Getenv("BAZEL_9"), bazel9Args(t.TempDir(), "build", "//:bundle")...)
+	p := project{name: "symbolic macro", count: 1}
+	want := p.products(t, filepath.Join(ref, "bazel-bin"))
+	for _, version := range []string{"", "9.3.3"} {
+		t.Setenv("USE_BAZEL_VERSION", version)
+		dir := t.TempDir()
+		writeWorkspace(t, dir, files)
+		s.build(t, dir, t.TempDir(), "//:bundle")
+		compareProducts(t, want, p.products(t, filepath.Join(dir, "fazel-bin")))
+	}
+}
+
 // Exercise a source executable, explicit tool files and argument boundaries.
 // The upstream Python generator instead uses an executable target with runfiles.
 func TestRunAction(t *testing.T) {
