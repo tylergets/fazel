@@ -36,6 +36,17 @@ var upstreamProjects = []project{
 	{"Bzlmod toolchain c511c5d", "MODULE_SHELL_SRC", []string{"//:get_sh_path"}, 1},
 }
 
+var registryProject = project{"RE2 2023-09-01 + Abseil + GoogleTest", "MODULE_RE2_SRC",
+	[]string{"//:re2", "//:re2_test", "//:dfa_test", "//:parse_test", "//:set_test", "//:regexp_test"}, 166}
+
+func (p project) buildArgs() []string {
+	if p.src == registryProject.src {
+		// Abseil 20230802.0 uses uintptr_t without including cstdint on GCC 16.
+		return append([]string{"--cxxopt=-include", "--cxxopt=cstdint"}, p.targets...)
+	}
+	return p.targets
+}
+
 func (p project) bazelTargets() []string {
 	args := []string{"--dynamic_mode=off"}
 	if p.src == "EXAMPLES_SRC" {
@@ -44,14 +55,15 @@ func (p project) bazelTargets() []string {
 	if strings.HasPrefix(p.src, "MODULE_") {
 		args = append(args, moduleFlags()...)
 	}
-	return append(args, p.targets...)
+	return append(args, p.buildArgs()...)
 }
 
 func moduleFlags() []string {
 	registry := os.Getenv("BAZEL_REGISTRY")
 	args := []string{"--enable_bzlmod", "--registry=file://" + registry}
 	// The registry uses the same patch basename for different rule sets.
-	for _, mod := range []string{"bazel_features/1.11.0", "rules_python/0.22.1", "rules_cc/0.0.9"} {
+	for _, mod := range []string{"bazel_features/1.11.0", "rules_python/0.22.1", "rules_cc/0.0.9",
+		"rules_python/0.25.0", "rules_foreign_cc/0.9.0", "abseil-cpp/20230802.0", "googletest/1.14.0"} {
 		args = append(args, "--distdir="+filepath.Join(registry, "modules", mod, "patches"))
 	}
 	return args
@@ -82,13 +94,20 @@ func (p project) products(t testing.TB, root string) map[string]fingerprint {
 		}
 		if entry.IsDir() {
 			switch entry.Name() {
-			case "_objs", "_solib_k8", "_virtual_includes":
+			case "_objs":
+				if p.src != registryProject.src {
+					return fs.SkipDir
+				}
+			case "_solib_k8", "_virtual_includes":
 				return fs.SkipDir
 			}
 			if strings.HasSuffix(name, ".runfiles") {
 				return fs.SkipDir
 			}
 			return nil
+		}
+		if p.src == registryProject.src && strings.HasSuffix(name, ".d") {
+			return nil // Bazel's compiler dependency manifests
 		}
 		if strings.HasSuffix(name, ".params") || strings.HasSuffix(name, ".repo_mapping") || strings.HasSuffix(name, ".runfiles_manifest") {
 			return nil
@@ -153,14 +172,14 @@ func TestUpstream(t *testing.T) {
 	s := setup(t)
 	t.Setenv("USE_BAZEL_VERSION", "7.6.0")
 	t.Setenv("MY_SHELL_BIN_PATH", os.Getenv("BAZEL_SH"))
-	for _, p := range upstreamProjects {
+	for _, p := range append(slices.Clone(upstreamProjects), registryProject) {
 		t.Run(p.name, func(t *testing.T) {
 			ref := s.bazel(t, p.checkout(t), p.bazelTargets()...)
 			want := p.products(t, ref)
 			cacheDir := t.TempDir()
 			for _, warm := range []bool{false, true} {
 				dir := p.checkout(t)
-				st := s.build(t, dir, cacheDir, p.targets...)
+				st := s.build(t, dir, cacheDir, p.buildArgs()...)
 				if st.Hit != warm || (warm && (st.Executed != 0 || st.Restored == 0)) {
 					t.Fatalf("warm=%v: %+v", warm, st)
 				}
@@ -170,6 +189,11 @@ func TestUpstream(t *testing.T) {
 					continue
 				}
 				switch p.src {
+				case "MODULE_RE2_SRC":
+					if st.Restored != p.count {
+						t.Fatalf("incomplete registry build restore: %+v", st)
+					}
+					run(t, dir, s.binary, "test", "--cache-dir", cacheDir, "--cxxopt=-include", "--cxxopt=cstdint", "//:re2_test")
 				case "MODULE_SHELL_SRC":
 					t.Setenv("MY_SHELL_BIN_PATH", "/other/shell")
 					ref := s.bazel(t, p.checkout(t), p.bazelTargets()...)
@@ -255,6 +279,14 @@ int main() { return !RE2::FullMatch("fazel", "[a-z]+"); }`,
 }
 
 func BenchmarkUpstream(b *testing.B) {
+	benchmarkProjects(b, upstreamProjects, upstreamScope)
+}
+
+func BenchmarkRegistry(b *testing.B) {
+	benchmarkProjects(b, []project{registryProject}, registryScope)
+}
+
+func benchmarkProjects(b *testing.B, projects []project, scope string) {
 	s := setup(b)
 	b.Setenv("USE_BAZEL_VERSION", "7.6.0")
 	b.Setenv("MY_SHELL_BIN_PATH", os.Getenv("BAZEL_SH"))
@@ -263,9 +295,9 @@ func BenchmarkUpstream(b *testing.B) {
 	// Exclude one-time unpacking of Bazel itself from both cold and warm.
 	run(b, s.repo, "bazel", "--batch", "--nohome_rc", "--output_user_root="+install, "version")
 	type sample struct{ faz, baz, analysis, inputs, execution, init, build []time.Duration }
-	results := make([][2]sample, len(upstreamProjects))
+	results := make([][2]sample, len(projects))
 	for b.Loop() {
-		for i, p := range upstreamProjects {
+		for i, p := range projects {
 			bazelCache, fazelCache := b.TempDir(), b.TempDir()
 			var want map[string]fingerprint
 			for tier := range 2 {
@@ -277,7 +309,7 @@ func BenchmarkUpstream(b *testing.B) {
 				for _, tool := range tools {
 					dir := p.checkout(b)
 					program := s.binary
-					args := append([]string{"build", "--stats", "--cache-dir=" + fazelCache}, p.targets...)
+					args := append([]string{"build", "--stats", "--cache-dir=" + fazelCache}, p.buildArgs()...)
 					if tool == "bazel" {
 						program = "bazel"
 						args = append(bazelArgs(install, true, "--disk_cache="+bazelCache, "--profile="+profile), p.bazelTargets()...)
@@ -312,6 +344,9 @@ func BenchmarkUpstream(b *testing.B) {
 						if json.Unmarshal(log, &st) != nil || st.Hit != (tier == 1) || (st.Executed == 0) != (tier == 1) || (st.Restored > 0) != (tier == 1) {
 							b.Fatalf("unexpected Fazel action summary: %s", log)
 						}
+						if p.src == registryProject.src && st.Restored+st.Executed != p.count {
+							b.Fatalf("incomplete registry build: %s", log)
+						}
 						row.faz = append(row.faz, elapsed)
 						row.analysis = append(row.analysis, time.Duration(st.Analysis)*time.Microsecond)
 						row.inputs = append(row.inputs, time.Duration(st.Inputs)*time.Microsecond)
@@ -343,7 +378,7 @@ file type, relative path, SHA-256 and executable bits after every build.
 		slices.Sort(v)
 		return (v[(len(v)-1)/2] + v[len(v)/2]).Seconds() / 2
 	}
-	for i, p := range upstreamProjects {
+	for i, p := range projects {
 		for tier, cacheName := range []string{"Cold", "Warm disk"} {
 			row := results[i][tier]
 			faz, baz := median(row.faz), median(row.baz)
@@ -362,7 +397,7 @@ Separate medians exclude some process overhead and need not sum to wall time.
 | Package | Cache | Fazel analysis | Inputs | Execution | Bazel init + patterns | Bazel load + build |
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
 `)
-	for i, p := range upstreamProjects {
+	for i, p := range projects {
 		for tier, cacheName := range []string{"Cold", "Warm disk"} {
 			row := results[i][tier]
 			fmt.Fprintf(&report, "| %s | %s | %.3f | %.3f | %.3f | %.3f | %.3f |\n", p.name, cacheName,
@@ -370,13 +405,30 @@ Separate medians exclude some process overhead and need not sum to wall time.
 		}
 	}
 	report.WriteString("\n## Targets\n\n")
-	for _, p := range upstreamProjects {
+	for _, p := range projects {
 		fmt.Fprintf(&report, "- %s: `%s`\n", p.name, strings.Join(p.targets, "`, `"))
 	}
-	report.WriteString(`
-## Scope and method
+	report.WriteString("\n## Scope and method\n\n")
+	report.WriteString(scope)
+	report.WriteString(benchmarkMethod)
+	saveReport(b, report.String())
+}
 
-- RE2: the full root package (//:all), including 20 test binaries, the benchmark
+const registryScope = `- The full RE2 2023-09-01 checkout uses its original MODULE.bazel, BUILD files
+  and sources. Bazel 7.6.0 and Fazel resolve dependencies from the pinned
+  Bazel Central Registry and offline archives. This includes Abseil 20230802.0,
+  GoogleTest 1.14.0 and Skylib 1.6.1. Neither tool downloads during the build.
+- Both receive --cxxopt=-include --cxxopt=cstdint because this Abseil release
+  uses uintptr_t without including its header under GCC 16.
+- The 166 files include the static and shared RE2 libraries, five test
+  executables and all 159 object files, including external dependencies.
+  Compiler dependency files, link parameters and runfiles are excluded.
+- Fazel must execute all 166 actions cold and restore all 166 warm. Fresh
+  Fazel caches include archive extraction and patching in cold analysis.
+  Warm builds can reuse the verified repository trees.
+`
+
+const upstreamScope = `- RE2: the full root package (//:all), including 20 test binaries, the benchmark
   executable and four libraries in both static and shared form.
 - Brotli: the CLI and all four C library targets, including one header-only
   library. The release's separate dictionary filegroup references a missing
@@ -401,16 +453,16 @@ Separate medians exclude some process overhead and need not sum to wall time.
 - The Bazel examples run four packages of custom Starlark rules. They produce
   checksums, a manifest and text files. Bazel's shell wrapper supplies the
   pinned PATH even to run_shell actions that omit the default environment.
-- Both tools use the pinned Nix GCC toolchain. Bazel 7.6.0 uses batch mode,
+`
+
+const benchmarkMethod = `- Both tools use the pinned Nix GCC toolchain. Bazel 7.6.0 uses batch mode,
   local execution, static dependency linking (--dynamic_mode=off) and a new
   output base. Bazel itself is pre-extracted. Rule archives are available offline.
 - Each round uses new disk caches for cold builds. Warm builds reuse only
   the respective tool's disk cache. Tool order alternates across rounds.
   Timing includes analysis, compilation, linking and writing outputs, but
   excludes source copying, artifact checks and running the test binaries.
-`)
-	saveReport(b, report.String())
-}
+`
 
 func bazelPhases(b *testing.B, name string) (time.Duration, time.Duration) {
 	b.Helper()

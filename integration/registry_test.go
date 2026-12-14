@@ -1,0 +1,131 @@
+package integration_test
+
+import (
+	"archive/tar"
+	"bytes"
+	"crypto/sha256"
+	"encoding/base64"
+	"fmt"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"testing"
+
+	"fazel/internal/cache"
+)
+
+func writeArchive(t *testing.T, dist, name string, files map[string]string) [32]byte {
+	t.Helper()
+	var data bytes.Buffer
+	tw := tar.NewWriter(&data)
+	for filename, text := range files {
+		if err := tw.WriteHeader(&tar.Header{Name: filename, Mode: 0644, Size: int64(len(text))}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tw.Write([]byte(text)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dist, name), data.Bytes(), 0644); err != nil {
+		t.Fatal(err)
+	}
+	return sha256.Sum256(data.Bytes())
+}
+
+func TestHTTPArchive(t *testing.T) {
+	s := setup(t)
+	dist, local := t.TempDir(), t.TempDir()
+	files := map[string]string{
+		"pkg/BUILD":     `exports_files(["data"])`,
+		"pkg/data":      "original\n",
+		"pkg/WORKSPACE": `workspace(name="assets")`,
+	}
+	sum := writeArchive(t, dist, "sample.tar", files)
+	checkout := func(digest [32]byte) string {
+		dir := t.TempDir()
+		writeWorkspace(t, dir, map[string]string{
+			"WORKSPACE": fmt.Sprintf(`workspace(name="demo")
+load("@bazel_tools//tools/build_defs/repo:http.bzl", "http_archive")
+http_archive(name="assets", urls=["https://example.invalid/sample.tar"], strip_prefix="pkg", sha256="%x")`, digest),
+			"BUILD": `genrule(name="read",srcs=["@assets//:data"],outs=["result"],cmd="cat $< > $@")`,
+		})
+		return dir
+	}
+	p := project{name: "archive", count: 1}
+	ref := s.bazel(t, checkout(sum), "--distdir="+dist, "//:read")
+	want := p.products(t, ref)
+	t.Setenv("BAZEL_DISTDIR", dist)
+	runBuild := func(digest [32]byte, message string) {
+		t.Helper()
+		dir := checkout(digest)
+		cmd := exec.CommandContext(t.Context(), s.binary, "build", "--cache-dir="+local, "//:read")
+		cmd.Dir = dir
+		if log, err := cmd.CombinedOutput(); err == nil || !bytes.Contains(log, []byte(message)) {
+			t.Fatalf("want %s: %v %s", message, err, log)
+		}
+	}
+	files["pkg/../escape"] = "unexpected"
+	bad := writeArchive(t, dist, "sample.tar", files)
+	runBuild(sum, "SHA-256 mismatch")
+	runBuild(bad, "invalid archive member")
+	delete(files, "pkg/../escape")
+	sum = writeArchive(t, dist, "sample.tar", files)
+	dir := checkout(sum)
+	s.build(t, dir, local, "//:read")
+	compareProducts(t, want, p.products(t, filepath.Join(dir, "fazel-bin")))
+}
+
+func TestRegistrySelection(t *testing.T) {
+	s := setup(t)
+	registry, dist := t.TempDir(), t.TempDir()
+	t.Setenv("BAZEL_REGISTRY", registry)
+	t.Setenv("BAZEL_DISTDIR", dist)
+	t.Setenv("FAZEL_BAZEL_TOOLS", "")
+	remote := httptest.NewServer(cache.Store{Dir: t.TempDir()}.Handler())
+	defer remote.Close()
+	addModule := func(name, version, deps string, files map[string]string) {
+		t.Helper()
+		dir := "modules/" + name + "/" + version + "/"
+		mod := fmt.Sprintf("module(name=%q,version=%q)\n%s", name, version, deps)
+		writeWorkspace(t, registry, map[string]string{dir + "MODULE.bazel": mod})
+		if files == nil {
+			return
+		} // A losing version needs metadata only.
+		filename := name + "-" + version + ".tar"
+		sum := writeArchive(t, dist, filename, files)
+		src := fmt.Sprintf(`{"url":"https://example.invalid/%s","integrity":"sha256-%s"}`, filename, base64.StdEncoding.EncodeToString(sum[:]))
+		writeWorkspace(t, registry, map[string]string{dir + "source.json": src})
+	}
+	addModule("common", "1.2", "", nil)
+	const commonDeps = `bazel_dep(name="unused",version="1",dev_dependency=True)`
+	addModule("common", "1.10", commonDeps, map[string]string{
+		"BUILD": `exports_files(["text"])`, "text": "v1.10\n",
+	})
+	addModule("bridge", "1", `bazel_dep(name="common",version="1.10",repo_name="shared")`, map[string]string{
+		"BUILD": `alias(name="via",actual="@shared//:text",visibility=["//visibility:public"])`,
+	})
+	build := func(local string, warm bool, want string) {
+		t.Helper()
+		dir := t.TempDir()
+		writeWorkspace(t, dir, map[string]string{
+			"MODULE.bazel": `module(name="demo")
+bazel_dep(name="common", version="1.2")
+bazel_dep(name="bridge", version="1")`,
+			"BUILD": `genrule(name="copy",srcs=["@common//:text","@bridge//:via"],outs=["out"],cmd="cat $(SRCS) > $@")`,
+		})
+		st := s.build(t, dir, local, "--remote-cache="+remote.URL, "--remote-upload", "//:copy")
+		data, err := os.ReadFile(filepath.Join(dir, "fazel-bin", "out"))
+		if err != nil || string(data) != want || st.Hit != warm || (st.Executed == 0) != warm {
+			t.Fatalf("expected %q warm=%v, got %q %+v: %v", want, warm, data, st, err)
+		}
+	}
+	build(t.TempDir(), false, "v1.10\n")
+	local := t.TempDir()
+	build(local, true, "v1.10\n")
+	addModule("common", "1.10", commonDeps, map[string]string{"BUILD": `exports_files(["text"])`, "text": "replacement\n"})
+	build(local, false, "replacement\n")
+}

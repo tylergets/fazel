@@ -17,6 +17,8 @@ type repositories map[string]*repository
 
 type repository struct {
 	Root             string            `json:",omitempty"`
+	Archive          *archiveSource    `json:",omitempty"`
+	archiveRoot      string            // local to this cache, never serialized
 	Build            map[string]string `json:",omitempty"`
 	Download, SHA256 string            `json:",omitempty"`
 }
@@ -48,6 +50,9 @@ func (repos repositories) sourcePath(name string) string {
 	}
 	if repo == "bazel_tools" {
 		return path.Join(os.Getenv("FAZEL_BAZEL_TOOLS"), rel)
+	}
+	if r.Archive != nil {
+		return path.Join(r.archiveRoot, rel)
 	}
 	if r.Download != "" && rel == "file/downloaded" {
 		if dist := os.Getenv("BAZEL_DISTDIR"); dist != "" {
@@ -128,8 +133,19 @@ func (a *analyzer) parseLabel(pkg, text string) (label, error) {
 // Defer extension execution until an imported repository is referenced.
 // use_extension and use_repo may precede bazel_dep and local_path_override.
 type extension struct {
-	file, symbol string
-	resolving    bool
+	*starlarkstruct.Struct
+	file, symbol    string
+	resolving       bool
+	tagged, ignored bool
+}
+
+// An extension's tags do not affect version selection. Keep unused language
+// extensions lazy, but reject tagged extensions if their repositories are used.
+func (e *extension) Attr(name string) (starlark.Value, error) {
+	return starlark.NewBuiltin(name, func(_ *starlark.Thread, _ *starlark.Builtin, _ starlark.Tuple, _ []starlark.Tuple) (starlark.Value, error) {
+		e.tagged = true
+		return starlark.None, nil
+	}), nil
 }
 
 type repoImport struct {
@@ -144,6 +160,8 @@ type resolver struct {
 	extensions map[string]bool
 	toolchains []string
 	selected   map[label]starlark.Value
+	versions   map[string]string
+	archives   map[string]*archiveSource
 }
 
 func (a *analyzer) resolver() (*resolver, error) {
@@ -162,16 +180,22 @@ func (a *analyzer) resolver() (*resolver, error) {
 		if err != nil {
 			return nil, err
 		}
-		return r, r.declarations("", filename, data)
+		a.graph.Modules[filename] = cache.Digest(data)
+		m := new(module)
+		if err := r.declarations(m, "", filename, data); err != nil {
+			return nil, err
+		}
+		return r, r.discover(m)
 	}
 	return nil, fmt.Errorf("missing MODULE.bazel or WORKSPACE")
 }
 
-func (r *resolver) declarations(repo, filename string, data []byte) error {
-	r.a.graph.Modules[filename] = cache.Digest(data)
+func (r *resolver) declarations(m *module, repo, filename string, data []byte) error {
 	imports := map[string]repoImport{}
-	r.imports[repo] = imports
-	extensions := map[starlark.Value]*extension{}
+	m.imports = imports
+	if repo == "" {
+		r.imports[""] = imports
+	}
 	add := func(alias string, imp repoImport) error {
 		_, exists := imports[alias]
 		if !validRepo(alias) || !validRepo(strings.TrimSuffix(imp.name, "~")) || exists {
@@ -183,12 +207,15 @@ func (r *resolver) declarations(repo, filename string, data []byte) error {
 	call := func(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 		unpack := func(params ...any) error { return starlark.UnpackArgs(fn.Name(), args, kwargs, params...) }
 		var name, version, alias, dir string
+		var dev bool
 		switch fn.Name() {
 		case "module", "workspace":
-			if err := unpack("name", &name, "version?", &version, "repo_name?", &alias); err != nil {
+			var constraints stringList
+			if err := unpack("name", &name, "version?", &version, "repo_name?", &alias, "compatibility_level?", &m.level, "bazel_compatibility?", &constraints); err != nil {
 				return nil, err
 			}
-			if repo != "" && repo != name+"~" {
+			m.name, m.version = name, version
+			if repo != "" && strings.TrimSuffix(repo, "~") != name {
 				return nil, fmt.Errorf("%s declares unexpected module %q", filename, name)
 			}
 			if alias == "" {
@@ -196,9 +223,16 @@ func (r *resolver) declarations(repo, filename string, data []byte) error {
 			}
 			imports[alias] = repoImport{name: repo}
 		case "bazel_dep":
-			if err := unpack("name", &name, "version?", &version, "repo_name?", &alias); err != nil {
+			if err := unpack("name", &name, "version?", &version, "repo_name?", &alias, "dev_dependency?", &dev); err != nil {
 				return nil, err
 			}
+			if dev && repo != "" {
+				return starlark.None, nil
+			}
+			if !validRepo(name) || version != "" && !validRepo(version) {
+				return nil, fmt.Errorf("invalid module %q version %q", name, version)
+			}
+			m.deps = append(m.deps, moduleID{name, version})
 			if alias == "" {
 				alias = name
 			}
@@ -223,18 +257,23 @@ func (r *resolver) declarations(repo, filename string, data []byte) error {
 			}
 			r.overrides[name] = dir
 		case "use_extension":
-			ext := new(extension)
-			if err := unpack("extension_bzl_file", &ext.file, "extension_name", &ext.symbol); err != nil {
+			ext := &extension{Struct: record("extension_proxy", nil)}
+			if err := unpack("extension_bzl_file", &ext.file, "extension_name", &ext.symbol, "dev_dependency?", &dev); err != nil {
 				return nil, err
 			}
-			handle := record("extension_proxy", nil)
-			extensions[handle] = ext
-			return handle, nil
+			ext.ignored = repo != "" && dev
+			return ext, nil
 		case "use_repo":
-			if len(args) == 0 || args[0].Type() != "struct" || extensions[args[0]] == nil {
+			var ext *extension
+			if len(args) != 0 {
+				ext, _ = args[0].(*extension)
+			}
+			if ext == nil {
 				return nil, fmt.Errorf("use_repo requires an extension proxy")
 			}
-			ext := extensions[args[0]]
+			if ext.ignored {
+				return starlark.None, nil
+			}
 			for _, arg := range args[1:] {
 				name, _ := starlark.AsString(arg)
 				if err := add(name, repoImport{name, ext}); err != nil {
@@ -249,7 +288,10 @@ func (r *resolver) declarations(repo, filename string, data []byte) error {
 				}
 			}
 		case "register_toolchains":
-			if repo != "" || len(kwargs) != 0 {
+			if repo != "" {
+				return starlark.None, nil
+			}
+			if len(kwargs) != 0 {
 				return nil, fmt.Errorf("expected root toolchain labels")
 			}
 			for _, v := range args {
@@ -259,18 +301,31 @@ func (r *resolver) declarations(repo, filename string, data []byte) error {
 				}
 				r.toolchains = append(r.toolchains, text)
 			}
+		case "single_version_override":
+			if repo == "" {
+				return nil, fmt.Errorf("single_version_override is not supported in the root module")
+			}
 		}
 		return starlark.None, nil
 	}
 	env := starlark.StringDict{}
 	names := []string{"workspace", "local_repository", "register_toolchains"}
 	if path.Base(filename) == "MODULE.bazel" {
-		names = []string{"module", "bazel_dep", "local_path_override", "use_extension", "use_repo", "register_toolchains"}
+		names = []string{"module", "bazel_dep", "local_path_override", "use_extension", "use_repo", "register_toolchains", "single_version_override"}
 	}
 	for _, name := range names {
 		env[name] = starlark.NewBuiltin(name, call)
 	}
-	_, err := starlark.ExecFile(&starlark.Thread{Name: filename}, filename, data, env)
+	thread := &starlark.Thread{Name: filename}
+	if path.Base(filename) != "MODULE.bazel" {
+		thread.Load = func(_ *starlark.Thread, text string) (starlark.StringDict, error) {
+			if text != "@bazel_tools//tools/build_defs/repo:http.bzl" {
+				return nil, fmt.Errorf("unsupported WORKSPACE load %s", text)
+			}
+			return starlark.StringDict{"http_archive": starlark.NewBuiltin("http_archive", r.httpArchive)}, nil
+		}
+	}
+	_, err := starlark.ExecFile(thread, filename, data, env)
 	return err
 }
 
@@ -298,21 +353,26 @@ func (r *resolver) resolve(from, alias string) (string, error) {
 	if name == "" || repos[name] != nil {
 		return name, nil
 	}
-	dir := r.overrides[name]
-	if dir == "" {
-		return "", fmt.Errorf("@%s requires a local_path_override", alias)
-	}
-	repos[name] = &repository{Root: dir}
-	if strings.HasSuffix(name, "~") {
-		filename := path.Join("external", name, "MODULE.bazel")
-		data, err := repos.readFile(filename)
-		if err != nil {
-			return "", err
-		}
-		if err := r.declarations(name, filename, data); err != nil {
-			return "", err
-		}
+	if dir := r.overrides[name]; dir != "" {
+		repos[name] = &repository{Root: dir}
 	} else {
+		source := r.archives[name]
+		if version := r.versions[name]; version != "" {
+			var err error
+			source, err = r.moduleSource(strings.TrimSuffix(name, "~"), version)
+			if err != nil {
+				return "", err
+			}
+		}
+		if source == nil {
+			return "", fmt.Errorf("no source for @%s", alias)
+		}
+		repos[name] = &repository{Archive: source}
+		if err := repos[name].materializeArchive(r.a.cacheDir); err != nil {
+			return "", fmt.Errorf("@%s: %w", alias, err)
+		}
+	}
+	if !strings.HasSuffix(name, "~") {
 		r.imports[name] = r.imports[""]
 	}
 	return name, nil
@@ -324,6 +384,9 @@ func (r *resolver) extend(from string, imp repoImport) (string, error) {
 		parent = "external/" + from
 	}
 	ext := imp.ext
+	if ext.tagged {
+		return "", fmt.Errorf("unsupported tags for extension %s", ext.symbol)
+	}
 	if ext.resolving {
 		return "", fmt.Errorf("repository cycle loading %s", ext.file)
 	}

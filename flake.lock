@@ -101,6 +101,23 @@
         "type": "github"
       }
     },
+    "re2Modules": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1693479302,
+        "narHash": "sha256-dCEkwjIs8ITVUZ4N0+qeGoShGNqKkdvJ88teyGKN6pg=",
+        "owner": "google",
+        "repo": "re2",
+        "rev": "930e6b21f89d2d8a1bfb69f81557abdf5eb213cc",
+        "type": "github"
+      },
+      "original": {
+        "owner": "google",
+        "ref": "2023-09-01",
+        "repo": "re2",
+        "type": "github"
+      }
+    },
     "registry": {
       "flake": false,
       "locked": {
@@ -126,6 +143,7 @@
         "flatbuffers": "flatbuffers",
         "nixpkgs": "nixpkgs",
         "re2": "re2",
+        "re2Modules": "re2Modules",
         "registry": "registry",
         "rulesNode": "rulesNode",
         "skylib": "skylib"

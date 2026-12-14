@@ -63,6 +63,10 @@ func run(args []string) error {
 	flags.IntVar(&opts.Jobs, "j", runtime.GOMAXPROCS(0), "maximum concurrent actions")
 	flags.StringVar(&opts.Mode, "compilation_mode", "fastbuild", "fastbuild, opt or dbg")
 	flags.StringVar(&opts.Mode, "c", "fastbuild", "fastbuild, opt or dbg")
+	flags.Func("cxxopt", "Pass an `OPTION` to C++ compilations (repeatable)", func(value string) error {
+		opts.Cxxopts = append(opts.Cxxopts, value)
+		return nil
+	})
 	flags.Parse(args[1:])
 	if flags.NArg() == 0 {
 		return fmt.Errorf("expected at least one target")

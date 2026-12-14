@@ -10,6 +10,7 @@ import (
 	"fazel/internal/cache"
 	"go.starlark.net/starlark"
 	"go.starlark.net/starlarkstruct"
+	"go.starlark.net/syntax"
 )
 
 type label struct{ pkg, name string }
@@ -122,13 +123,13 @@ func (a *analyzer) newLoader(pkg string) *loader {
 	return p
 }
 
-func (a *analyzer) evaluate(pkg, filename string, data []byte) (map[string]*rule, error) {
+func (a *analyzer) evaluate(pkg, filename string, data []byte) (map[string]*rule, map[string]bool, error) {
 	p := a.newLoader(pkg)
 	thread := p.thread(filename, pkg)
 	if _, err := starlark.ExecFile(thread, filename, data, p.env); err != nil {
-		return nil, fmt.Errorf("%s: %w", filename, err)
+		return nil, nil, fmt.Errorf("%s: %w", filename, err)
 	}
-	return p.rules, nil
+	return p.rules, p.conditions, nil
 }
 
 func (p *loader) thread(filename, pkg string) *starlark.Thread {
@@ -199,6 +200,15 @@ func (p *loader) declare(_ *starlark.Thread, fn *starlark.Builtin, args starlark
 	if len(args) != 0 {
 		return nil, fmt.Errorf("%s requires named arguments", fn.Name())
 	}
+	for _, pair := range kwargs {
+		if expr, ok := pair[1].(*selectExpr); ok {
+			value, err := expr.resolve(p)
+			if err != nil {
+				return nil, err
+			}
+			pair[1] = value
+		}
+	}
 	r := &rule{kind: fn.Name()}
 	var bash, size, timeout, message string
 	var testonly, bindir starlark.Value
@@ -213,7 +223,7 @@ func (p *loader) declare(_ *starlark.Thread, fn *starlark.Builtin, args starlark
 	case "alias":
 		params = append(params, "actual", &r.actual)
 	case "test_suite":
-		params = append(params, "tests", &r.tests)
+		params = append(params, "tests?", &r.tests)
 	case "sh_library", "sh_binary", "sh_test":
 		params = append(params, "deps?", &r.shDeps)
 	case "cc_library", "cc_binary", "cc_test":
@@ -224,7 +234,9 @@ func (p *loader) declare(_ *starlark.Thread, fn *starlark.Builtin, args starlark
 		params = append(params, "srcs?", &r.srcs)
 	}
 	if r.isTest() {
-		params = append(params, "size?", &size, "timeout?", &timeout)
+		var flaky, shards starlark.Value
+		var env *starlark.Dict
+		params = append(params, "size?", &size, "timeout?", &timeout, "flaky?", &flaky, "shard_count?", &shards, "env?", &env)
 	}
 	params = append(params, "visibility??", &r.visibility, "tags?", &r.tags, "data?", &r.data, "testonly?", &testonly, "features?", &features)
 	if err := starlark.UnpackArgs(fn.Name(), args, kwargs, params...); err != nil {
@@ -257,7 +269,7 @@ func (p *loader) declare(_ *starlark.Thread, fn *starlark.Builtin, args starlark
 
 func checkFeatures(features []string) error {
 	for _, feature := range features {
-		if feature != "-layering_check" && feature != "-parse_headers" {
+		if feature != "-layering_check" && feature != "-parse_headers" && feature != "parse_headers" {
 			return fmt.Errorf("unsupported feature %q", feature)
 		}
 	}
@@ -272,7 +284,76 @@ func (p *loader) add(name string, r *rule) error {
 	return nil
 }
 
-func (p *loader) builtin(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+// Skylib's config_setting_group macro lowers OR/AND to chains of aliases.
+// Follow the chosen branch, including aliases in other packages.
+func (p *loader) condition(l label) (bool, error) {
+	var seen map[label]bool
+	for {
+		conditions, rules := p.conditions, p.rules
+		if l.pkg != p.pkg {
+			f, err := p.a.load(l.pkg)
+			if err != nil {
+				return false, err
+			}
+			conditions, rules = f.conditions, f.rules
+		}
+		if match, ok := conditions[l.name]; ok {
+			return match, nil
+		}
+		r := rules[l.name]
+		if r == nil || r.kind != "alias" || seen[l] {
+			return false, fmt.Errorf("unknown or cyclic select condition %s", l)
+		}
+		if seen == nil {
+			seen = map[label]bool{}
+		}
+		seen[l] = true
+		next, err := p.a.parseLabel(l.pkg, r.actual)
+		if err != nil {
+			return false, err
+		}
+		l = next
+	}
+}
+
+// A .bzl file may export a select whose conditions are defined later, by
+// the consuming BUILD file. Preserve concatenation until the rule uses it.
+type selectExpr struct {
+	*starlarkstruct.Struct
+	choices     *starlark.Dict
+	message     string
+	left, right starlark.Value
+}
+
+func (e *selectExpr) Binary(op syntax.Token, other starlark.Value, side starlark.Side) (starlark.Value, error) {
+	if op != syntax.PLUS {
+		return nil, nil
+	}
+	out := &selectExpr{Struct: record("select", nil), left: e, right: other}
+	if side == starlark.Right {
+		out.left, out.right = out.right, out.left
+	}
+	return out, nil
+}
+
+func (e *selectExpr) resolve(p *loader) (starlark.Value, error) {
+	if e.choices != nil {
+		return p.choose(e.choices, e.message)
+	}
+	values := [2]starlark.Value{e.left, e.right}
+	for i, v := range values {
+		if expr, ok := v.(*selectExpr); ok {
+			value, err := expr.resolve(p)
+			if err != nil {
+				return nil, err
+			}
+			values[i] = value
+		}
+	}
+	return starlark.Binary(syntax.PLUS, values[0], values[1])
+}
+
+func (p *loader) builtin(thread *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 	unpack := func(params ...any) error { return starlark.UnpackArgs(fn.Name(), args, kwargs, params...) }
 	switch fn.Name() {
 	case "package":
@@ -323,6 +404,8 @@ func (p *loader) builtin(_ *starlark.Thread, fn *starlark.Builtin, args starlark
 					match = match && value == "gcc"
 				case "compilation_mode":
 					match = match && value == p.a.opts.Mode
+				case "define":
+					match = false // no --define values in the default configuration
 				default:
 					return nil, fmt.Errorf("unsupported configuration %q", key)
 				}
@@ -338,41 +421,10 @@ func (p *loader) builtin(_ *starlark.Thread, fn *starlark.Builtin, args starlark
 		if err := unpack("choices", &choices, "no_match_error?", &msg); err != nil {
 			return nil, err
 		}
-		var fallback, selected starlark.Value
-		for _, item := range choices.Items() {
-			key, ok := starlark.AsString(item[0])
-			if !ok {
-				return nil, fmt.Errorf("invalid select key")
-			}
-			if key == "//conditions:default" {
-				fallback = item[1]
-				continue
-			}
-			match := platformMatches(key)
-			if !strings.HasPrefix(key, "@platforms//") {
-				l, err := p.a.parseLabel(p.pkg, key)
-				if err != nil {
-					return nil, err
-				}
-				match, ok = p.conditions[l.name]
-				if !ok || l.pkg != p.pkg {
-					return nil, fmt.Errorf("unknown condition %s", key)
-				}
-			}
-			if match {
-				if selected != nil {
-					return nil, fmt.Errorf("ambiguous select")
-				}
-				selected = item[1]
-			}
+		if strings.HasSuffix(thread.Name, ".bzl") {
+			return &selectExpr{Struct: record("select", nil), choices: choices, message: msg}, nil
 		}
-		if selected != nil {
-			return selected, nil
-		}
-		if fallback == nil {
-			return nil, fmt.Errorf("no matching select condition: %s", msg)
-		}
-		return fallback, nil
+		return p.choose(choices, msg)
 	case "glob":
 		g := globRecord{Pkg: p.pkg}
 		allowEmpty := true
@@ -399,6 +451,44 @@ func (p *loader) builtin(_ *starlark.Thread, fn *starlark.Builtin, args starlark
 		return starlark.NewList(list), nil
 	}
 	return starlark.None, nil
+}
+
+func (p *loader) choose(choices *starlark.Dict, msg string) (starlark.Value, error) {
+	var fallback, selected starlark.Value
+	for _, item := range choices.Items() {
+		key, ok := starlark.AsString(item[0])
+		if !ok {
+			return nil, fmt.Errorf("invalid select key")
+		}
+		if key == "//conditions:default" {
+			fallback = item[1]
+			continue
+		}
+		match := platformMatches(key)
+		if !strings.HasPrefix(key, "@platforms//") {
+			l, err := p.a.parseLabel(p.pkg, key)
+			if err != nil {
+				return nil, err
+			}
+			match, err = p.condition(l)
+			if err != nil {
+				return nil, err
+			}
+		}
+		if match {
+			if selected != nil {
+				return nil, fmt.Errorf("ambiguous select")
+			}
+			selected = item[1]
+		}
+	}
+	if selected != nil {
+		return selected, nil
+	}
+	if fallback == nil {
+		return nil, fmt.Errorf("no matching select condition: %s", msg)
+	}
+	return fallback, nil
 }
 
 func platformMatches(key string) bool {

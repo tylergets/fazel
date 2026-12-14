@@ -2,6 +2,7 @@
   description = "Fazel and its Bazel compatibility suite";
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/f13cc2263db2091fb4650f8029eb334455cbde33";
   inputs.re2 = { url = "github:google/re2/2022-06-01"; flake = false; };
+  inputs.re2Modules = { url = "github:google/re2/2023-09-01"; flake = false; };
   inputs.brotli = { url = "github:google/brotli/v1.1.0"; flake = false; };
   inputs.flatbuffers = { url = "github:google/flatbuffers/v1.11.0"; flake = false; };
   inputs.skylib = { url = "github:bazelbuild/bazel-skylib/1.4.2"; flake = false; };
@@ -10,12 +11,12 @@
   inputs.examples = { url = "github:bazelbuild/examples/c511c5d8659148c4d6ef715f24864c90cc25a6ab"; flake = false; };
   inputs.registry = { url = "github:bazelbuild/bazel-central-registry/66563c56467079a633e77cb46b17513dd9152f08"; flake = false; };
 
-  outputs = { nixpkgs, re2, brotli, flatbuffers, skylib, bazelSrc, rulesNode, examples, registry, ... }:
+  outputs = { nixpkgs, re2, re2Modules, brotli, flatbuffers, skylib, bazelSrc, rulesNode, examples, registry, ... }:
     let
       system = "x86_64-linux";
       pkgs = import nixpkgs { inherit system; };
       tools = with pkgs; [ bash coreutils python3 nodejs ruby stdenv.cc binutils gnused gnugrep gawk findutils ];
-      testTools = with pkgs; [ bazel git ] ++ tools;
+      testTools = with pkgs; [ bazel git patch ] ++ tools;
       toolPath = pkgs.lib.makeBinPath tools;
       # Nixpkgs rewrites the shebang in Bazel-generated shell scripts to
       # this Bash wrapper. Depend on the wrapper, not the Bazel executable.
@@ -47,9 +48,12 @@
       ] ++ map moduleArchive [
         "platforms/0.0.9" "rules_python/0.22.1" "rules_java/7.6.5"
         "apple_support/1.5.0" "bazel_features/1.11.0" "rules_license/0.0.7"
+        "abseil-cpp/20230802.0" "googletest/1.14.0" "rules_python/0.25.0"
+        "rules_foreign_cc/0.9.0"
       ]);
       bazelTools = pkgs.runCommand "fazel-bazel-tools" {} ''
         mkdir -p "$out/tools"
+        cp ${bazelSrc}/src/MODULE.tools "$out/MODULE.bazel"
         cp -R ${bazelSrc}/tools/sh "$out/tools/"
       '';
       # Isolate packages whose parent workspaces register unrelated SDKs.
@@ -71,6 +75,7 @@
         FAZEL_TOOL_PATH = toolPath;
         FAZEL_SCRIPT_SHELL = "${scriptBash}/bin/bash";
         RE2_SRC = "${re2}";
+        MODULE_RE2_SRC = "${re2Modules}";
         BROTLI_SRC = "${brotli}";
         FLATBUFFERS_SRC = packageTree "flatbuffers-generator" flatbuffers [ "BUILD" "build_defs.bzl" "include" "src" "tests" "grpc" ];
         SKYLIB_SRC = packageTree "skylib-template" skylib [ "lib" "rules" "tests/expand_template" ];
@@ -100,6 +105,7 @@
         '';
         postInstall = ''
           wrapProgram "$out/bin/fazel" --set FAZEL_TOOL_PATH "${toolPath}" \
+            --prefix PATH : "${pkgs.patch}/bin" \
             --set FAZEL_SCRIPT_SHELL "${env.FAZEL_SCRIPT_SHELL}" \
             --set FAZEL_BAZEL_TOOLS "${bazelTools}"
         '';

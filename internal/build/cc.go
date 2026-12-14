@@ -10,6 +10,8 @@ import (
 )
 
 type ccAttrs struct {
+	textual                                                      stringList
+	alwayslink                                                   starlark.Value
 	hdrs, deps, copts, linkopts, includes, defines, localDefines stringList
 	strip                                                        string
 	linkstatic                                                   starlark.Value
@@ -18,12 +20,14 @@ type ccAttrs struct {
 func (c *ccAttrs) params() []any {
 	return []any{"hdrs?", &c.hdrs, "deps?", &c.deps, "copts?", &c.copts, "linkopts?", &c.linkopts,
 		"includes?", &c.includes, "defines?", &c.defines, "local_defines?", &c.localDefines,
-		"strip_include_prefix?", &c.strip, "linkstatic?", &c.linkstatic}
+		"strip_include_prefix?", &c.strip, "linkstatic?", &c.linkstatic,
+		"textual_hdrs?", &c.textual, "alwayslink?", &c.alwayslink}
 }
 
 // Keep the dependency DAG rather than copying the full link closure into
 // every library. Consumers propagate only compilation inputs, not sources.
 type ccInfo struct {
+	alwayslink                        bool
 	headers, flags, objects, linkopts []string
 	deps                              []*ccInfo
 	outputs                           []action
@@ -53,6 +57,7 @@ func (a *analyzer) compile(l label, r *rule, srcs, hdrs, runtimeFiles []string) 
 	binPrefix := a.opts.binPrefix()
 	opts := r.cc
 	info := &ccInfo{headers: hdrs, linkopts: opts.linkopts}
+	info.alwayslink = opts.alwayslink != nil && bool(opts.alwayslink.Truth())
 	repo, _ := splitRepository(l.pkg)
 	if repo != "" {
 		root := "external/" + repo
@@ -135,6 +140,9 @@ func (a *analyzer) compile(l label, r *rule, srcs, hdrs, runtimeFiles []string) 
 		for _, d := range opts.localDefines {
 			args = append(args, "-D"+d)
 		}
+		if ext := path.Ext(src); ext != ".c" && ext != ".s" && ext != ".S" {
+			args = append(args, a.opts.Cxxopts...)
+		}
 		args = append(args, opts.copts...)
 		var depfile string
 		if len(info.headers) > 0 && path.Ext(src) != ".s" && path.Ext(src) != ".S" {
@@ -159,7 +167,11 @@ func (a *analyzer) compile(l label, r *rule, srcs, hdrs, runtimeFiles []string) 
 				args := append([]string{"ar", "rcsD", name}, objects...)
 				info.outputs = append(info.outputs, action{Inputs: objects, Outputs: []string{name}, Args: args})
 			}
-			archive(base+".a", info.objects)
+			suffix := ".a"
+			if info.alwayslink {
+				suffix = ".lo"
+			}
+			archive(base+suffix, info.objects)
 			// Optimized executables use non-PIC objects. Only compile a
 			// second variant if the standalone library is requested.
 			pic := *info
@@ -170,7 +182,7 @@ func (a *analyzer) compile(l label, r *rule, srcs, hdrs, runtimeFiles []string) 
 					info.outputs = append(info.outputs, build)
 					pic.objects = append(pic.objects, build.Outputs[0])
 				}
-				archive(base+".pic.a", pic.objects)
+				archive(base+".pic"+suffix, pic.objects)
 			}
 			if opts.linkstatic == nil || !opts.linkstatic.Truth() {
 				shared := base + ".so"
@@ -209,6 +221,10 @@ func (a *analyzer) link(bin string, info *ccInfo, shared bool) action {
 			continue
 		}
 		objects = append(objects, dep.objects...)
+		if dep.alwayslink {
+			args = append(args, dep.objects...)
+			continue
+		}
 		args = append(args, "-Wl,--start-lib")
 		args = append(args, dep.objects...)
 		args = append(args, "-Wl,--end-lib")

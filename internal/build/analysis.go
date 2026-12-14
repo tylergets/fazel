@@ -31,6 +31,7 @@ type graph struct {
 	Workspace    string            `json:",omitempty"`
 	Repositories repositories      `json:",omitempty"`
 	RepoEnv      map[string]string `json:",omitempty"`
+	Registry     map[string]string `json:",omitempty"`
 	Packages     map[string]string // empty digest means a checked non-package directory
 	Modules      map[string]string
 	Globs        []globRecord
@@ -41,6 +42,8 @@ type graph struct {
 }
 
 type packageFile struct {
+	conditions   map[string]bool
+	loading      bool
 	name, digest string
 	data         []byte
 	rules        map[string]*rule
@@ -80,6 +83,7 @@ func (a *analyzer) materializeFiles(producers map[string]*action, files []string
 }
 
 type analyzer struct {
+	cacheDir string
 	repos    *resolver
 	files    map[string]*packageFile
 	listings map[string][]fs.DirEntry
@@ -118,6 +122,25 @@ func (a *analyzer) matches(g graph) bool {
 		}
 	}
 	if g.Repositories != nil {
+		if len(g.Registry) != 0 {
+			_, builtin := g.Modules["external/bazel_tools/MODULE.bazel"]
+			if builtin != (os.Getenv("FAZEL_BAZEL_TOOLS") != "") {
+				return false
+			}
+		}
+		for name, digest := range g.Registry {
+			data, err := registryFile(name)
+			if err != nil || cache.Digest(data) != digest {
+				return false
+			}
+		}
+		for _, repo := range g.Repositories {
+			if repo.Archive != nil {
+				if err := repo.materializeArchive(a.cacheDir); err != nil {
+					return false
+				}
+			}
+		}
 		// Check the old mappings independently. A changed override must not
 		// leave cached package contents behind for the subsequent analysis.
 		a = &analyzer{graph: g, files: make(map[string]*packageFile)}
@@ -213,14 +236,18 @@ func (a *analyzer) roots(targets []string) ([]label, error) {
 
 func analyze(targets []string, store cache.Store, stats *Stats, opts Options) (graph, error) {
 	a := analyzer{
-		files: make(map[string]*packageFile), done: make(map[label]target), active: make(map[label]bool), opts: opts,
+		cacheDir: store.Dir,
+		files:    make(map[string]*packageFile), done: make(map[label]target), active: make(map[label]bool), opts: opts,
 		graph: graph{Packages: make(map[string]string), Modules: make(map[string]string)},
 	}
 	roots, err := a.roots(targets)
 	if err != nil {
 		return graph{}, err
 	}
-	keyParts := []string{"graph-v10", opts.Mode, opts.Command, os.Getenv("FAZEL_SCRIPT_SHELL")}
+	keyParts := []string{"graph-v11", opts.Mode, opts.Command, os.Getenv("FAZEL_SCRIPT_SHELL")}
+	if len(opts.Cxxopts) > 0 {
+		keyParts = append(keyParts, cache.Key("cxxopt", opts.Cxxopts))
+	}
 	for _, l := range roots {
 		f, err := a.lookup(l.pkg)
 		if err != nil {
@@ -294,7 +321,12 @@ func (a *analyzer) load(pkg string) (*packageFile, error) {
 		return nil, fmt.Errorf("no BUILD file for //%s", pkg)
 	}
 	if f.rules == nil {
-		f.rules, err = a.evaluate(pkg, f.name, f.data)
+		if f.loading {
+			return nil, fmt.Errorf("package configuration cycle at //%s", pkg)
+		}
+		f.loading = true
+		f.rules, f.conditions, err = a.evaluate(pkg, f.name, f.data)
+		f.loading = false
 		if err != nil {
 			return nil, err
 		}
@@ -419,6 +451,14 @@ func (a *analyzer) resolveRule(l label, r *rule) (target, error) {
 	}
 	if r.kind == "test_suite" {
 		var t target
+		if len(r.tests) == 0 {
+			for name, child := range a.files[l.pkg].rules {
+				if child.name == name && strings.HasSuffix(child.kind, "_test") && !slices.Contains(child.tags, "manual") {
+					r.tests = append(r.tests, name)
+				}
+			}
+			slices.Sort(r.tests)
+		}
 		for _, text := range r.tests {
 			test, err := a.parseLabel(l.pkg, text)
 			if err != nil {
@@ -451,7 +491,7 @@ func (a *analyzer) resolveRule(l label, r *rule) (target, error) {
 		a.graph.Actions = append(a.graph.Actions, action{Inputs: srcs, Outputs: []string{out}, Args: []string{"cp", srcs[0], out}})
 		return target{files: []string{out}, programs: []string{out}, runfiles: unique(append(runtimeFiles, srcs...))}, nil
 	case "cc_binary", "cc_library", "cc_test":
-		hdrs, err := get(r.cc.hdrs, false)
+		hdrs, err := get(append(r.cc.hdrs, r.cc.textual...), false)
 		if err != nil {
 			return target{}, err
 		}

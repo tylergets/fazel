@@ -15,6 +15,7 @@ import (
 )
 
 type Options struct {
+	Cxxopts                          []string
 	Command, Strategy, Cleanup, Mode string
 	Jobs                             int
 	Args                             []string
