@@ -90,7 +90,7 @@ func (r *resolver) repositoryRule(prefix string, p *loader) builtinFunc {
 				return nil, fmt.Errorf("repository rule %s cannot be called from a BUILD file", fn.Name())
 			}
 			from, _ := caller.Local("package").(string)
-			values, err := r.repoAttributes(from, fn.Name(), schema, args, kwargs, true)
+			values, err := r.repoAttributes(from, fn.Name(), schema, args, kwargs, prefix)
 			if err != nil {
 				return nil, err
 			}
@@ -114,7 +114,6 @@ func (r *resolver) repositoryRule(prefix string, p *loader) builtinFunc {
 					"file":                 starlark.NewBuiltin("file", work.file),
 					"template":             starlark.NewBuiltin("template", work.template),
 					"delete":               starlark.NewBuiltin("delete", work.delete),
-					"download":             starlark.NewBuiltin("download", work.download),
 					"download_and_extract": starlark.NewBuiltin("download_and_extract", work.downloadAndExtract),
 					"repo_metadata":        starlark.NewBuiltin("repo_metadata", repoMetadata),
 				}

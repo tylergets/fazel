@@ -82,26 +82,7 @@ func firstURL(v starlark.Value) (string, error) {
 
 // Resolve only pinned files. npm uses SHA-512 SRI;
 // also record a SHA-256 digest for local reconstruction and action keys.
-func (w *repoWork) download(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
-	var urls, target starlark.Value
-	var digest, integrity, canonical string
-	var executable bool
-	var auth, headers *starlark.Dict
-	if len(args) > 4 {
-		return nil, fmt.Errorf("download supports at most four positional arguments")
-	}
-	if err := starlark.UnpackArgs(fn.Name(), args, kwargs, "url", &urls, "output", &target,
-		"sha256?", &digest, "executable?", &executable, "auth?", &auth, "headers?", &headers, "canonical_id?", &canonical, "integrity?", &integrity); err != nil {
-		return nil, err
-	}
-	raw, err := firstURL(urls)
-	if err != nil {
-		return nil, err
-	}
-	output, err := w.relativePath(target)
-	if err != nil {
-		return nil, err
-	}
+func (w *repoWork) pinnedDownload(raw, output, digest, integrity string, executable, public, block bool) (func() (starlark.Value, error), error) {
 	u, err := url.Parse(raw)
 	if err != nil {
 		return nil, fmt.Errorf("invalid download URL for %s", output)
@@ -119,16 +100,23 @@ func (w *repoWork) download(_ *starlark.Thread, fn *starlark.Builtin, args starl
 		}
 	}
 	pin := &downloadedFile{File: filename, SHA256: digest, NPM: npmURL(raw)}
-	if (auth == nil || auth.Len() == 0) && (headers == nil || headers.Len() == 0) {
+	if public {
 		pin.Release = releaseURL(raw)
 	}
 	if pin.NPM != "" || pin.Release != "" {
 		pin.Integrity = integrity
 	}
-	source, err := w.a.downloadPath(pin)
-	if err != nil {
-		return nil, err
-	}
+	fetch := startDownload(w, block, func() (string, error) { return w.a.downloadPath(pin) })
+	return func() (starlark.Value, error) {
+		source, err := fetch()
+		if err != nil {
+			return nil, err
+		}
+		return w.copyDownload(source, output, pin, integrity, algorithm, want, executable)
+	}, nil
+}
+
+func (w *repoWork) copyDownload(source, output string, pin *downloadedFile, integrity string, algorithm crypto.Hash, want []byte, executable bool) (starlark.Value, error) {
 	src, err := os.Open(source)
 	if err != nil {
 		return nil, err
@@ -158,14 +146,17 @@ func (w *repoWork) download(_ *starlark.Thread, fn *starlark.Builtin, args starl
 	_, err = io.Copy(io.MultiWriter(writers...), src)
 	closeErr := dest.Close()
 	if err != nil {
+		w.root.Remove(output)
 		return nil, err
 	}
 	if closeErr != nil {
+		w.root.Remove(output)
 		return nil, closeErr
 	}
 	sum := hex.EncodeToString(h.Sum(nil))
-	if digest != "" && !strings.EqualFold(digest, sum) || integrity != "" && !bytes.Equal(want, sri.Sum(nil)) {
-		return nil, fmt.Errorf("download checksum mismatch for %s", filename)
+	if pin.SHA256 != "" && !strings.EqualFold(pin.SHA256, sum) || integrity != "" && !bytes.Equal(want, sri.Sum(nil)) {
+		w.root.Remove(output)
+		return nil, fmt.Errorf("download checksum mismatch for %s", pin.File)
 	}
 	if w.downloads == nil {
 		w.downloads = map[string]*downloadedFile{}

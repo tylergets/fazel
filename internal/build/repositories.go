@@ -2,14 +2,17 @@ package build
 
 import (
 	"cmp"
+	"encoding/json"
 	"fmt"
 	"maps"
 	"os"
 	"path"
 	"slices"
 	"strings"
+	"sync"
 
 	"fazel/internal/cache"
+	starlarkjson "go.starlark.net/lib/json"
 	"go.starlark.net/starlark"
 	"go.starlark.net/starlarkstruct"
 )
@@ -338,6 +341,7 @@ type resolver struct {
 	overrides  map[string]string
 	single     map[string]versionOverride
 	extensions map[string]bool
+	facts      map[string]json.RawMessage
 	versions   map[string]string
 	archives   map[string]*archiveSource
 	separator  string
@@ -853,19 +857,80 @@ func (r *resolver) invokeExtension(p *loader, l label, ext *extension, mod starl
 		}
 	}
 	defer work.close()
+	thread := p.thread(ext.symbol, l.pkg)
 	fields["extension_metadata"] = starlark.NewBuiltin("extension_metadata", func(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 		// Metadata guides Bazel's lockfile writer. Fazel tracks extension
 		// inputs and generated files directly in its analysis cache.
 		var reproducible bool
-		var deps, devDeps starlark.Value
-		if err := starlark.UnpackArgs(fn.Name(), args, kwargs, "reproducible?", &reproducible, "root_module_direct_deps?", &deps, "root_module_direct_dev_deps?", &devDeps); err != nil {
+		var deps, devDeps, facts starlark.Value
+		if err := starlark.UnpackArgs(fn.Name(), args, kwargs, "reproducible?", &reproducible, "root_module_direct_deps?", &deps, "root_module_direct_dev_deps?", &devDeps, "facts?", &facts); err != nil {
 			return nil, err
 		}
 		return record("extension_metadata", nil), nil
 	})
-	ctx := work.context("module_ctx", fields)
-	_, err = starlark.Call(p.thread(ext.symbol, l.pkg), impl.(starlark.Callable), starlark.Tuple{ctx}, nil)
+	ctx := &moduleContext{Struct: work.context("module_ctx", fields)}
+	ctx.facts = sync.OnceValues(func() (starlark.Value, error) {
+		return work.extensionFacts(thread, l, ext.symbol)
+	})
+	_, err = starlark.Call(thread, impl.(starlark.Callable), starlark.Tuple{ctx}, nil)
 	return err
+}
+
+// Extensions that don't request facts shouldn't depend on a lockfile, or
+// pay for a second remote graph lookup just to check that it's absent.
+type moduleContext struct {
+	*starlarkstruct.Struct
+	facts func() (starlark.Value, error)
+}
+
+func (c *moduleContext) AttrNames() []string { return append(c.Struct.AttrNames(), "facts") }
+
+func (c *moduleContext) Attr(name string) (starlark.Value, error) {
+	if name == "facts" {
+		return c.facts()
+	}
+	return c.Struct.Attr(name)
+}
+
+// Only decode the facts for the extension being evaluated. The lockfile can
+// also contain large repository specifications for unrelated languages.
+func (w *repoWork) extensionFacts(thread *starlark.Thread, l label, symbol string) (starlark.Value, error) {
+	const file = "MODULE.bazel.lock"
+	if w.facts == nil {
+		w.facts = map[string]json.RawMessage{}
+		data, err := os.ReadFile(file)
+		switch {
+		case os.IsNotExist(err):
+			w.trackSource(file, "")
+		case err != nil:
+			return nil, err
+		default:
+			var lock struct{ Facts map[string]json.RawMessage }
+			if err := json.Unmarshal(data, &lock); err != nil {
+				return nil, fmt.Errorf("%s: %w", file, err)
+			}
+			if lock.Facts != nil {
+				w.facts = lock.Facts
+			}
+			w.trackSource(file, cache.Digest(data))
+		}
+	}
+	repo, pkg := splitRepository(l.pkg)
+	key := label{pkg, l.name}.String() + "%" + symbol
+	if repo != "" {
+		// Bazel introduced facts after switching canonical names to '+'.
+		key = "@@" + strings.ReplaceAll(repo, "~", "+") + key
+	}
+	var facts starlark.Value = starlark.NewDict(0)
+	if raw := w.facts[key]; raw != nil {
+		var err error
+		facts, err = starlark.Call(thread, starlarkjson.Module.Members["decode"], starlark.Tuple{starlark.String(raw)}, nil)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %s: %w", file, key, err)
+		}
+	}
+	facts.Freeze()
+	return facts, nil
 }
 
 func moduleExtension(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {

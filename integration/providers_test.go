@@ -65,7 +65,8 @@ func TestConfiguredOutputGroup(t *testing.T) {
 		t.Fatal(err)
 	}
 	files := map[string]string{
-		"MODULE.bazel": string(module) + "\n" + `register_toolchains("//:optimized", "//:fallback")`,
+		"MODULE.bazel":    string(module) + "\n" + `register_toolchains("//tools/...", "//:fallback")`,
+		"tools/opt/BUILD": `toolchain(name = "optimized", toolchain_type = "//:compat", toolchain = "//:fast", target_settings = ["//:opt"])`,
 		"defs.bzl": `def _impl(ctx):
     return [platform_common.ToolchainInfo(mode = ctx.label.name)]
 tool = rule(implementation = _impl)
@@ -88,12 +89,12 @@ manifest = rule(implementation = _manifest, attrs = {
 def export_index():
     native.filegroup(name = "index", srcs = [Label("//:manifest")], output_group = "index")`,
 		"BUILD": `load(":defs.bzl", "export_index", "manifest", "tool")
+package(default_visibility = ["//visibility:public"])
 toolchain_type(name = "type")
 alias(name = "compat", actual = ":type")
 tool(name = "fast")
 tool(name = "normal")
 config_setting(name = "opt", values = {"compilation_mode": "opt"})
-toolchain(name = "optimized", toolchain_type = ":compat", toolchain = ":fast", target_settings = [":opt"])
 toolchain(name = "fallback", toolchain_type = ":type", toolchain = ":normal")
 constraint_setting(name = "flavor", default_constraint_value = ":base")
 constraint_value(name = "base", constraint_setting = ":flavor")
@@ -114,6 +115,18 @@ export_index()`,
 		s.build(t, dir, local, args...)
 		p := project{name: "named output group", count: 1}
 		compareProducts(t, p.products(t, filepath.Join(ref, "bazel-bin")), p.products(t, filepath.Join(dir, "fazel-bin")))
+		if mode == "fastbuild" {
+			// Adding a package changes registration without editing any
+			// existing analysis input. The fallback must stop winning.
+			extra := map[string]string{"tools/early/nested/BUILD": `toolchain(name = "new", toolchain_type = "//:type", toolchain = "//:fast")`}
+			writeWorkspace(t, dir, extra)
+			writeWorkspace(t, ref, extra)
+			run(t, ref, os.Getenv("BAZEL_9"), bazel9Args(t.TempDir(), "build", args...)...)
+			if st := s.build(t, dir, local, args...); st.Hit || st.Executed != 1 {
+				t.Fatalf("new registered toolchain: %+v", st)
+			}
+			compareProducts(t, p.products(t, filepath.Join(ref, "bazel-bin")), p.products(t, filepath.Join(dir, "fazel-bin")))
+		}
 	}
 }
 

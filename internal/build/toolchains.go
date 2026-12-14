@@ -3,6 +3,7 @@ package build
 import (
 	"fmt"
 	"os"
+	"path"
 	"slices"
 	"strings"
 
@@ -297,16 +298,74 @@ func (a *analyzer) findToolchain(r *resolver, want label) (starlark.Value, error
 }
 
 func (a *analyzer) registeredToolchain(parent, text string, want label) (starlark.Value, error) {
+	if strings.HasSuffix(text, "/...") {
+		base := strings.TrimSuffix(text, "...")
+		if !strings.HasSuffix(base, "//") {
+			base = strings.TrimSuffix(base, "/")
+		}
+		l, err := a.parseLabel(parent, base+":all")
+		if err != nil {
+			return nil, err
+		}
+		packages, err := a.toolchainPackages(l.pkg)
+		if err != nil {
+			return nil, err
+		}
+		for _, pkg := range packages {
+			selected, err := a.registeredPackage(label{pkg, "all"}, text, want, true)
+			if err != nil || selected != nil {
+				return selected, err
+			}
+		}
+		return nil, nil
+	}
 	l, err := a.parseLabel(parent, text)
 	if err != nil {
 		return nil, err
 	}
+	return a.registeredPackage(l, text, want, false)
+}
+
+// Generated toolchain hubs often have no root BUILD. Inspect the recipe
+// directly so registration alone never stages the SDKs they describe.
+func (a *analyzer) toolchainPackages(pkg string) ([]string, error) {
+	repo, rel := splitRepository(pkg)
+	if r := a.graph.Repositories[repo]; r != nil && r.Generated != nil {
+		var packages []string
+		for file := range r.Generated {
+			if path.Base(file) != "BUILD" && path.Base(file) != "BUILD.bazel" {
+				continue
+			}
+			dir := path.Dir(file)
+			if rel == "" || dir == rel || strings.HasPrefix(dir, rel+"/") {
+				packages = append(packages, path.Join("external", repo, dir))
+			}
+		}
+		slices.Sort(packages)
+		return slices.Compact(packages), nil
+	}
+	base := path.Clean(pkg)
+	if packages, ok := a.graph.ToolchainPackages[base]; ok {
+		return packages, nil
+	}
+	packages, err := a.base.discover(base)
+	if err != nil {
+		return nil, err
+	}
+	if a.graph.ToolchainPackages == nil {
+		a.graph.ToolchainPackages = make(map[string][]string)
+	}
+	a.graph.ToolchainPackages[base] = packages
+	return packages, nil
+}
+
+func (a *analyzer) registeredPackage(l label, text string, want label, recursive bool) (starlark.Value, error) {
 	f, err := a.load(l.pkg)
 	if err != nil {
 		return nil, err
 	}
 	names := []string{l.name}
-	if l.name == "all" && f.rules[l.name] == nil {
+	if recursive || l.name == "all" && f.rules[l.name] == nil {
 		names = nil
 		for name, rule := range f.rules {
 			if rule.kind == "toolchain" && name == rule.name {

@@ -11,10 +11,12 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"time"
 
 	"fazel/internal/cache"
 	"go.starlark.net/starlark"
+	"go.starlark.net/starlarkstruct"
 )
 
 // Each extension and repository implementation has a private working
@@ -29,7 +31,10 @@ type repoWork struct {
 	sources       map[string]repoSource
 	inputs        repoInputs
 	dynamicInputs bool
+	module        bool
 	endStatus     func()
+	transfers     sync.WaitGroup
+	slots         chan struct{}
 }
 
 func (w *repoWork) open() error {
@@ -58,6 +63,7 @@ func (w *repoWork) open() error {
 }
 
 func (w *repoWork) close() {
+	w.transfers.Wait()
 	if w.endStatus != nil {
 		w.endStatus()
 	}
@@ -68,7 +74,7 @@ func (w *repoWork) close() {
 	}
 }
 
-func (w *repoWork) context(kind string, fields starlark.StringDict) starlark.Value {
+func (w *repoWork) context(kind string, fields starlark.StringDict) *starlarkstruct.Struct {
 	env := starlark.NewDict(len(w.environ))
 	for _, key := range w.environ {
 		w.a.graph.RepoEnv[key] = environmentKey(key)
@@ -80,9 +86,11 @@ func (w *repoWork) context(kind string, fields starlark.StringDict) starlark.Val
 	fields["os"] = record("os", starlark.StringDict{
 		"name": starlark.String(runtime.GOOS), "arch": starlark.String(runtime.GOARCH), "environ": &repoEnvironment{env, w},
 	})
-	if kind == "repository_ctx" {
+	w.module = kind == "module_ctx"
+	if !w.module {
 		fields["workspace_root"] = workspacePath{work: w}
 	}
+	fields["download"] = starlark.NewBuiltin("download", w.download)
 	fields["which"] = starlark.NewBuiltin("which", w.which)
 	fields["path"] = starlark.NewBuiltin("path", w.repoPath)
 	fields["execute"] = starlark.NewBuiltin("execute", w.execute)

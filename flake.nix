@@ -60,6 +60,7 @@
         "rules_shell/0.6.1" "rules_python/2.5.2" "rules_java/9.3.0"
         "rules_venv/0.40.0" "rules_shell/0.10.0" "rules_batch/0.1.1"
         "llvm/0.8.27" "rules_cc/0.2.30" "rules_go/0.62.0" "apple_support/2.9.1"
+        "rules_rs/0.0.111" "rules_go/0.65.0"
         "rules_tf/0.0.10"
         "apple_support/2.5.2" "rules_license/1.0.0" "aspect_bazel_lib/2.22.5"
         "jq.bzl/0.4.0" "yq.bzl/0.3.4" "rules_kotlin/2.3.20" "rules_rust/0.69.0"
@@ -73,6 +74,12 @@
       };
       distdir = pkgs.linkFarm "bazel-distdir" ([
         javaArchive
+        (download "https://github.com/hermeticbuild/rules_rust/releases/download/source-00f8db0ed456a59c5bf0643692cc5b30e564018e/rules_rust-00f8db0ed456a59c5bf0643692cc5b30e564018e.tar.gz"
+          "sha256-Z3RuLjo5ikuYo2rSkVNS2VxjyFDiwrGP1PODCpyqP2k=")
+        (let url = "https://github.com/hermeticbuild/rust-redist/releases/download/1.97.1/manifest.json";
+         in (download url "sha256-dNg8Hiv2Iaz0Bm7z3CTwOKQoS13KT8jI2xEWH3YEhg8=") // {
+           name = "metadata-${builtins.hashString "sha256" url}";
+         })
         (download "https://github.com/bazelbuild/buildtools/releases/download/v10.3.0/buildifier-linux-amd64"
           "sha256-VZPTIo9LHYGkPW+WctzNnAm7dgNS5cmQJQR18D9UHgo=")
         (download "https://github.com/mvdan/gofumpt/releases/download/v0.12.0/gofumpt_v0.12.0_linux_amd64"

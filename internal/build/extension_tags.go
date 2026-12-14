@@ -79,7 +79,7 @@ func (r *resolver) extensionModules(file label, symbol string, classes *starlark
 				if schemas[tag.name] == nil {
 					return nil, fmt.Errorf("%s: unknown tag %s.%s", m.name, symbol, tag.name)
 				}
-				values, err := r.repoAttributes(pkg, tag.name, schemas[tag.name], tag.args, tag.kwargs, false)
+				values, err := r.repoAttributes(pkg, tag.name, schemas[tag.name], tag.args, tag.kwargs, "")
 				if err != nil {
 					return nil, fmt.Errorf("%s: %w", m.name, err)
 				}
@@ -116,14 +116,14 @@ func (r *resolver) extensionModules(file label, symbol string, classes *starlark
 	}, nil
 }
 
-func (r *resolver) repoAttributes(pkg, fn string, schema *starlark.Dict, args starlark.Tuple, kwargs []starlark.Tuple, repository bool) (starlark.StringDict, error) {
+func (r *resolver) repoAttributes(pkg, fn string, schema *starlark.Dict, args starlark.Tuple, kwargs []starlark.Tuple, prefix string) (starlark.StringDict, error) {
 	if len(args) != 0 {
 		return nil, fmt.Errorf("%s requires named arguments", fn)
 	}
 	values := starlark.StringDict{}
 	for _, pair := range kwargs {
 		k, _ := starlark.AsString(pair[0])
-		if _, found, _ := schema.Get(pair[0]); !found && !(repository && k == "name") {
+		if _, found, _ := schema.Get(pair[0]); !found && !(prefix != "" && k == "name") {
 			return nil, fmt.Errorf("%s: unknown attribute %s", fn, k)
 		}
 		values[k] = pair[1]
@@ -134,8 +134,9 @@ func (r *resolver) repoAttributes(pkg, fn string, schema *starlark.Dict, args st
 		if !ok || !valid || attr.Constructor() != starlark.String("attribute") {
 			return nil, fmt.Errorf("%s: invalid attribute %s", fn, pair[0])
 		}
-		from := pkg
+		from, siblings := pkg, prefix
 		if values[k] == nil || values[k] == starlark.None {
+			siblings = ""
 			required, _ := attr.Attr("mandatory")
 			if required.Truth() {
 				return nil, fmt.Errorf("%s: missing attribute %s", fn, k)
@@ -145,7 +146,7 @@ func (r *resolver) repoAttributes(pkg, fn string, schema *starlark.Dict, args st
 				from, _ = starlark.AsString(origin)
 			}
 		}
-		value, err := r.a.typedAttribute(from, fn, k, attr, values[k])
+		value, err := r.a.typedAttributeWithSiblings(from, fn, k, attr, values[k], siblings)
 		if err != nil {
 			return nil, err
 		}
@@ -157,6 +158,10 @@ func (r *resolver) repoAttributes(pkg, fn string, schema *starlark.Dict, args st
 // Tags, repository rules and symbolic macros all coerce label strings at
 // their call site, except for defaults relative to the attribute declaration.
 func (a *analyzer) typedAttribute(from, fn, k string, attr *starlarkstruct.Struct, value starlark.Value) (starlark.Value, error) {
+	return a.typedAttributeWithSiblings(from, fn, k, attr, value, "")
+}
+
+func (a *analyzer) typedAttributeWithSiblings(from, fn, k string, attr *starlarkstruct.Struct, value starlark.Value, prefix string) (starlark.Value, error) {
 	kind, _ := attr.Attr("kind")
 	if allowed, _ := attr.Attr("values"); allowed != nil {
 		if err := checkAllowed(k, value, allowed.(*starlark.List)); err != nil {
@@ -165,6 +170,18 @@ func (a *analyzer) typedAttribute(from, fn, k string, attr *starlarkstruct.Struc
 	}
 	asLabel := func(value starlark.Value) (starlark.Value, error) {
 		if text, ok := starlark.AsString(value); ok {
+			// Repository declarations may name siblings which the module
+			// never imported. Construct their labels without fetching them.
+			if prefix != "" && strings.HasPrefix(text, "@") {
+				alias, rest, explicit := strings.Cut(text[1:], "//")
+				owner, _ := splitRepository(from)
+				if _, known := a.repos.imports[owner][alias]; !known && validRepo(alias) && a.repos.pending[prefix+alias] != nil {
+					if !explicit {
+						rest = ":" + alias
+					}
+					text = "@@" + prefix + alias + "//" + rest
+				}
+			}
 			l, err := a.parseLabelMode(from, text, true)
 			if err != nil {
 				return nil, fmt.Errorf("%s: %s: %w", fn, k, err)

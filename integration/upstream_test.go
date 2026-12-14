@@ -661,6 +661,49 @@ func TestVitest(t *testing.T) {
 	checkRulesJS(t, vitestProject, "test")
 }
 
+// Registration order matters: Gazelle's recursive Rust toolchain pattern
+// must be visited before the Node and copy_directory toolchains match.
+func registerGazelle(t *testing.T, dir string, locked bool) {
+	t.Helper()
+	module, err := os.ReadFile(filepath.Join(dir, "MODULE.bazel"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	deps := `bazel_dep(name = "aspect_gazelle_js", version = "2.0.0")
+bazel_dep(name = "llvm", version = "0.8.27")
+bazel_dep(name = "rules_cc", version = "0.2.30")
+bazel_dep(name = "rules_shell", version = "0.10.0")
+`
+	writeWorkspace(t, dir, map[string]string{"MODULE.bazel": strings.Replace(string(module), "bazel_dep(", deps+"bazel_dep(", 1)})
+	if !locked {
+		return
+	}
+	// Bazel's offline downloader requires facts for the upstream .xz
+	// distributions. Obtain them from the Nix-pinned release manifest.
+	const url = "https://github.com/hermeticbuild/rust-redist/releases/download/1.97.1/manifest.json"
+	data, err := os.ReadFile(filepath.Join(os.Getenv("BAZEL_DISTDIR"), fmt.Sprintf("metadata-%x", sha256.Sum256([]byte(url)))))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var manifest struct {
+		Archives map[string]struct {
+			SHA256 string `json:"source_sha256"`
+		}
+	}
+	if err := json.Unmarshal(data, &manifest); err != nil {
+		t.Fatal(err)
+	}
+	facts := map[string]string{}
+	for name, archive := range manifest.Archives {
+		facts[strings.TrimSuffix(name, ".zst")+".xz"] = archive.SHA256
+	}
+	raw, err := json.Marshal(facts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeWorkspace(t, dir, map[string]string{"MODULE.bazel.lock": `{"lockFileVersion":28,"registryFileHashes":{},"selectedYankedVersions":{},"moduleExtensions":{},"factsVersions":{},"facts":{"@@rules_rs+//rs/toolchains:module_extension.bzl%toolchains":` + string(raw) + `}}`})
+}
+
 // Use the executable generated from the package's bin entry, including
 // the native binding loaded by Node in the launcher's runfiles.
 func TestOxfmt(t *testing.T) {
@@ -686,6 +729,7 @@ bin.oxfmt_binary(name = "format", data = [":node_modules/oxfmt"])`,
 		return dir
 	}
 	ref := checkout()
+	registerGazelle(t, ref, true)
 	run(t, ref, os.Getenv("BAZEL_9"), bazel9Args(t.TempDir(), "run", "//:format", "--", "--write", filepath.Join(ref, "sample.js"))...)
 	want, err := os.ReadFile(filepath.Join(ref, "sample.js"))
 	if err != nil || string(want) != "const values = [1, 2, 3];\n" {
@@ -699,6 +743,7 @@ bin.oxfmt_binary(name = "format", data = [":node_modules/oxfmt"])`,
 		t.Setenv("USE_BAZEL_VERSION", version)
 		for _, worker := range []string{local, t.TempDir()} {
 			dir := checkout()
+			registerGazelle(t, dir, false)
 			file := filepath.Join(dir, "sample.js")
 			log := run(t, dir, s.binary, "run", "--stats", "--repository_disable_download",
 				"--cache-dir="+worker, "--remote-cache="+remote.URL, "//:format", "--", "--write", file)
@@ -736,8 +781,6 @@ func TestPatchedVite(t *testing.T) {
 bazel_dep(name = "bazel_skylib", version = "1.9.2")
 register_toolchains("@bazel_skylib//toolchains/unittest:all")
 bazel_dep(name = "rules_venv", version = "0.40.0")
-bazel_dep(name = "llvm", version = "0.8.27")
-bazel_dep(name = "rules_cc", version = "0.2.30")
 glibc = use_extension("@llvm//runtimes/glibc/extension:glibc.bzl", "glibc")
 use_repo(glibc, "glibc")
 register_toolchains("@glibc//:all")
@@ -804,6 +847,7 @@ load("@aspect_rules_ts//ts:defs.bzl", "ts_project")
 ts_project(name = "compile", srcs = ["src/add.ts"], tsconfig = "tsconfig.json", transpiler = "tsc")
 `,
 		})
+		registerGazelle(t, dir, true)
 		for i := range p.targets {
 			file := fmt.Sprintf("case%d.test.js", i)
 			writeWorkspace(t, dir, map[string]string{file: read(file) + fmt.Sprintf(`test("compiled", () => expect(require("./src/add.js").add(%d, 7)).toBe(%d));`, i, i+7)})

@@ -1,0 +1,176 @@
+package build
+
+import (
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path"
+	"regexp"
+	"strings"
+	"sync"
+
+	"fazel/internal/cache"
+	"go.starlark.net/starlark"
+)
+
+// Extensions can request a manifest before they know any archive hashes.
+// Key small, non-executable metadata by the entire URL, never by a common
+// filename such as manifest.json. Never send it to the remote action cache.
+var rustChecksum = regexp.MustCompile(`^https://static\.rust-lang\.org/dist/([0-9]{4}-[0-9]{2}-[0-9]{2}/)?[a-zA-Z0-9_.+-]+\.tar\.xz\.sha256$`)
+
+func (c repositoryCache) localMetadata(raw string) ([]byte, error) {
+	if local, err := distPath("metadata-" + cache.Digest([]byte(raw))); err == nil {
+		if data, err := os.ReadFile(local); !os.IsNotExist(err) {
+			return data, err
+		}
+	}
+	if data, ok := (cache.Store{Dir: c.cacheDir}).Get(cache.Key("module-metadata", raw)); ok {
+		return data, nil
+	}
+	return nil, os.ErrNotExist
+}
+
+func (c repositoryCache) moduleMetadata(raw string) (_ []byte, err error) {
+	checksum := rustChecksum.MatchString(raw)
+	if !checksum && (releaseURL(raw) == "" || !strings.HasSuffix(raw, ".json")) {
+		return nil, fmt.Errorf("module download requires sha256 or integrity")
+	}
+	if data, err := c.localMetadata(raw); !os.IsNotExist(err) {
+		return data, err
+	}
+	if c.offline {
+		return nil, fmt.Errorf("missing %s; repository downloads disabled", raw)
+	}
+	var transfer Transfer
+	if c.progress != nil {
+		finish := c.progress.Download("metadata "+path.Base(raw), &transfer)
+		defer func() { finish(err) }()
+	}
+	resp, err := registryClient.Get(raw)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("fetch %s: %s", raw, resp.Status)
+	}
+	transfer.Total.Store(resp.ContentLength)
+	const limit = 4 << 20
+	data, err := io.ReadAll(io.TeeReader(io.LimitReader(resp.Body, limit+1), &transfer))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > limit {
+		return nil, fmt.Errorf("module metadata too large: %s", raw)
+	}
+	if checksum {
+		sum, _, _ := strings.Cut(strings.TrimSpace(string(data)), " ")
+		if _, err := hex.DecodeString(sum); err != nil || len(sum) != 64 {
+			return nil, fmt.Errorf("invalid checksum file: %s", raw)
+		}
+	} else if !json.Valid(data) {
+		return nil, fmt.Errorf("invalid JSON metadata: %s", raw)
+	}
+	cache.Store{Dir: c.cacheDir}.Put(cache.Key("module-metadata", raw), data)
+	return data, nil
+}
+
+// Only fetch in parallel. The calling Starlark thread publishes files and
+// updates graph inputs when it waits for the result.
+func startDownload[T any](w *repoWork, block bool, fetch func() (T, error)) func() (T, error) {
+	if block {
+		return fetch
+	}
+	if w.slots == nil {
+		w.slots = make(chan struct{}, max(1, min(8, w.a.jobs)))
+	}
+	var value T
+	var err error
+	done := make(chan struct{})
+	w.slots <- struct{}{}
+	w.transfers.Go(func() {
+		defer close(done)
+		defer func() { <-w.slots }()
+		value, err = fetch()
+	})
+	return func() (T, error) {
+		<-done
+		return value, err
+	}
+}
+
+func (w *repoWork) download(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+	var urls, target starlark.Value
+	var digest, integrity, canonical string
+	var executable, allowFail bool
+	var auth, headers *starlark.Dict
+	block := true
+	if len(args) > 4 {
+		return nil, fmt.Errorf("download supports at most four positional arguments")
+	}
+	if err := starlark.UnpackArgs(fn.Name(), args, kwargs, "url", &urls, "output", &target,
+		"sha256?", &digest, "executable?", &executable, "allow_fail?", &allowFail, "canonical_id?", &canonical,
+		"auth?", &auth, "integrity?", &integrity, "headers?", &headers, "block?", &block); err != nil {
+		return nil, err
+	}
+	raw, err := firstURL(urls)
+	if err != nil {
+		return nil, err
+	}
+	output, err := w.relativePath(target)
+	if err != nil {
+		return nil, err
+	}
+	var complete func() (starlark.Value, error)
+	public := (auth == nil || auth.Len() == 0) && (headers == nil || headers.Len() == 0)
+	if digest != "" || integrity != "" {
+		complete, err = w.pinnedDownload(raw, output, digest, integrity, executable, public, block)
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		if !w.module || executable || !public {
+			return nil, fmt.Errorf("download %s requires exactly one of sha256 and integrity", path.Base(raw))
+		}
+		fetch := startDownload(w, block, func() ([]byte, error) { return w.a.moduleMetadata(raw) })
+		complete = func() (starlark.Value, error) {
+			data, err := fetch()
+			if err != nil {
+				return nil, err
+			}
+			if w.a.graph.Metadata == nil {
+				w.a.graph.Metadata = make(map[string]string)
+			}
+			sum := cache.Digest(data)
+			w.a.graph.Metadata[raw] = sum
+			if _, err := w.writeFile(starlark.String(output), string(data), false); err != nil {
+				return nil, err
+			}
+			return downloadResult(sum, ""), nil
+		}
+	}
+	wait := sync.OnceValues(func() (starlark.Value, error) {
+		result, err := complete()
+		if err != nil && allowFail {
+			// A transient failure can change the extension's fallback.
+			w.a.downloadFailed = true
+			w.dynamicInputs = true
+			return record("download_result", starlark.StringDict{"success": starlark.False}), nil
+		}
+		return result, err
+	})
+	if block {
+		return wait()
+	}
+	return record("download_token", starlark.StringDict{
+		"wait": starlark.NewBuiltin("wait", func(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+			if err := starlark.UnpackArgs("wait", args, kwargs); err != nil {
+				return nil, err
+			}
+			return wait()
+		}),
+	}), nil
+}

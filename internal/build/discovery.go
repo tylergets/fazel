@@ -63,7 +63,7 @@ func (a *analyzer) discover(base string) ([]string, error) {
 		results := make([]result, len(dirs))
 		err := parallelInputs(len(dirs), min(a.opts.Jobs, 8), func(i int) error {
 			dir := dirs[i]
-			f, err := os.Open(dir)
+			f, err := os.Open(a.graph.Repositories.sourcePath(dir))
 			if err != nil {
 				return err
 			}
@@ -102,7 +102,9 @@ func (a *analyzer) discover(base string) ([]string, error) {
 				if pkg == "." {
 					pkg = ""
 				}
-				a.files[pkg] = r.build
+				if a.files[pkg] == nil {
+					a.files[pkg] = r.build
+				}
 				packages = append(packages, pkg)
 			}
 		}

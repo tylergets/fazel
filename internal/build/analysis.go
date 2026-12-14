@@ -79,24 +79,26 @@ type action struct {
 }
 
 type graph struct {
-	Mirrors      map[string]string `json:",omitempty"` // additional published paths for shared outputs
-	ExecPrefix   string            `json:",omitempty"`
-	Workspace    string            `json:",omitempty"`
-	Repositories repositories      // an empty map still requires module and environment validation
-	RepoEnv      map[string]string `json:",omitempty"`
-	RepoTools    map[string]string `json:",omitempty"`
-	RepoWhich    map[string]string `json:",omitempty"`
-	RepoExists   map[string]bool   `json:",omitempty"`
-	MissingFiles map[string]bool   `json:",omitempty"`
-	Registry     map[string]string `json:",omitempty"`
-	Packages     map[string]string // empty digest means a checked non-package directory
-	Modules      map[string]string
-	Globs        []globRecord
-	Sources      []string
-	Actions      []action // topological order
-	Programs     []string
-	ProgramArgs  map[string][]string        `json:",omitempty"`
-	Runfiles     map[string]runfileManifest `json:",omitempty"`
+	Mirrors           map[string]string   `json:",omitempty"` // additional published paths for shared outputs
+	ExecPrefix        string              `json:",omitempty"`
+	Workspace         string              `json:",omitempty"`
+	Repositories      repositories        // an empty map still requires module and environment validation
+	RepoEnv           map[string]string   `json:",omitempty"`
+	RepoTools         map[string]string   `json:",omitempty"`
+	RepoWhich         map[string]string   `json:",omitempty"`
+	RepoExists        map[string]bool     `json:",omitempty"`
+	MissingFiles      map[string]bool     `json:",omitempty"`
+	Registry          map[string]string   `json:",omitempty"`
+	ToolchainPackages map[string][]string `json:",omitempty"`
+	Metadata          map[string]string   `json:",omitempty"`
+	Packages          map[string]string   // empty digest means a checked non-package directory
+	Modules           map[string]string
+	Globs             []globRecord
+	Sources           []string
+	Actions           []action // topological order
+	Programs          []string
+	ProgramArgs       map[string][]string        `json:",omitempty"`
+	Runfiles          map[string]runfileManifest `json:",omitempty"`
 }
 
 type packageFile struct {
@@ -169,7 +171,8 @@ type analysisState struct {
 	listings          map[string][]fs.DirEntry
 	ignored           map[string]bool
 	modules           map[string]*starlark.Program
-	watched           map[string]string  // root extension inputs, including absent files
+	watched           map[string]string // root extension inputs, including absent files
+	downloadFailed    bool
 	producers         map[string]*action // deferred outputs, including files passed through providers
 	graph             graph
 	base              *analyzer
@@ -361,6 +364,12 @@ func (a *analyzer) matches(g graph, observed map[string]string) bool {
 		if !a.matchDigests(g.Registry, registryFile, false) {
 			return false
 		}
+		for raw, digest := range g.Metadata {
+			data, err := a.localMetadata(raw)
+			if err != nil || cache.Digest(data) != digest {
+				return false
+			}
+		}
 		if err := g.Repositories.restore(a.repositoryCache); err != nil {
 			return false
 		}
@@ -393,6 +402,11 @@ func (a *analyzer) matches(g graph, observed map[string]string) bool {
 		}
 	}
 	a.prefetchGlobDirs(g)
+	for base, want := range g.ToolchainPackages {
+		if got, err := a.discover(base); err != nil || !slices.Equal(got, want) {
+			return false
+		}
+	}
 	for pkg, digest := range g.Packages {
 		f, err := a.lookup(pkg)
 		if err != nil || f.digest != digest {
@@ -471,7 +485,7 @@ func analyze(targets []string, store cache.Store, stats *Stats, opts Options) (g
 	if err != nil {
 		return graph{}, err
 	}
-	keyParts := []string{"graph-v56", runtime.GOOS, runtime.GOARCH, version, opts.Mode, opts.Command, os.Getenv("FAZEL_SCRIPT_SHELL"), ignoreDigest}
+	keyParts := []string{"graph-v57", runtime.GOOS, runtime.GOARCH, version, opts.Mode, opts.Command, os.Getenv("FAZEL_SCRIPT_SHELL"), ignoreDigest}
 	// Worktrees often build identical labels with different SDK versions.
 	// Keep their analysis records side by side rather than overwriting the
 	// last graph whenever a checkout changes the root module.
@@ -549,6 +563,9 @@ func analyze(targets []string, store cache.Store, stats *Stats, opts Options) (g
 		return graph{}, err
 	}
 	stats.BuildEvaluations = a.evaluations
+	if a.downloadFailed {
+		return a.graph, nil
+	}
 	if opts.Progress != nil {
 		opts.Progress.Phase("Saving analysis", 0)
 	}
