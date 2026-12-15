@@ -329,13 +329,17 @@ packages through their own repository mappings.
 All 920 products matched sandboxed Bazel 9.3.3. A fresh HTTP worker
 restored 182 actions without the SDK archive or any BUILD evaluations.
 Renaming the consumer's exported variable reran one compilation.
+The same worker then linked the exporter and built an OCI image with
+`rules_img`. All 955 products matched, including the 22 module metadata
+files and OCI tarball. The binary sent a trace to a local HTTP receiver.
 
 The [OCI benchmark](benchmarks/OCI_BENCHMARKS.md) builds two small images
 with `rules_img` 0.3.28. All 17 products matched Bazel 9, including the
 compressed layers and OCI tarballs. Changing one configuration file reran
 only its layer, manifest and tarball in 82 ms. `TestOCIImages` also checks
 both unpacked layouts, relative blob links and executable runfiles packaged
-by `image_from_binary` and `image_layer`. A fresh HTTP worker restored all
+by `image_from_binary` and `image_layer`. It registers upstream `rules_buf`
+0.6.1 before resolving the image tools. A fresh HTTP worker restored all
 16 actions and matched all 37 products, including the repository mapping.
 Editing a file reachable only through runfiles symlinks rebuilt two layers
 and one manifest.
@@ -1305,7 +1309,9 @@ and declared `repository_rule(environ = …)` values. The graph includes
 generated files needed for execution. It omits analysis-only repositories
 such as Gazelle's bootstrap tools and worker-local `go.env`.
 
-For rules that return `repo_metadata(reproducible = True)`, Fazel can
+`repository_ctx.repo_metadata` accepts `attrs_for_reproducibility` as
+suggested pins for a future invocation. For rules that return
+`repo_metadata(reproducible = True)`, Fazel can
 reuse pinned downloads and generated files locally across graph changes.
 It checks the rule's loaded code, attributes, label mappings, tools,
 executable searches, environment, watched workspace files and the identities
@@ -1360,7 +1366,9 @@ from 218.9 to 11.86 ms in 15 alternating pairs.
 When a generated repository supplies regular files only to sandboxed
 actions, Fazel can keep their bytes and modes in the analysis graph.
 For the OpenTelemetry exporter this kept 880 of 6,335 generated files
-and reduced the cache record from 123.2 MB to 14.6 MB. A worker can
+and reduced the cache record from 123.2 MB to 14.6 MB. Median
+[fresh-worker time](benchmarks/FRESH_WORKER_BENCHMARKS.md#opentelemetry-go-exporter)
+fell from 1.765 s to 970 ms in seven alternating pairs. A worker can
 stage those files directly on a miss, without recreating the module trees.
 
 For unmodified downloads Fazel can reuse the verified pin and mode. A fresh

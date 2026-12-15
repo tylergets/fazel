@@ -1,9 +1,14 @@
 package integration_test
 
 import (
+	"bytes"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"fazel/internal/cache"
@@ -27,7 +32,7 @@ func otelWorkspace(t testing.TB) {
 		fields := strings.Fields(line)
 		if len(fields) == 3 && !strings.HasSuffix(fields[1], "/go.mod") {
 			mod.WriteString("\t" + fields[0] + " " + fields[1])
-			if fields[0] != importPath {
+			if fields[0] != importPath && fields[0] != "go.opentelemetry.io/otel/sdk" {
 				mod.WriteString(" // indirect")
 			}
 			mod.WriteByte('\n')
@@ -47,7 +52,7 @@ bazel_dep(name="package_metadata", version="0.0.7")
 go_deps = use_extension("@gazelle//:extensions.bzl", "go_deps")
 go_deps.config(version_selection="fast_imprecise")
 go_deps.from_file(go_mod="//:go.mod")
-use_repo(go_deps, "` + exporter + `")`,
+use_repo(go_deps, "` + exporter + `", "io_opentelemetry_go_otel_sdk")`,
 		"go.mod": mod.String(),
 		"go.sum": string(sum),
 		"BUILD":  `exports_files(["go.mod", "go.sum"])`,
@@ -91,14 +96,14 @@ func TestOpenTelemetry(t *testing.T) {
 	otelWorkspace(t)
 	p := otelProject
 	ref, root := p.checkout(t), t.TempDir()
-	build := func() map[string]fingerprint {
+	build := func(target string) map[string]fingerprint {
 		t.Helper()
 		flags := []string{"--jobs=8", "--spawn_strategy=processwrapper-sandbox", "--shell_executable=" + os.Getenv("EXAMPLES_SHELL")}
 		flags = append(flags, gazelleRepoFlags...)
-		run(t, ref, os.Getenv("BAZEL_9"), bazel9Args(root, "build", append(flags, otelProject.targets...)...)...)
+		run(t, ref, os.Getenv("BAZEL_9"), bazel9Args(root, "build", append(flags, target)...)...)
 		return p.products(t, filepath.Join(ref, "bazel-bin"))
 	}
-	want := build()
+	want := build(otelProject.targets[0])
 	p.targets = p.buildArgs()
 	dir, local, _ := s.checkProjectCaches(t, p, want)
 	// Verify the published archive, export data and imports as a group.
@@ -108,7 +113,7 @@ func TestOpenTelemetry(t *testing.T) {
 	}
 	editOtel(t, ref)
 	editOtel(t, dir)
-	edited := build()
+	edited := build(otelProject.targets[0])
 	const out = "lib/observability/observability.x"
 	if want[out] == edited[out] {
 		t.Fatal("export edit did not change Go export data")
@@ -138,4 +143,81 @@ func TestOpenTelemetry(t *testing.T) {
 		t.Fatalf("repair import list: %+v", st)
 	}
 	compareProducts(t, edited, p.products(t, filepath.Join(dir, "fazel-bin")))
+
+	// Link the restored archives and package the resulting executable. The
+	// link also consumes the generated metadata for all 22 Go modules.
+	for _, w := range []string{ref, dir} {
+		addTraceImage(t, w)
+	}
+	const image = "//maestro/otel_collector:tarball"
+	p.count += 13 // main package and binary, repo mapping, labels and image outputs
+	want = build(image)
+	st := s.build(t, dir, local, "--repository_disable_download", "--jobs=8", image)
+	if st.Restored != otelProject.actions() || st.Executed != 29 {
+		t.Fatalf("expected to reuse the exporter: %+v", st)
+	}
+	compareProducts(t, want, p.products(t, filepath.Join(dir, "fazel-bin")))
+	const meta = "fastbuild-noconfig/bin"
+	modules := p.scan(t, filepath.Join(ref, "bazel-out", meta), ref)
+	if len(modules) != 22 {
+		t.Fatalf("got %d module metadata files", len(modules))
+	}
+	compareProducts(t, modules, p.scan(t, filepath.Join(dir, "fazel-out", meta), dir))
+	checkTraceExport(t, filepath.Join(dir, "fazel-bin/lib/observability/send_/send"))
+	t.Logf("%d image and Go products matched Bazel; received OTLP trace", len(want)+len(modules))
+}
+
+func addTraceImage(t *testing.T, dir string) {
+	t.Helper()
+	editArchiveSource(t, filepath.Join(dir, "MODULE.bazel"), `module(name="demo")`, `module(name="demo")
+bazel_dep(name="rules_img", version="0.3.28")
+bazel_dep(name="bazel_features", version="1.55.0")`)
+	editArchiveSource(t, filepath.Join(dir, "lib/observability/BUILD"), `"go_library")`, `"go_library", "go_binary")
+go_binary(name="send", srcs=["main.go"], visibility=["//visibility:public"], deps=[
+    ":observability", "@io_opentelemetry_go_otel_sdk//trace",
+    "@io_opentelemetry_go_otel_exporters_otlp_otlptrace_otlptracehttp//:otlptracehttp",
+])`)
+	writeWorkspace(t, dir, map[string]string{
+		"maestro/otel_collector/BUILD": `load("@rules_img//img:image.bzl", "image_from_binary")
+image_from_binary(name="image", binary="//lib/observability:send", path="/app/collector")
+filegroup(name="tarball", srcs=[":image"], output_group="oci_tarball")`,
+		"lib/observability/main.go": `package main
+import (
+    "context"
+    "os"
+    "example.org/demo/lib/observability"
+    "go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracehttp"
+    "go.opentelemetry.io/otel/sdk/trace"
+)
+func main() {
+    ctx := context.Background()
+    exporter, err := observability.NewExporter(ctx, otlptracehttp.WithEndpointURL(os.Args[1]),
+        otlptracehttp.WithCompression(otlptracehttp.NoCompression))
+    if err != nil { panic(err) }
+    provider := trace.NewTracerProvider(trace.WithSyncer(exporter), trace.WithSampler(trace.AlwaysSample()))
+    _, span := provider.Tracer("consumer").Start(ctx, "fazel-export-check")
+    span.End()
+    if err := provider.Shutdown(ctx); err != nil { panic(err) }
+}
+`,
+	})
+}
+
+func checkTraceExport(t *testing.T, program string) {
+	t.Helper()
+	var received atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil || r.Method != "POST" || r.URL.Path != "/v1/traces" ||
+			r.Header.Get("Content-Type") != "application/x-protobuf" || !bytes.Contains(body, []byte("fazel-export-check")) {
+			t.Errorf("unexpected OTLP request: %s %s (%d bytes, %v)", r.Method, r.URL, len(body), err)
+		}
+		w.Header().Set("Content-Type", "application/x-protobuf")
+		received.Add(1)
+	}))
+	defer server.Close()
+	run(t, t.TempDir(), program, server.URL+"/v1/traces")
+	if n := received.Load(); n != 1 {
+		t.Fatalf("expected one trace request, got %d", n)
+	}
 }

@@ -342,6 +342,8 @@ func (p project) scan(t testing.TB, root, workspace string) map[string]fingerpri
 func (p project) scanWithRepositories(t testing.TB, root, workspace, repositories string) map[string]fingerprint {
 	t.Helper()
 	files := map[string]fingerprint{}
+	// Image layers can include a binary's repository mapping.
+	compareMapping := p.src == imageProject.src || p.name == goImageProject.name || p.name == otelProject.name
 	err := fs.WalkDir(os.DirFS(root), ".", func(name string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -380,7 +382,7 @@ func (p project) scanWithRepositories(t testing.TB, root, workspace, repositorie
 		if strings.HasSuffix(name, ".d") && strings.Contains("/"+name, "/_objs/") {
 			return nil // Bazel's compiler dependency manifests
 		}
-		if strings.HasSuffix(name, ".params") || strings.HasSuffix(name, ".repo_mapping") && p.src != imageProject.src && p.name != goImageProject.name || strings.HasSuffix(name, ".runfiles_manifest") {
+		if strings.HasSuffix(name, ".params") || strings.HasSuffix(name, ".runfiles_manifest") || !compareMapping && strings.HasSuffix(name, ".repo_mapping") {
 			return nil
 		}
 		full := filepath.Join(root, name)
