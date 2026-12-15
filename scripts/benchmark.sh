@@ -3,7 +3,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 mode=all
-if [[ ${1:-} =~ ^--(upstream|conversion|conversion9|ccapi|registry|generator|go-generator|go-oci|otel|oci|oci-index|headers|exec|providers|venv|ruff|lint|logging|runtime|extensions|sqlite|transitions|java|starlark|proto|descriptors|pyproto|pyexec|pytool|glop|cpsat|vitest|npm|typescript|compiler-change|fresh-worker|bazel-env|format|tar)$ ]]; then
+if [[ ${1:-} =~ ^--(upstream|conversion|conversion9|ccapi|registry|generator|go-generator|go-oci|py-oci|otel|oci|oci-index|headers|exec|providers|venv|ruff|lint|logging|runtime|extensions|sqlite|transitions|java|starlark|proto|descriptors|pyproto|pyexec|pytool|glop|cpsat|vitest|npm|typescript|compiler-change|fresh-worker|bazel-env|format|tar)$ ]]; then
     mode=${1#--}
     shift
 fi
@@ -11,7 +11,7 @@ samples=${1:-20}
 upstream=${2:-3}
 if [[ $mode != all ]]; then upstream=${1:-3}; fi
 if [[ ! $samples =~ ^[1-9][0-9]*$ || ! $upstream =~ ^[1-9][0-9]*$ ]]; then
-    echo "usage: $0 [fixture runs] [upstream runs] | {--upstream|--conversion|--conversion9|--ccapi|--registry|--generator|--go-generator|--go-oci|--otel|--oci|--oci-index|--headers|--exec|--providers|--venv|--ruff|--lint|--logging|--runtime|--extensions|--sqlite|--transitions|--java|--starlark|--proto|--descriptors|--pyproto|--pyexec|--pytool|--glop|--cpsat|--vitest|--npm|--typescript|--compiler-change|--fresh-worker|--bazel-env|--format|--tar} [runs]" >&2
+    echo "usage: $0 [fixture runs] [upstream runs] | {--upstream|--conversion|--conversion9|--ccapi|--registry|--generator|--go-generator|--go-oci|--py-oci|--otel|--oci|--oci-index|--headers|--exec|--providers|--venv|--ruff|--lint|--logging|--runtime|--extensions|--sqlite|--transitions|--java|--starlark|--proto|--descriptors|--pyproto|--pyexec|--pytool|--glop|--cpsat|--vitest|--npm|--typescript|--compiler-change|--fresh-worker|--bazel-env|--format|--tar} [runs]" >&2
     exit 2
 fi
 
@@ -37,6 +37,7 @@ if [[ $mode != all && $mode != upstream ]]; then
     bench=${mode^}
     if [[ $mode == go-generator ]]; then bench=GoGenerator; fi
     if [[ $mode == go-oci ]]; then bench=GoOCI; fi
+    if [[ $mode == py-oci ]]; then bench=PyOCI; fi
     if [[ $mode == otel ]]; then bench=OpenTelemetry; fi
     if [[ $mode == oci ]]; then bench=OCI; fi
     if [[ $mode == oci-index ]]; then bench=OCIIndex; fi

@@ -1616,6 +1616,7 @@ func benchmarkProjects(b *testing.B, projects []project, scope string) {
 	goTool := projects[0].src == goGenerator.src
 	images := projects[0].src == imageProject.src
 	imageIndex := projects[0].name == imageIndexProject.name
+	pyImage := projects[0].name == pyImageProject.name
 	modernCC := projects[0].src == modernConversionProject.src
 	modern := descriptors || pyProto || goTool || images || modernCC || projects[0].src == vitestProject.src || projects[0].src == npmProject.src || projects[0].name == tarProject.name || projects[0].usesVenv() || projects[0].src == lintProject.src
 	if modern {
@@ -1652,6 +1653,9 @@ func benchmarkProjects(b *testing.B, projects []project, scope string) {
 			if imageIndex {
 				editSource, changedProduct, rerun = editImageIndex, "multi/image_oci_layout.tar", 6
 				cacheableActions = 9 // labels and repository mappings are internal
+			} else if pyImage {
+				editSource, changedProduct = editPyImage, "tools/oci/hermetic_python/image_oci_layout.tar"
+				cacheableActions, rerun = 4, 4 // Bazel creates the launcher and venv internally.
 			}
 		case goGenerator.src:
 			editSource, changedProduct, rerun = editGoAPI, "schema.json", 4
@@ -1937,6 +1941,9 @@ func benchmarkProjects(b *testing.B, projects []project, scope string) {
 		if imageIndex {
 			title = "Multi-platform OCI index with rules_img and Bazel 9"
 			workspace = "builds an AMD64 and ARM64 image index, OCI tarball and layout"
+		} else if pyImage {
+			title = "Python OCI builds with rules_python and rules_img"
+			workspace = "packages a Python executable and its runfiles as an OCI image, layout and tarball"
 		}
 	} else if projects[0].name == goImageProject.name {
 		title = "Multi-platform Go OCI builds with Bazel 9"

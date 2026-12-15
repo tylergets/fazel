@@ -249,6 +249,21 @@ func checkImageEdit(t *testing.T, p project, edit func(testing.TB, string), dige
 	t.Logf("source edit matched %d Bazel products: %+v", len(edited), st)
 }
 
+func BenchmarkPyOCI(b *testing.B) {
+	pyImageWorkspace(b)
+	benchmarkProjects(b, []project{pyImageProject}, `- Reproduce with `+"`./scripts/benchmark.sh --py-oci 3`"+`. Upstream rules_python
+  2.5.2 builds a py_binary with a py_library dependency and the runtime
+  environment toolchain. The image expects Python on PATH at runtime.
+  Compare the launcher, virtual environment, repository mapping, layer,
+  manifest, OCI tarball and unpacked layout, including symlink destinations.
+- Eight jobs and pinned offline inputs. Tool order alternates. Bazel runs
+  in batch mode with a pre-extracted installation. Checkout and comparison
+  are untimed. HTTP workers start with empty local caches.
+- Editing the imported Python module must change the tarball and rerun
+  only the layer, manifest, layout and tarball actions.
+`)
+}
+
 func BenchmarkGoOCI(b *testing.B) {
 	goImageWorkspace(b)
 	benchmarkProjects(b, []project{goImageProject}, `- Reproduce with `+"`./scripts/benchmark.sh --go-oci 3`"+`. Build a pure Go

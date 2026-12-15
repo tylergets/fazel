@@ -360,6 +360,14 @@ Cosmos metadata repository. A fresh HTTP worker restored all
 Editing a file reachable only through runfiles symlinks rebuilt two layers
 and one manifest.
 
+The [Python OCI benchmark](benchmarks/PY-OCI_BENCHMARKS.md) packages
+a `rules_python` 2.5.2 executable and its runfiles at
+`//tools/oci/hermetic_python:image`. The fixture expects Python on `PATH`
+at runtime. All 21 products matched Bazel 9, including the virtual
+environment links, repository mapping and OCI tarball. With other checks
+running, a fresh HTTP worker restored all 13 actions in 16 ms. Editing
+the imported Python library reran four actions in 95 ms.
+
 `TestOCIPull` uses the upstream `rules_img` extension to pull a pinned
 base image from a loopback registry. It compares 12 products with Bazel 9.
 After the registry shuts down, fresh disk and HTTP builds each restore
@@ -458,8 +466,8 @@ links, human and machine diagnostics, exit codes
 and SARIF reports. Disabling SC2086 in `.shellcheckrc` or fixing F821 in
 `worker.py` reruns only the affected linter's three actions.
 
-The cold and shared-disk comparisons cover **50 workloads and 6,273
-products per cache state**: 30 Bazel 7 workloads and 20 Bazel 9 workloads.
+The cold and shared-disk comparisons cover **51 workloads and 6,294
+products per cache state**: 30 Bazel 7 workloads and 21 Bazel 9 workloads.
 This counts `TestUpstream` and the tests using `checkProjectCaches`, including
 both multi-platform OCI indexes and the OpenTelemetry exporter. It excludes
 separate comparisons such as the combined Go and Vitest build.
@@ -1539,6 +1547,7 @@ nix develop -c go test -count=1 -v ./...          # Run tests with verbose outpu
 ./scripts/benchmark.sh --go-generator 3           # Go OpenAPI generator and API source edit
 ./scripts/benchmark.sh --otel 3                   # Gazelle and OpenTelemetry Go OTLP/HTTP exporter
 ./scripts/benchmark.sh --go-oci 3                 # Cross-compiled Go binaries and multi-platform OCI index
+./scripts/benchmark.sh --py-oci 3                 # Python executable, runfiles and OCI exports
 ./scripts/benchmark.sh --oci 3                    # rules_img layers, manifests and OCI tarballs
 ./scripts/benchmark.sh --oci-index 3              # AMD64 and ARM64 OCI index, layout and tarball
 ./scripts/benchmark.sh --glop 3                   # OR-Tools GLOP solver and objective edit
