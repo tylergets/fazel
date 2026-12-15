@@ -6,6 +6,8 @@ matched on 12 products by relative path, type, SHA-256, executable bits
 and symlink destination. Both tools ran the same upstream lint aspects
 and SARIF converter.
 
+These timings predate [the tool snapshot optimization](FRESH_WORKER_BENCHMARKS.md#shellcheck-and-ruff).
+
 | Package | Products | Cache | Fazel (s) | Bazel (s) | Bazel / Fazel |
 | --- | ---: | --- | ---: | ---: | ---: |
 | ShellCheck 0.11.0 and Ruff 0.17.6 | 12 | Cold | 3.966332 | 6.597055 | 1.66× |

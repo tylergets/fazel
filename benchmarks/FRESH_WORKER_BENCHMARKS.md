@@ -1,5 +1,36 @@
 # Fresh workers with a shared HTTP cache
 
+## ShellCheck and Ruff
+
+The [lint aspects](LINT_BENCHMARKS.md) publish symlinks to two executables.
+Even when every action hits, those links need real files. The client can
+now restore both tools from verified Zstandard snapshots instead of
+unpacking the ShellCheck XZ and Ruff gzip distributions on every worker.
+
+| Build | Wall (ms) | Analysis | Inputs | Execution |
+| --- | ---: | ---: | ---: | ---: |
+| `06f32ef` | 341.6 | 302.8 | 26.31 | 6.461 |
+| With both snapshots | 174.5 | 136.2 | 26.72 | 11.42 |
+
+Eleven alternating pairs on a shared Linux host (Ryzen 9 7940HS, eight
+jobs). Each binary primed its own loopback HTTP server. All 22 workers
+matched 12 Bazel 9.3.3 products, restored eight actions and evaluated zero
+BUILD files. The candidate finished faster in nine pairs. Host load varied:
+wall times ranged from 249–837 ms before and 114–953 ms after. Each column
+reports its own median.
+
+The change landed in `d36515a`. The two snapshot records total 15.3 MB,
+compared with 12.9 MB for the original archives. The timed workers had
+access to both originals. `TestShellCheckAspect` removes both from the
+worker's distdir, disables downloads and verifies the tools still run
+after independent shell and Python edits.
+
+```sh
+FAZEL_BENCHMARK_BASELINE=/absolute/path/to/06f32ef/fazel nix develop -c go test \
+  -run '^$' -bench '^BenchmarkFreshWorker$/^ShellCheck' \
+  -benchtime=11x -count=1 -v ./integration
+```
+
 ## OpenTelemetry Go exporter
 
 The [OTLP/HTTP library](../integration/otel_test.go) uses 880 of the 6,335
