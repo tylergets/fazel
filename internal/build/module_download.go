@@ -111,6 +111,9 @@ func (c repositoryCache) moduleMetadata(raw string) (_ []byte, err error) {
 		if err == nil && tofu != "" {
 			err = validateTofuChecksums(tofu, data)
 		}
+		if err == nil && raw == goReleaseIndex && !validGoIndex(data) {
+			return nil, fmt.Errorf("invalid cached Go SDK index: %s", raw)
+		}
 		return data, err
 	}
 	if c.offline {
@@ -153,11 +156,21 @@ func (c repositoryCache) moduleMetadata(raw string) (_ []byte, err error) {
 				return nil, fmt.Errorf("invalid checksum file: %s", raw)
 			}
 		}
+	} else if raw == goReleaseIndex {
+		if !validGoIndex(data) {
+			return nil, fmt.Errorf("invalid Go SDK index: %s", raw)
+		}
 	} else if !json.Valid(data) {
 		return nil, fmt.Errorf("invalid JSON metadata: %s", raw)
 	}
 	cache.Store{Dir: c.store.Dir}.Put(cache.Key("module-metadata", raw), data)
 	return data, nil
+}
+
+// rules_go expects an array of releases, not a proxy's JSON error object.
+// The selected archive still requires its own checksum on extraction.
+func validGoIndex(data []byte) bool {
+	return len(data) != 0 && data[0] == '[' && json.Valid(data)
 }
 
 // Only fetch in parallel. The calling Starlark thread publishes files and
@@ -214,7 +227,9 @@ func (w *repoWork) download(_ *starlark.Thread, fn *starlark.Builtin, args starl
 			return nil, err
 		}
 	} else {
-		if executable || !public || !w.module && tofuRelease(raw) == "" {
+		// rules_go first tries the index in its extension, then requires
+		// it in the selected SDK repository if no version facts were found.
+		if executable || !public || !w.module && raw != goReleaseIndex && tofuRelease(raw) == "" {
 			return nil, fmt.Errorf("download %s requires exactly one of sha256 and integrity", path.Base(raw))
 		}
 		w.dynamicInputs = true

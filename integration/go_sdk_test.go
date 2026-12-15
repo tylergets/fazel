@@ -56,10 +56,16 @@ func TestGoSDKDownload(t *testing.T) {
 	if err := gz.Close(); err != nil {
 		t.Fatal(err)
 	}
-	var requests atomic.Int32
+	var indexes, requests atomic.Int32
 	origin := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.Host + r.URL.RequestURI() {
 		case "go.dev/dl/?mode=json&include=all":
+			if indexes.Add(1) == 1 {
+				// The extension tolerates this failure. The repository
+				// must retry the index before downloading the archive.
+				fmt.Fprint(w, `{"error":"temporary proxy failure"}`)
+				return
+			}
 			fmt.Fprintf(w, `[{"version":"go1.27.4","files":[{"kind":"archive","os":"linux","arch":"amd64","filename":%q,"sha256":"%x"}]}]`, archive, sha256.Sum256(data.Bytes()))
 		case "dl.google.com/go/" + archive:
 			if requests.Add(1) == 1 {
@@ -100,6 +106,11 @@ genrule(name="version", srcs=[WASM], outs=["version.txt"],
 		return err
 	}
 	t.Setenv("USE_BAZEL_VERSION", "")
+	opts.DisableDownloads = true
+	if err := run(); err == nil || !strings.Contains(err.Error(), "missing https://go.dev/dl/?mode=json&include=all; repository downloads disabled") || indexes.Load() != 0 {
+		t.Fatalf("offline without SDK facts: %v, %d index requests", err, indexes.Load())
+	}
+	opts.DisableDownloads = false
 	if err := run(); err == nil || !strings.Contains(err.Error(), "SHA-256 mismatch for "+archive) {
 		t.Fatalf("corrupt SDK: %v", err)
 	}
@@ -115,8 +126,8 @@ genrule(name="version", srcs=[WASM], outs=["version.txt"],
 		if err := run(); err != nil {
 			t.Fatal(err)
 		}
-		if got, err := os.ReadFile("fazel-bin/version.txt"); err != nil || string(got) != "1.27.4\nglobalThis.Go = class {};\n" || requests.Load() != 2 {
-			t.Fatalf("version=%q: %q (%v), %d SDK requests", version, got, err, requests.Load())
+		if got, err := os.ReadFile("fazel-bin/version.txt"); err != nil || string(got) != "1.27.4\nglobalThis.Go = class {};\n" || requests.Load() != 2 || indexes.Load() != 2 {
+			t.Fatalf("version=%q: %q (%v), %d index and %d SDK requests", version, got, err, indexes.Load(), requests.Load())
 		}
 	}
 }
