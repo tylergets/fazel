@@ -342,6 +342,37 @@ func BenchmarkLint(b *testing.B) {
 `)
 }
 
+func BenchmarkLintLockEdits(b *testing.B) {
+	s := setup(b)
+	b.Setenv("USE_BAZEL_VERSION", "9.3.3")
+	lintWorkspace(b)
+	p := lintProject
+	ref := p.checkout(b)
+	run(b, ref, os.Getenv("BAZEL_9"), bazel9Args(b.TempDir(), "build", p.targets...)...)
+	want := p.products(b, filepath.Join(ref, "bazel-bin"))
+	const name = "MODULE.bazel.lock"
+	data, err := os.ReadFile(filepath.Join(ref, name))
+	if err != nil {
+		b.Fatal(err)
+	}
+	var lock map[string]any
+	if err := json.Unmarshal(data, &lock); err != nil {
+		b.Fatal(err)
+	}
+	// Preserve Bazel's actual registry and extension records. Only change
+	// facts for an extension outside the lint dependency graph.
+	edit := func(dir string, i int) {
+		lock["facts"].(map[string]any)["//:other.bzl%other"] = map[string]int{"version": i}
+		raw, err := json.Marshal(lock)
+		if err != nil {
+			b.Fatal(err)
+		}
+		writeWorkspace(b, dir, map[string]string{name: string(raw)})
+	}
+	edit(os.Getenv(p.src), 0)
+	s.benchmarkEdits(b, p, want, 0, edit)
+}
+
 func TestShellCheckAspect(t *testing.T) {
 	s := setup(t)
 	t.Setenv("USE_BAZEL_VERSION", "9.3.3")

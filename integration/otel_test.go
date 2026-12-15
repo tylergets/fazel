@@ -8,11 +8,9 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"fazel/internal/cache"
 )
@@ -115,49 +113,9 @@ func BenchmarkOpenTelemetryEdits(b *testing.B) {
 	if err != nil {
 		b.Fatal(err)
 	}
-	type client struct {
-		suite
-		name, dir, disk string
-	}
-	args := p.buildArgs()
-	var clients []client
-	for _, name := range []string{"fazel", "baseline"} {
-		tool := s
-		if name == "baseline" {
-			tool.binary = os.Getenv("FAZEL_BENCHMARK_BASELINE")
-			if tool.binary == "" {
-				continue
-			}
-		}
-		c := client{tool, name, p.checkout(b), b.TempDir()}
-		c.build(b, c.dir, c.disk, args...)
-		if st := c.build(b, c.dir, c.disk, args...); !st.Hit || st.Restored != p.actions() {
-			b.Fatalf("%s warm: %+v", c.name, st)
-		}
-		clients = append(clients, c)
-	}
-	samples := buildSamples{}
-	i := 0
-	for b.Loop() {
-		b.StopTimer()
-		i++
-		for _, c := range clients {
-			writeWorkspace(b, c.dir, map[string]string{source: fmt.Sprintf("%s// edit %d\n", original, i)})
-			b.StartTimer()
-			start := time.Now()
-			st := c.build(b, c.dir, c.disk, args...)
-			wall := time.Since(start)
-			b.StopTimer()
-			if !st.Hit || st.Evaluations != 0 || st.Executed != 1 || st.Restored != p.actions()-1 {
-				b.Fatalf("%s edit: %+v", c.name, st)
-			}
-			compareProducts(b, want, p.products(b, filepath.Join(c.dir, "fazel-bin")))
-			samples.record(b, c.name, wall, st, len(want))
-		}
-		slices.Reverse(clients)
-		b.StartTimer()
-	}
-	samples.report(b)
+	s.benchmarkEdits(b, p, want, 1, func(dir string, i int) {
+		writeWorkspace(b, dir, map[string]string{source: fmt.Sprintf("%s// edit %d\n", original, i)})
+	})
 }
 
 func TestOpenTelemetry(t *testing.T) {

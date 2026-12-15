@@ -31,6 +31,56 @@ func (samples buildSamples) report(b *testing.B) {
 	}
 }
 
+// Alternate independent clients on edits that preserve all Bazel products.
+// Prime each checkout first; only the build command is timed.
+func (s suite) benchmarkEdits(b *testing.B, p project, want map[string]fingerprint, executions int, edit func(string, int)) {
+	type client struct {
+		suite
+		name, dir, disk string
+	}
+	args := p.buildArgs()
+	var clients []client
+	for _, name := range []string{"fazel", "baseline"} {
+		tool := s
+		if name == "baseline" {
+			tool.binary = os.Getenv("FAZEL_BENCHMARK_BASELINE")
+			if tool.binary == "" {
+				continue
+			}
+		}
+		c := client{tool, name, p.checkout(b), b.TempDir()}
+		c.build(b, c.dir, c.disk, args...)
+		if st := c.build(b, c.dir, c.disk, args...); !st.Hit || st.Restored != p.actions() {
+			b.Fatalf("%s warm: %+v", c.name, st)
+		}
+		clients = append(clients, c)
+	}
+	samples := buildSamples{}
+	i := 0
+	for b.Loop() {
+		b.StopTimer()
+		i++
+		for _, c := range clients {
+			edit(c.dir, i)
+			b.StartTimer()
+			start := time.Now()
+			st := c.build(b, c.dir, c.disk, args...)
+			wall := time.Since(start)
+			b.StopTimer()
+			// The old lockfile implementation reanalyzes on every edit.
+			requireHit := c.name == "fazel" || executions != 0
+			if requireHit && (!st.Hit || st.Evaluations != 0) || st.Executed != executions || st.Restored != p.actions()-executions {
+				b.Fatalf("%s edit: %+v", c.name, st)
+			}
+			compareProducts(b, want, p.productsWithCache(b, filepath.Join(c.dir, "fazel-bin"), c.disk))
+			samples.record(b, c.name, wall, st, len(want))
+		}
+		slices.Reverse(clients)
+		b.StartTimer()
+	}
+	samples.report(b)
+}
+
 // Prime each server with its own binary. The client has no prior checkout,
 // extracted repositories, analysis records or action results.
 func BenchmarkFreshWorker(b *testing.B) {

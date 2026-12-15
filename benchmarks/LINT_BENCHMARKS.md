@@ -52,3 +52,26 @@ Separate medians exclude some process overhead and need not sum to wall time.
   reuse the cold build's caches. The fresh checkout shares disk caches;
   the fresh worker starts with empty disk caches and a primed HTTP server.
   Setup, cache seeding and product checks are untimed.
+
+## Editing unrelated extension facts
+
+`BenchmarkLintLockEdits` starts with Bazel 9.3.3's generated `MODULE.bazel.lock`
+and changes a different extension's version field on every build. Fazel now
+checks the facts visible to the extensions that ran. A watched read of the
+whole file still invalidates analysis on any edit.
+
+| Fazel | Wall (ms) | Analysis | Inputs | Execution | BUILD evaluations |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `d36515a` | 650.0 | 627.3 | 0.433 | 0.357 | 165 |
+| `8b3bf1d` | 9.984 | 5.068 | 0.306 | 0.384 | 0 |
+
+Medians of nine alternating pairs with eight jobs on a shared Ryzen 9 7940HS.
+Each binary warmed its own checkout and disk cache. All 18 builds matched
+Bazel's 12 products and restored eight actions. The new build finished faster
+in every pair. These timings compare Fazel revisions; the source edit in the
+five-state comparison above changes a Python file.
+
+```sh
+FAZEL_BENCHMARK_BASELINE=/absolute/path/to/d36515a/fazel nix develop -c go test \
+  -run '^$' -bench '^BenchmarkLintLockEdits$' -benchtime=9x -count=1 -v ./integration
+```
