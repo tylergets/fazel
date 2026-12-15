@@ -2,6 +2,7 @@ package build
 
 import (
 	"encoding/json"
+	"fmt"
 	"maps"
 	"os"
 	"path"
@@ -200,22 +201,8 @@ func (w *repoWork) reuse(key string) *repository {
 	if cached.Inputs.Executed {
 		repositoryToolPath(w.a.graph.RepoEnv)
 	}
-	// Compute the tree key while the manifest is compact. GetOutput checks
-	// each binary's digest and the key-bound checksum in the same pass.
-	tree := cache.Key("generated-repo", cached.Files)
-	for name, file := range cached.Files {
-		if file.Blob != "" {
-			var digest string
-			raw, ok := local.GetOutput(cache.Key("repository-file", file.Blob), &cache.Output{Digest: &digest})
-			if !ok || digest != file.Blob {
-				return nil
-			}
-			file.Data, file.Blob = raw, ""
-			cached.Files[name] = file
-		}
-	}
 	repo := &repository{Generated: cached.Files}
-	if err := repo.publishGenerated(w.a.repositoryCache, tree); err != nil {
+	if err := repo.materializeGenerated(w.a.repositoryCache); err != nil {
 		return nil
 	}
 	for name, digest := range cached.Inputs.Sources {
@@ -225,4 +212,62 @@ func (w *repoWork) reuse(key string) *repository {
 		w.trackTool(name, digest)
 	}
 	return repo
+}
+
+// Bootstrap tools that never enter the execution graph need only a verified
+// path. Reuse their local file identities, and repair damaged copies from
+// the checksummed payload or the original bytes after a rule rerun.
+func (r *repository) prepareGenerated(local cache.Store, manifest map[string]repoFile, published bool) error {
+	for name, entry := range manifest {
+		if entry.Blob == "" {
+			continue
+		}
+		if !validPath(name) {
+			return fmt.Errorf("invalid generated repository path %q", name)
+		}
+		file := r.Generated[name]
+		src := path.Join(r.localRoot, name)
+		if published {
+			if info, err := os.Lstat(src); err == nil && info.Mode().IsRegular() && info.Mode()&0111 == entry.Exec {
+				if got, err := fileDigest(src, info, local.Dir); err == nil && got == entry.Blob {
+					continue
+				}
+			}
+		}
+		if file.Blob != "" {
+			var digest string
+			raw, ok := local.GetOutput(cache.Key("repository-file", file.Blob), &cache.Output{Digest: &digest})
+			if !ok || digest != file.Blob {
+				return fmt.Errorf("missing or corrupt generated repository file %s", name)
+			}
+			file.Data, file.Blob = raw, ""
+			r.Generated[name] = file
+		}
+		if published {
+			if err := cache.WriteFile(src, file.Data, 0444|file.Exec&0111); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// Only physical consumers need the payload in a portable analysis record.
+// Do not publish a tree that changed after its identity was checked.
+func (r *repository) retainGeneratedPayloads() error {
+	for name, file := range r.Generated {
+		if file.Blob == "" {
+			continue
+		}
+		data, err := os.ReadFile(path.Join(r.localRoot, name))
+		if err != nil {
+			return err
+		}
+		if cache.Digest(data) != file.Blob {
+			return fmt.Errorf("generated repository file %s changed during analysis", name)
+		}
+		file.Data, file.Blob = data, ""
+		r.Generated[name] = file
+	}
+	return nil
 }

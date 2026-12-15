@@ -292,6 +292,11 @@ func (g *graph) finishRepositories(c repositoryCache, requested []string) error 
 			}
 		}
 	}
+	for _, r := range g.Repositories {
+		if err := r.retainGeneratedPayloads(); err != nil {
+			return err
+		}
+	}
 	if len(ephemeral) > 0 {
 		unused := func(name string) bool {
 			repo, _ := splitRepository(name)

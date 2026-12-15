@@ -940,6 +940,63 @@ find = repository_rule(implementation=_impl)`, sha256.Sum256([]byte("missing")))
 	check("edited-two-transitive?", true)
 }
 
+func TestGeneratedRepositoryPayload(t *testing.T) {
+	s := setup(t)
+	dir, local, dist := t.TempDir(), t.TempDir(), t.TempDir()
+	t.Setenv("BAZEL_DISTDIR", dist)
+	writeWorkspace(t, dist, map[string]string{"seed.txt": "seed"})
+	writeWorkspace(t, dir, map[string]string{
+		"MODULE.bazel": `module(name="demo")
+generate = use_repo_rule("//:generate.bzl", "generate")
+generate(name="assets")`,
+		"generate.bzl": fmt.Sprintf(`def _impl(ctx):
+    ctx.download("https://example.invalid/seed.txt", "seed", sha256="%x")
+    ctx.file("payload", ctx.read("seed") * 300000, executable=False)
+    ctx.file("BUILD", 'exports_files(["payload"])')
+    return ctx.repo_metadata(reproducible=True)
+generate = repository_rule(implementation=_impl)`, sha256.Sum256([]byte("seed"))),
+		"BUILD":  `genrule(name="copy", srcs=["@assets//:payload", "suffix"], outs=["copy.txt"], cmd="cat $(SRCS) > $@")`,
+		"suffix": "",
+	})
+	s.build(t, dir, local, "//:copy")
+	// Damage the published tree without changing size, mtime or mode.
+	files, err := filepath.Glob(filepath.Join(local, "repositories/*/payload"))
+	if err != nil || len(files) != 1 {
+		t.Fatalf("missing generated payload: %v %v", files, err)
+	}
+	info, err := os.Stat(files[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cache.WriteFile(files[0], bytes.Repeat([]byte("bad!"), 300000), info.Mode()); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(files[0], info.ModTime(), info.ModTime()); err != nil {
+		t.Fatal(err)
+	}
+	editArchiveSource(t, filepath.Join(dir, "BUILD"), "genrule(", "# reload\ngenrule(")
+	if st := s.build(t, dir, local, "//:copy"); st.Hit || st.Restored != 1 {
+		t.Fatalf("damaged repository changed action inputs: %+v", st)
+	}
+	// The verified local tree can serve analysis, but an empty worker
+	// still needs the bytes from the new graph, even on an action miss.
+	editArchiveSource(t, filepath.Join(dir, "BUILD"), "genrule(", "# reload again\ngenrule(")
+	s.build(t, dir, local, "//:copy")
+	remote := httptest.NewServer(cache.Store{Dir: local}.Handler())
+	defer remote.Close()
+	fresh := t.TempDir()
+	if st := s.build(t, dir, fresh, "--remote-cache="+remote.URL, "//:copy"); !st.Hit || st.Restored != 1 {
+		t.Fatalf("fresh worker: %+v", st)
+	}
+	writeWorkspace(t, dir, map[string]string{"suffix": "!"})
+	if st := s.build(t, dir, fresh, "//:copy"); !st.Hit || st.Executed != 1 {
+		t.Fatalf("expected a new action: %+v", st)
+	}
+	if data, err := os.ReadFile(filepath.Join(dir, "fazel-bin/copy.txt")); err != nil || string(data) != strings.Repeat("seed", 300000)+"!" {
+		t.Fatalf("wrong generated payload: %d bytes, %v", len(data), err)
+	}
+}
+
 func TestArchiveInspection(t *testing.T) {
 	s := setup(t)
 	dir, dist, local := t.TempDir(), t.TempDir(), t.TempDir()

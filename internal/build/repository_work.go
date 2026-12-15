@@ -901,14 +901,13 @@ func (w *repoWork) finish() (*repository, error) {
 }
 
 func (r *repository) materializeGenerated(c repositoryCache) error {
-	return r.publishGenerated(c, cache.Key("generated-repo", generatedManifest(r.Generated)))
-}
-
-func (r *repository) publishGenerated(c repositoryCache, tree string) error {
 	base := path.Join(c.store.Dir, "repositories")
-	r.localRoot = path.Join(base, tree)
-	if info, err := os.Stat(r.localRoot); err == nil && info.IsDir() {
-		return nil
+	manifest := generatedManifest(r.Generated)
+	r.localRoot = path.Join(base, cache.Key("generated-repo", manifest))
+	info, err := os.Stat(r.localRoot)
+	published := err == nil && info.IsDir()
+	if err := r.prepareGenerated(cache.Store{Dir: c.store.Dir}, manifest, published); err != nil || published {
+		return err
 	}
 	if err := os.MkdirAll(base, 0755); err != nil {
 		return err
