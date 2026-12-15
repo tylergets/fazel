@@ -294,10 +294,30 @@ func (s suite) worktrees(t *testing.T, oracle string) {
 		}
 		c := s.checkout(t)
 		edit(c)
-		st = s.build(t, c, local, "//cross:build")
+		server := httptest.NewServer(remote.Handler())
+		defer server.Close()
+		st = s.build(t, c, local, "--remote-cache="+server.URL, "--remote-upload", "//cross:build")
 		compare(t, changed, c, "cross")
 		if st.Hit || st.Executed != 1 {
 			t.Errorf("transitive BUILD edit should invalidate analysis, got %+v", st)
+		}
+		for _, disk := range []string{local, t.TempDir()} {
+			for _, modified := range []bool{false, true} {
+				dir, want := s.checkout(t), oracle
+				if modified {
+					edit(dir)
+					want = changed
+				}
+				args := []string{"//cross:build"}
+				if disk != local {
+					args = append([]string{"--remote-cache=" + server.URL}, args...)
+				}
+				st := s.build(t, dir, disk, args...)
+				compare(t, want, dir, "cross")
+				if !st.Hit || st.Evaluations != 0 || st.Restored != 1 {
+					t.Fatalf("remote=%v modified=%v: %+v", disk != local, modified, st)
+				}
+			}
 		}
 	})
 	t.Run("new_package_boundary", func(t *testing.T) {

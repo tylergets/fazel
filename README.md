@@ -1390,6 +1390,12 @@ Worktrees with different root `MODULE.bazel` contents keep separate graphs.
 For the same command, compilation mode, C++ flags and target list, Fazel checks the
 transitive BUILD and `.bzl` contents, glob results and package boundaries.
 An uncommitted change to a dependency can invalidate the graph.
+When two worktrees differ in a dependency's BUILD file or a shared `.bzl`
+file, Fazel can keep both graphs in the disk and HTTP caches. On the first
+collision it uses the differing file's digest to select between them.
+It follows at most three such lookups and validates the selected graph
+against the checkout. Worktrees that never collide pay no extra lookup.
+
 For external dependencies, Fazel also checks the repository declarations,
 registry metadata and patches, extension code, repository tool contents
 and declared `repository_rule(environ = …)` values. The graph includes

@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"maps"
 	"os"
 	"slices"
@@ -23,9 +24,106 @@ type graphIndex struct {
 	Facts      factInputs `json:",omitempty"`
 }
 
-func (a *analyzer) saveGraph(store cache.Store, key string, data []byte) {
+// Stable workspaces pay no extra lookup. If two checkouts collide
+// on the same analysis key, split that leaf on one differing local input.
+// Subsequent versions of that input go directly to their own graph. Limit
+// the number of redirects (and HTTP round trips) on unrelated edits.
+type graphSlot struct {
+	base, leaf string
+	previous   string
+	packages   map[string]string
+	modules    map[string]string
+}
+
+const maxGraphSplits = 3
+
+func variantKey(key, path, digest string) string {
+	return cache.Key("graph-variant", [3]string{key, path, digest})
+}
+
+func (a *analyzer) variantDigest(name string) (string, bool) {
+	if pkg, ok := strings.CutPrefix(name, "//"); ok {
+		if pkg != "" && (!validPath(pkg) || strings.HasPrefix(pkg, "external/")) {
+			return "", false
+		}
+		f, err := a.lookup(pkg)
+		if err != nil {
+			return "", false
+		}
+		return f.digest, true
+	}
+	return watchedDigest(name)
+}
+
+func watchedDigest(name string) (string, bool) {
+	if !validTargetName(name) || strings.HasPrefix(name, "external/") {
+		return "", false
+	}
+	data, err := os.ReadFile(name)
+	if err != nil {
+		return "", os.IsNotExist(err)
+	}
+	return cache.Digest(data), true
+}
+
+// Prefer a shared macro over a BUILD file when both changed. Only split on
+// observations common to both graphs, never on an old repository mapping.
+func (s *graphSlot) difference(g graph) (path, before, after string) {
+	compare := func(prefix string, previous, current map[string]string) {
+		for name, old := range previous {
+			now, ok := current[name]
+			if !ok || now == old || strings.HasPrefix(name, "external/") {
+				continue
+			}
+			if path == "" || prefix+name < path {
+				path, before, after = prefix+name, old, now
+			}
+		}
+	}
+	compare("", s.modules, g.Modules)
+	if path == "" {
+		compare("//", s.packages, g.Packages)
+	}
+	return
+}
+
+// Don't retain an old graph's command lines and generated blobs throughout
+// reanalysis. Re-key the local record only if it is still the one we saw.
+func (s *graphSlot) preserve(store cache.Store, key string) error {
+	return store.PutStream(key, nil, func(dst io.Writer) error {
+		var digest string
+		out := cache.Output{Digest: &digest, Unpack: func(src io.Reader) error {
+			_, err := io.Copy(dst, src)
+			return err
+		}}
+		small, ok := (cache.Store{Dir: store.Dir}).GetOutput(s.leaf, &out)
+		if !ok || digest != s.previous {
+			return fmt.Errorf("analysis cache entry changed")
+		}
+		if small != nil {
+			_, err := dst.Write(small)
+			return err
+		}
+		return nil
+	})
+}
+
+func (s *graphSlot) put(store cache.Store, key string, g graph, data []byte) {
+	// Changing a watched repository input can select another slot entirely.
+	if key == s.base {
+		key = s.leaf
+		if name, old, now := s.difference(g); name != "" && s.preserve(store, variantKey(key, name, old)) == nil {
+			store.Put(variantKey(key, name, now), data)
+			store.Put(key, append([]byte{1}, name...))
+			return
+		}
+	}
+	store.Put(key, data)
+}
+
+func (a *analyzer) saveGraph(store cache.Store, key string, data []byte, slot *graphSlot) {
 	if len(a.watched) == 0 && len(a.graph.ExtensionFacts) == 0 {
-		store.Put(key, data)
+		slot.put(store, key, a.graph, data)
 		return
 	}
 	index := graphIndex{Facts: a.graph.ExtensionFacts}
@@ -37,7 +135,7 @@ func (a *analyzer) saveGraph(store cache.Store, key string, data []byte) {
 	}
 	slices.Sort(index.Paths)
 	raw, _ := json.Marshal(index)
-	store.Put(cache.Key("watched-graph", []any{key, a.watched, index.Facts}), data)
+	slot.put(store, cache.Key("watched-graph", []any{key, a.watched, index.Facts}), a.graph, data)
 	store.Put(key, append([]byte{0}, raw...))
 }
 
@@ -65,11 +163,12 @@ func (index *graphIndex) refreshFacts() bool {
 	return true
 }
 
-func (a *analyzer) cachedGraph(store cache.Store, key string) (graph, bool) {
+func (a *analyzer) cachedGraph(store cache.Store, key string, slot *graphSlot) (graph, bool) {
 	if a.progress != nil {
 		defer a.progress.Activity("Checking analysis cache")()
 	}
-	data, ok := store.Get(key)
+	out := &cache.Output{Digest: &slot.previous}
+	data, ok := store.GetOutput(key, out)
 	if !ok || len(data) == 0 {
 		return graph{}, false
 	}
@@ -87,28 +186,54 @@ func (a *analyzer) cachedGraph(store cache.Store, key string) (graph, bool) {
 				observed[name] = index.LockDigest
 				continue
 			}
-			if !validTargetName(name) || strings.HasPrefix(name, "external/") {
+			digest, valid := watchedDigest(name)
+			if !valid {
 				return graph{}, false
 			}
-			src, err := os.ReadFile(name)
-			switch {
-			case err == nil:
-				observed[name] = cache.Digest(src)
-			case os.IsNotExist(err):
-				observed[name] = ""
-			default:
-				return graph{}, false
-			}
+			observed[name] = digest
 		}
-		data, ok = store.Get(cache.Key("watched-graph", []any{key, observed, index.Facts}))
+		key = cache.Key("watched-graph", []any{key, observed, index.Facts})
+		data, ok = store.GetOutput(key, out)
 		if !ok {
 			return graph{}, false
 		}
 	}
+	slot.base, slot.leaf = key, key
+	depth := 0
+	for len(data) > 0 && data[0] == 1 {
+		name := string(data[1:])
+		if depth == maxGraphSplits {
+			return graph{}, false
+		}
+		digest, valid := a.variantDigest(name)
+		if !valid {
+			return graph{}, false
+		}
+		if !strings.HasPrefix(name, "//") {
+			if observed == nil {
+				observed = make(map[string]string)
+			}
+			observed[name] = digest
+		}
+		slot.leaf = variantKey(slot.leaf, name, digest)
+		data, ok = store.GetOutput(slot.leaf, out)
+		if !ok {
+			return graph{}, false
+		}
+		depth++
+	}
 	// A previous graph may have watched different paths. The index is
 	// only a lookup hint; validate every dependency of the selected graph.
 	g, ok := decodeGraph(data)
-	return g, ok && maps.Equal(g.ExtensionFacts, index.Facts) && a.matches(g, observed)
+	if ok && maps.Equal(g.ExtensionFacts, index.Facts) {
+		if a.matches(g, observed) {
+			return g, true
+		}
+		if depth < maxGraphSplits {
+			slot.packages, slot.modules = g.Packages, g.Modules
+		}
+	}
+	return graph{}, false
 }
 
 // Store each shared header set once. Compiler and linker command lines

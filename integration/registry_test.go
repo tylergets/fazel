@@ -446,6 +446,67 @@ func BenchmarkLintLockEdits(b *testing.B) {
 	s.benchmarkEdits(b, p, want, 0, edit)
 }
 
+// Two worktrees share an output cache but configure Ruff differently in
+// lint.bzl. After priming, alternate fresh copies of each tree. The BUILD
+// and MODULE files, targets, lockfile and tool versions are identical.
+func BenchmarkLintWorktrees(b *testing.B) {
+	s := setup(b)
+	b.Setenv("USE_BAZEL_VERSION", "9.3.3")
+	lintWorkspace(b)
+	p := lintProject
+	args := p.buildArgs()
+	checkout := func(i int) string {
+		dir := p.checkout(b)
+		if i == 1 {
+			editArchiveSource(b, filepath.Join(dir, "lint.bzl"), `args = ["--no-cache"]`, `args = ["--no-cache", "--ignore=F821"]`)
+		}
+		return dir
+	}
+	var want [2]map[string]fingerprint
+	for i := range want {
+		dir := checkout(i)
+		run(b, dir, os.Getenv("BAZEL_9"), bazel9Args(b.TempDir(), "build", p.targets...)...)
+		want[i] = p.products(b, filepath.Join(dir, "bazel-bin"))
+	}
+	const code = "python.AspectRulesLintRuff.out.exit_code"
+	if want[0][code].hash != sha256.Sum256([]byte("1\n")) || want[1][code].hash != sha256.Sum256([]byte("0\n")) {
+		b.Fatal("expected different Ruff results")
+	}
+	disks := map[string]string{}
+	for _, binary := range []string{s.binary, os.Getenv("FAZEL_BENCHMARK_BASELINE")} {
+		if binary == "" {
+			continue
+		}
+		disks[binary] = b.TempDir()
+		for i := range want {
+			dir := checkout(i)
+			suite{binary: binary}.build(b, dir, disks[binary], args...)
+			compareProducts(b, want[i], p.productsWithCache(b, filepath.Join(dir, "fazel-bin"), disks[binary]))
+		}
+	}
+	samples := buildSamples{}
+	next := map[string]int{}
+	benchmarkAnalysis(b, s, func(tool suite, _ int) int64 {
+		i := next[tool.binary]
+		next[tool.binary] = 1 - i
+		dir, disk := checkout(i), disks[tool.binary]
+		start := time.Now()
+		st := tool.build(b, dir, disk, args...)
+		wall := time.Since(start)
+		name := "fazel"
+		if tool.binary != s.binary {
+			name = "baseline"
+		}
+		if name == "fazel" && (!st.Hit || st.Evaluations != 0) || st.Executed != 0 || st.Restored != p.actions() {
+			b.Fatalf("%s variant %d: %+v", name, i, st)
+		}
+		compareProducts(b, want[i], p.productsWithCache(b, filepath.Join(dir, "fazel-bin"), disk))
+		samples.record(b, name, wall, st, len(want[i]))
+		return st.Analysis
+	})
+	samples.report(b)
+}
+
 func TestShellCheckAspect(t *testing.T) {
 	s := setup(t)
 	t.Setenv("USE_BAZEL_VERSION", "9.3.3")

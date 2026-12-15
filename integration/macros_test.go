@@ -888,8 +888,10 @@ int main(int argc, char** argv) {
 func TestLargeGenrule(t *testing.T) {
 	s := setup(t)
 	files := map[string]string{
-		"WORKSPACE": "",
-		"bundle/BUILD": `genrule(
+		"WORKSPACE":         "",
+		"bundle/suffix.bzl": `SUFFIX = "ijklmnop"`,
+		"bundle/BUILD": `load(":suffix.bzl", "SUFFIX")
+genrule(
     name = "first",
     outs = ["prefix.txt"],
     cmd = "printf %s " + ("abcdefgh" * 120000) + " > $@",
@@ -898,7 +900,7 @@ genrule(
     name = "build",
     srcs = [":first"],
     outs = ["index.txt"],
-    cmd = "echo $$0 > $@; cat $< >> $@; printf %s " + ("ijklmnop" * 18000) + " >> $@",
+    cmd = "echo $$0 > $@; cat $< >> $@; printf %s " + (SUFFIX * 18000) + " >> $@",
 )`,
 	}
 	ref := t.TempDir()
@@ -921,7 +923,8 @@ genrule(
 		compare(t, want, dir, "bundle")
 	}
 	// A same-size change to the final script must not invalidate the first.
-	files["bundle/BUILD"] = strings.Replace(files["bundle/BUILD"], "ijklmnop", "qrstuvwx", 1)
+	original := files["bundle/suffix.bzl"]
+	files["bundle/suffix.bzl"] = `SUFFIX = "qrstuvwx"`
 	dir, ref := t.TempDir(), t.TempDir()
 	writeWorkspace(t, dir, files)
 	writeWorkspace(t, ref, files)
@@ -929,6 +932,13 @@ genrule(
 		t.Fatalf("expected only the changed script and its consumer to run: %+v", st)
 	}
 	compare(t, s.bazel(t, ref, "//bundle:build"), dir, "bundle")
+	files["bundle/suffix.bzl"] = original
+	dir = t.TempDir()
+	writeWorkspace(t, dir, files)
+	if st := build(dir); !st.Hit || st.Restored != 4 || st.Evaluations != 0 {
+		t.Fatalf("original script graph lost after edit: %+v", st)
+	}
+	compare(t, want, dir, "bundle")
 }
 
 func TestStarlarkLocation(t *testing.T) {
@@ -998,11 +1008,14 @@ def bundle(name):
 	for _, step := range []struct {
 		path, contents string
 		executed       int
+		hit            bool
 	}{
-		{"", "", 2},
-		{"bundles/a/data/dir/three.txt", "three\n", 1},
-		{"bundles/a/data/dir/BUILD", "", 0},
-		{"defs/config.bzl", `HEADER = "new"`, 2},
+		{"", "", 2, false},
+		{"bundles/a/data/dir/three.txt", "three\n", 1, false},
+		{"bundles/a/data/dir/BUILD", "", 0, false},
+		{"defs/config.bzl", `HEADER = "new"`, 2, false},
+		{"defs/config.bzl", `HEADER = "first"`, 0, true},
+		{"bundles/b/data/more.txt", "more\n", 1, false},
 	} {
 		if step.path != "" {
 			files[step.path] = step.contents
@@ -1013,7 +1026,7 @@ def bundle(name):
 		want := s.bazel(t, ref, targets...)
 		st := s.build(t, dir, cache, targets...)
 		compare(t, want, dir, "bundles")
-		if st.Hit || st.Executed != step.executed {
+		if st.Hit != step.hit || st.Executed != step.executed {
 			t.Fatalf("after %q: unexpected reuse %+v", step.path, st)
 		}
 	}

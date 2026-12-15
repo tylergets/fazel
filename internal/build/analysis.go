@@ -565,7 +565,7 @@ func analyze(targets []string, store cache.Store, stats *Stats, opts Options) (g
 	if err != nil {
 		return graph{}, err
 	}
-	keyParts := []string{"graph-v138", runtime.GOOS, runtime.GOARCH, version, opts.Mode, opts.Command, os.Getenv("FAZEL_SCRIPT_SHELL"), ignoreDigest}
+	keyParts := []string{"graph-v139", runtime.GOOS, runtime.GOARCH, version, opts.Mode, opts.Command, os.Getenv("FAZEL_SCRIPT_SHELL"), ignoreDigest}
 	// Worktrees often build identical labels with different SDK versions.
 	// Keep their analysis records side by side rather than overwriting the
 	// last graph whenever a checkout changes the root module.
@@ -591,7 +591,8 @@ func analyze(targets []string, store cache.Store, stats *Stats, opts Options) (g
 		keyParts = append(keyParts, l.String(), f.digest)
 	}
 	key := cache.Key("analysis", keyParts)
-	if hit, ok := a.cachedGraph(store, key); ok {
+	var slot graphSlot
+	if hit, ok := a.cachedGraph(store, key, &slot); ok {
 		stats.AnalysisHit = true
 		return hit, nil
 	}
@@ -686,7 +687,7 @@ func analyze(targets []string, store cache.Store, stats *Stats, opts Options) (g
 	if err != nil {
 		return graph{}, err
 	}
-	a.saveGraph(store, key, data)
+	a.saveGraph(store, key, data, &slot)
 	return a.graph, nil
 }
 
