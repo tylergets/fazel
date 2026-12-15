@@ -107,10 +107,13 @@ func (a *analyzer) dependency(dep label, child target) *dependency {
 	if d.files == nil {
 		d.files = &fileSet{}
 		for _, file := range child.files {
+			if tree := a.treeFiles[file]; tree != nil {
+				d.files.direct = append(d.files.direct, tree)
+				continue
+			}
 			rel, _ := relativeFile(file, a.binPrefix())
 			f := &ruleFile{name: file, short: shortPath(rel), owner: dep}
 			if producer := a.producers[file]; producer != nil {
-				f.directory = producer.isTree(file)
 				f.symlink = producer.LinkTarget != ""
 			}
 			d.files.direct = append(d.files.direct, f)

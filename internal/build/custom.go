@@ -1039,6 +1039,12 @@ func (a *analyzer) resolveCustom(l label, r *rule) (target, error) {
 			continue
 		}
 		a.producers[name] = producer
+		if declared.file.directory {
+			if a.treeFiles == nil {
+				a.treeFiles = make(map[string]*ruleFile)
+			}
+			a.treeFiles[name] = declared.file
+		}
 	}
 	if err := t.acceptProviders(result, false); err != nil {
 		return target{}, err

@@ -9,12 +9,17 @@ import (
 	"go.starlark.net/starlark"
 )
 
-// File values can travel through providers. Only the execution path enters
-// the action graph; Starlark cannot construct a File from a string.
+// File values can travel through providers. Deferred tree mappers also
+// need the declaring label and short path when reconstructing members.
 type ruleFile struct {
 	name, short        string
 	owner              label
 	directory, symlink bool
+	memberOffset       int32
+}
+
+func (f *ruleFile) member(name string) *ruleFile {
+	return &ruleFile{name: name, short: f.short + name[len(f.name):], owner: f.owner, memberOffset: int32(len(f.name) + 1)}
 }
 
 func (*ruleFile) Type() string { return "File" }
@@ -31,7 +36,7 @@ func (f *ruleFile) Cmp(other starlark.Value, _ int) (int, error) {
 	return strings.Compare(f.name, other.(*ruleFile).name), nil
 }
 func (*ruleFile) AttrNames() []string {
-	return []string{"basename", "dirname", "extension", "is_directory", "is_source", "is_symlink", "owner", "path", "root", "short_path"}
+	return []string{"basename", "dirname", "extension", "is_directory", "is_source", "is_symlink", "owner", "path", "root", "short_path", "tree_relative_path"}
 }
 func (f *ruleFile) Attr(name string) (starlark.Value, error) {
 	switch name {
@@ -67,6 +72,11 @@ func (f *ruleFile) Attr(name string) (starlark.Value, error) {
 		return starlark.String(f.name), nil
 	case "short_path":
 		return starlark.String(f.short), nil
+	case "tree_relative_path":
+		if f.memberOffset == 0 {
+			return nil, fmt.Errorf("%s is not a tree artifact member", f)
+		}
+		return starlark.String(f.name[f.memberOffset:]), nil
 	}
 	return nil, nil
 }

@@ -98,6 +98,9 @@ generated version file. The archive, mtree manifest and version file match
 Bazel 9.3.3 byte for byte. Across three rounds Fazel took 219 ms cold, 21 ms
 in a fresh checkout with a warm disk cache and 33 ms after a release notes
 edit. Bazel in batch mode took 4.133 s, 3.294 s and 3.357 s.
+The [generated-directory test](integration/tar_test.go) also checks that
+`tar.bzl` can rebuild its manifest and archive after a tree member changes
+on a fresh HTTP worker with only bsdtar in the distdir.
 
 On [fresh HTTP workers](benchmarks/FRESH_WORKER_BENCHMARKS.md), skipping
 archives used only during analysis cut median restore time from 119 to 22 ms
@@ -820,7 +823,7 @@ With this file in `docs/BUILD`, `fazel build //docs:manual` writes
 | Starlark `executable` and `test` rules, `ctx.outputs.executable`, `args`, `DefaultInfo`, `ctx.runfiles`, `merge`, `merge_all` and `ctx.expand_location` with explicit targets | Runfiles symlink maps and full test attributes |
 | `ctx.bin_dir.path`, `ctx.configuration.default_shell_env`, `ctx.actions.write`, `expand_template`, `declare_file`, `run_shell`, `run`, `FilesToRunProvider` tools and target `_validation` outputs | Resource-aware scheduling and full action APIs |
 | `Args.use_param_file`, `set_param_file_format` and `ctx.actions.write` with `Args`, including generated directory inputs | Custom `--min_param_file_size` and persistent workers |
-| `Args.add`, `add_all` and `add_joined` with formatting, deduplication, `map_each` with an optional directory expander for regular files, and automatic tree expansion | `map_each` on expanded trees |
+| `Args.add`, `add_all` and `add_joined` with formatting, deduplication, automatic tree expansion, top-level `map_each` callbacks and `DirectoryExpander.expand` | Closures and complex captured globals in tree callbacks |
 | `declare_directory` alongside files and other trees in one action, `declare_symlink` with a relative in-tree `target_path`, `symlink(target_file=…)` for files | Links inside tree artifacts and absolute unresolved links |
 | Native `py_binary`, `py_library` and `py_test` with local Python 3, Bazel 7's launcher and the `rules_python` 0.25.0 `py_binary` macro | Custom Python runtimes, zip launchers and full `rules_python` support |
 | Bzlmod `rules_java` 7.11.1 binaries, libraries and tests with `.java` sources, `deps`, `runtime_deps`, `exports`, `javacopts`, `jvm_flags`, JUnit or a test main, and Java binaries as genrule tools | Other Java toolchains, resources and deploy JARs |
@@ -1035,6 +1038,12 @@ match their local metadata, including inode and change time. A downstream
 cache miss stages a verified copy from the record. `Args.add_all` and
 `add_joined` expand declared directory inputs into sorted file paths at
 that point. Use `expand_directories = False` to pass the directory itself.
+Tree callbacks can read `File.tree_relative_path` or expand the directory
+explicitly. The action key includes the callback source, the top-level
+helpers it references and their string, integer, boolean or `None` constants.
+Fazel compiles these functions on action misses without loading BUILD files
+or fetching the rules again.
+
 Relative links are separate outputs. For links to an external repository
 root, Fazel mirrors Bazel's directory depth under `fazel-out/.layout/` and
 points the corresponding bin directory there. The link keeps its original

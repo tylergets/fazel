@@ -199,7 +199,8 @@ type analysisState struct {
 	modules           map[string]*starlark.Program
 	watched           map[string]string // root extension inputs, including absent files
 	downloadFailed    bool
-	producers         map[string]*action // deferred outputs, including files passed through providers
+	producers         map[string]*action   // deferred outputs, including files passed through providers
+	treeFiles         map[string]*ruleFile // preserve the declaring owner through native filegroups
 	graph             graph
 	base              *analyzer
 	exec              *analyzer
@@ -529,7 +530,7 @@ func analyze(targets []string, store cache.Store, stats *Stats, opts Options) (g
 	if err != nil {
 		return graph{}, err
 	}
-	keyParts := []string{"graph-v73", runtime.GOOS, runtime.GOARCH, version, opts.Mode, opts.Command, os.Getenv("FAZEL_SCRIPT_SHELL"), ignoreDigest}
+	keyParts := []string{"graph-v74", runtime.GOOS, runtime.GOARCH, version, opts.Mode, opts.Command, os.Getenv("FAZEL_SCRIPT_SHELL"), ignoreDigest}
 	// Worktrees often build identical labels with different SDK versions.
 	// Keep their analysis records side by side rather than overwriting the
 	// last graph whenever a checkout changes the root module.

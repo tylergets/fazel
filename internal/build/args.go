@@ -107,6 +107,7 @@ type treeArgs struct {
 	At     int
 	Values []string
 	Trees  []int
+	Mapper *treeMapper `json:",omitempty"`
 }
 
 func (*commandArgs) Type() string         { return "Args" }
@@ -136,20 +137,53 @@ func newArgs(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwarg
 	return new(commandArgs), nil
 }
 
-// For a regular file DirectoryExpander.expand is the identity singleton.
-// A generated tree cannot be inspected until its producer has run.
-var directoryExpander = record("DirectoryExpander", starlark.StringDict{
-	"expand": starlark.NewBuiltin("expand", func(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+var directoryExpander = newDirectoryExpander(nil, nil)
+
+func newDirectoryExpander(tree *ruleFile, members []string) starlark.Value {
+	expand := starlark.NewBuiltin("expand", func(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 		var file *ruleFile
 		if err := starlark.UnpackArgs(fn.Name(), args, kwargs, "file", &file); err != nil {
 			return nil, err
 		}
-		if file.directory {
+		if !file.directory {
+			return starlark.NewList([]starlark.Value{file}), nil
+		}
+		if file != tree {
 			return nil, fmt.Errorf("map_each cannot expand generated directory %s", file)
 		}
-		return starlark.NewList([]starlark.Value{file}), nil
-	}),
-})
+		items := make([]starlark.Value, len(members))
+		for i, name := range members {
+			items[i] = tree.member(name)
+		}
+		return starlark.NewList(items), nil
+	})
+	return record("DirectoryExpander", starlark.StringDict{"expand": expand})
+}
+
+func appendMapped(values []string, thread *starlark.Thread, mapper starlark.Callable, value, expander starlark.Value) ([]string, error) {
+	params := starlark.Tuple{value}
+	if fn, ok := mapper.(*starlark.Function); ok && fn.NumParams() >= 2 {
+		params = append(params, expander)
+	}
+	mapped, err := starlark.Call(thread, mapper, params, nil)
+	if err != nil {
+		return nil, err
+	}
+	if mapped == starlark.None {
+		return values, nil
+	}
+	if text, ok := starlark.AsString(mapped); ok {
+		return append(values, text), nil
+	}
+	if list, ok := mapped.(*starlark.List); ok {
+		var items stringList
+		if err := items.Unpack(list); err != nil {
+			return nil, err
+		}
+		return append(values, items...), nil
+	}
+	return nil, fmt.Errorf("map_each must return a string, list of strings or None, got %s", mapped.Type())
+}
 
 func (a *commandArgs) add(thread *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 	if a.frozen {
@@ -194,45 +228,45 @@ func (a *commandArgs) add(thread *starlark.Thread, fn *starlark.Builtin, args st
 	}
 	var values []string
 	var trees []int
+	var deferred *treeMapper
 	callback, _ := mapper.(*starlark.Function)
 	for value := range starlark.Elements(items) {
 		f, file := value.(*ruleFile)
-		if file && f.directory && expand {
-			if fn.Name() == "add" || mapper != nil {
-				return nil, fmt.Errorf("directory expansion requires add_all or add_joined without map_each")
+		if file && f.directory && (expand || callback != nil && callback.NumParams() >= 2) {
+			if fn.Name() == "add" {
+				return nil, fmt.Errorf("directory expansion requires add_all or add_joined")
+			}
+			if mapper != nil {
+				if callback == nil {
+					return nil, fmt.Errorf("tree map_each requires a Starlark function")
+				}
+				if deferred == nil {
+					var err error
+					deferred, err = thread.Local("analyzer").(*analyzer).treeMapper(callback, !expand)
+					if err != nil {
+						return nil, err
+					}
+				}
+				deferred.Trees = append(deferred.Trees, mappedTree{f.short, f.owner.pkg, f.owner.name})
 			}
 			trees = append(trees, len(values))
+			values = append(values, f.name)
+			continue
 		}
 		if mapper != nil {
-			params := starlark.Tuple{value}
-			if callback != nil && callback.NumParams() >= 2 {
-				params = append(params, directoryExpander)
-			}
-			mapped, err := starlark.Call(thread, mapper, params, nil)
+			var err error
+			values, err = appendMapped(values, thread, mapper, value, directoryExpander)
 			if err != nil {
 				return nil, err
 			}
-			if mapped == starlark.None {
-				continue
-			}
-			if list, ok := mapped.(*starlark.List); ok {
-				var mappedItems stringList
-				if err := mappedItems.Unpack(list); err != nil {
-					return nil, err
-				}
-				values = append(values, mappedItems...)
-				continue
-			}
-			value = mapped
-		} else if file {
+			continue
+		}
+		if file {
 			values = append(values, f.name)
 			continue
 		}
 		text, ok := starlark.AsString(value)
 		if !ok {
-			if mapper != nil {
-				return nil, fmt.Errorf("map_each must return a string, list of strings or None, got %s", value.Type())
-			}
 			return nil, fmt.Errorf("expected string or File argument")
 		}
 		values = append(values, text)
@@ -244,7 +278,7 @@ func (a *commandArgs) add(thread *starlark.Thread, fn *starlark.Builtin, args st
 			a.groups = append(a.groups, [2]int{start, len(a.Values)})
 		}
 	} else {
-		a.Expansions = append(a.Expansions, treeArgs{g, len(a.Values), values, trees})
+		a.Expansions = append(a.Expansions, treeArgs{g, len(a.Values), values, trees, deferred})
 	}
 	return a, nil
 }
@@ -318,8 +352,21 @@ func (c *argChunk) expand(dir string, members map[string][]string) ([]string, er
 		args = append(args, c.Values[next:group.At]...)
 		next = group.At
 		var values []string
+		var thread *starlark.Thread
+		var mapper *starlark.Function
+		if group.Mapper != nil {
+			if len(group.Mapper.Trees) != len(group.Trees) {
+				return nil, fmt.Errorf("invalid tree map_each owners")
+			}
+			thread = &starlark.Thread{Name: "map_each"}
+			var err error
+			mapper, err = group.Mapper.function(thread)
+			if err != nil {
+				return nil, err
+			}
+		}
 		start := 0
-		for _, i := range group.Trees {
+		for index, i := range group.Trees {
 			if i < start || i >= len(group.Values) {
 				return nil, fmt.Errorf("invalid directory argument index")
 			}
@@ -341,7 +388,26 @@ func (c *argChunk) expand(dir string, members map[string][]string) ([]string, er
 				slices.Sort(files)
 				members[tree] = files
 			}
-			values = append(values, files...)
+			if mapper == nil {
+				values = append(values, files...)
+				continue
+			}
+			meta := group.Mapper.Trees[index]
+			parent := &ruleFile{name: tree, short: meta.Short, owner: label{meta.Package, meta.Owner}, directory: true}
+			var err error
+			if group.Mapper.Manual {
+				values, err = appendMapped(values, thread, mapper, parent, newDirectoryExpander(parent, files))
+			} else {
+				for _, name := range files {
+					values, err = appendMapped(values, thread, mapper, parent.member(name), directoryExpander)
+					if err != nil {
+						break
+					}
+				}
+			}
+			if err != nil {
+				return nil, fmt.Errorf("map_each for %s: %w", tree, err)
+			}
 		}
 		values = append(values, group.Values[start:]...)
 		if c.Format == "flag_per_line" {

@@ -285,9 +285,12 @@ func TestMixedOutputs(t *testing.T) {
 bundle(name="bundle", src="version")
 filegroup(name="group", srcs=[":bundle"])
 inspect(name="inspect", srcs=[":group"], extra="extra")`,
-			"version": "first\n",
-			"extra":   "original\n",
-			"bundle.bzl": `def _bundle(ctx):
+			"version":      "first\n",
+			"extra":        "original\n",
+			"settings.bzl": `SKIP = ".txt"`,
+			"bundle.bzl": `load(":settings.bzl", _SKIP = "SKIP")
+
+def _bundle(ctx):
     manifest = ctx.actions.declare_file("manifest")
     assets = ctx.actions.declare_directory("assets")
     types = ctx.actions.declare_directory("types")
@@ -308,6 +311,14 @@ echo 'export type T = number;' > "$4/main.d.ts"
     )
     return [DefaultInfo(files=depset([manifest, assets, types, empty]))]
 
+def _describe(f):
+    if f.basename.endswith(_SKIP):
+        return None
+    return [f.short_path, f.tree_relative_path, f.extension, f.owner.name]
+
+def _children(f, expander):
+    return ["child=" + e.tree_relative_path for e in expander.expand(f)]
+
 def _inspect(ctx):
     manifest, assets, types, empty = ctx.files.srcs
     if manifest.is_directory or not assets.is_directory or not types.is_directory:
@@ -319,6 +330,8 @@ def _inspect(ctx):
     paths.add_all("--files", [assets, manifest, types, assets], before_each = "-i", uniquify = True)
     paths.add_joined("--joined", ctx.files.srcs, join_with = ":", format_each = "/%s")
     paths.add_all([assets], expand_directories = False)
+    paths.add_joined("--mapped", [assets, types], map_each = _describe, join_with = ":")
+    paths.add_all("--manual", [assets, empty], map_each = _children, expand_directories = False)
     ctx.actions.run(
         executable = "bash",
         inputs = ctx.files.srcs + [ctx.file.extra],
@@ -339,9 +352,9 @@ inspect = rule(implementation=_inspect, attrs={"srcs": attr.label_list(), "extra
 		})
 		return dir
 	}
-	oracle := func(version, extra string) map[string]fingerprint {
+	oracle := func(version, extra, settings string) map[string]fingerprint {
 		dir := checkout()
-		writeWorkspace(t, dir, map[string]string{"version": version, "extra": extra})
+		writeWorkspace(t, dir, map[string]string{"version": version, "extra": extra, "settings.bzl": settings})
 		bin := s.bazel(t, dir, "//:inspect")
 		for _, tree := range []string{"assets", "assets/sub", "types", "empty", "summary"} {
 			if err := os.Chmod(filepath.Join(bin, tree), 0755); err != nil {
@@ -350,7 +363,7 @@ inspect = rule(implementation=_inspect, attrs={"srcs": attr.label_list(), "extra
 		}
 		return project{}.scan(t, bin, dir)
 	}
-	want := oracle("first\n", "original\n")
+	want := oracle("first\n", "original\n", `SKIP = ".txt"`)
 	check := func(dir string, want map[string]fingerprint) {
 		t.Helper()
 		got := project{}.scan(t, filepath.Join(dir, "fazel-bin"), dir)
@@ -406,7 +419,16 @@ inspect = rule(implementation=_inspect, attrs={"srcs": attr.label_list(), "extra
 			if !st.Hit || st.Executed != 2 {
 				t.Fatalf("producer edit: %+v", st)
 			}
-			check(dir, oracle("second\n", "edited\n"))
+			check(dir, oracle("second\n", "edited\n", `SKIP = ".txt"`))
+			// Only the callback's imported constant changed. Its action
+			// must miss even though every input tree still matches.
+			const changed = `SKIP = ".ts"`
+			writeWorkspace(t, dir, map[string]string{"settings.bzl": changed})
+			st = s.build(t, dir, local, flags[0], "//:inspect")
+			if st.Hit || st.Executed != 1 || st.Restored != 1 {
+				t.Fatalf("mapper edit: %+v", st)
+			}
+			check(dir, oracle("second\n", "edited\n", changed))
 		}
 	}
 }

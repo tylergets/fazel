@@ -43,6 +43,65 @@ func editTar(t testing.TB, dir string) {
 	writeWorkspace(t, dir, map[string]string{"docs/release notes.txt": "Updated release notes\n"})
 }
 
+// A restored graph must still be able to run tar.bzl's map_each after a
+// generated tree changes, even without any of the rule archives.
+func TestTarTree(t *testing.T) {
+	s := setup(t)
+	t.Setenv("USE_BAZEL_VERSION", "9.3.3")
+	remote := httptest.NewServer(cache.Store{Dir: t.TempDir()}.Handler())
+	defer remote.Close()
+	p := project{name: "generated archive", count: 4}
+	checkout := func(version string) string {
+		dir := tarProject.checkout(t)
+		writeWorkspace(t, dir, map[string]string{
+			"BUILD": `load("@tar.bzl//tar:tar.bzl", "tar")
+load(":tree.bzl", "tree")
+tree(name="docs", src="VERSION")
+tar(name="bundle", srcs=[":docs", "docs/release notes.txt"])`,
+			"tree.bzl": `def _impl(ctx):
+    out = ctx.actions.declare_directory("generated")
+    ctx.actions.run_shell(
+        inputs = [ctx.file.src], outputs = [out], use_default_shell_env = True,
+        arguments = [out.path, ctx.file.src.path],
+        command = """set -eu
+mkdir -p "$1/sub dir"
+cp "$2" "$1/sub dir/$(cat "$2").txt"
+cp "$2" "$1/sub dir/version"
+""",
+    )
+    return [DefaultInfo(files = depset([out]))]
+tree = rule(implementation = _impl, attrs = {"src": attr.label(allow_single_file = True)})`,
+			"VERSION": version + "\n",
+		})
+		return dir
+	}
+	dist, workerDist := os.Getenv("BAZEL_DISTDIR"), t.TempDir()
+	if err := os.Symlink(filepath.Join(dist, "tar_linux_amd64"), filepath.Join(workerDist, "tar_linux_amd64")); err != nil {
+		t.Fatal(err)
+	}
+	for i, version := range []string{"first", "second"} {
+		ref, dir := checkout(version), checkout(version)
+		t.Setenv("BAZEL_DISTDIR", dist)
+		run(t, ref, os.Getenv("BAZEL_9"), bazel9Args(t.TempDir(), "build", "//:bundle")...)
+		bin := filepath.Join(ref, "bazel-bin")
+		for _, name := range []string{"generated", "generated/sub dir"} {
+			if err := os.Chmod(filepath.Join(bin, name), 0755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		want := p.products(t, bin)
+		if i > 0 {
+			t.Setenv("BAZEL_DISTDIR", workerDist)
+		}
+		st := s.build(t, dir, t.TempDir(), "--remote-cache="+remote.URL, "--remote-upload", "--repository_disable_download", "//:bundle")
+		if st.Hit != (i > 0) || st.Hit && st.Evaluations != 0 || st.Executed != 3 {
+			t.Fatalf("%s: %+v", version, st)
+		}
+		compareProducts(t, want, p.products(t, filepath.Join(dir, "fazel-bin")))
+		t.Logf("%s: %d products match Bazel: %+v", version, len(want), st)
+	}
+}
+
 func TestTar(t *testing.T) {
 	s := setup(t)
 	t.Setenv("USE_BAZEL_VERSION", "9.3.3")
