@@ -288,6 +288,39 @@ Path(out).write_text(repr([os.getenv("PATH"), os.environ["NOTE"], mapped, litera
 	}
 }
 
+func TestShellExecutable(t *testing.T) {
+	s := setup(t)
+	dir, local, shell := t.TempDir(), t.TempDir(), filepath.Join(t.TempDir(), "shell")
+	files := map[string]string{
+		"WORKSPACE": "",
+		"BUILD": `load(":shell.bzl", "probe")
+probe(name="probe")
+genrule(name="native", outs=["native.txt"], cmd='echo "$$WRAPPED" > $@')`,
+		"shell.bzl": `def _impl(ctx):
+    text = ctx.actions.declare_file("static.txt")
+    out = ctx.actions.declare_file("shell.txt")
+    ctx.actions.write(text, "static")
+    ctx.actions.run_shell(outputs=[out], arguments=[out.path], command='echo "$WRAPPED" > "$1"')
+    return [DefaultInfo(files=depset([text, out]))]
+probe = rule(implementation=_impl)`,
+	}
+	writeWorkspace(t, dir, files)
+	args := []string{"--shell_executable=" + shell, "//:probe", "//:native"}
+	for i, value := range []string{"first", "other"} {
+		wrapper := "#!" + os.Getenv("BAZEL_SH") + "\nexport WRAPPED=" + value + "\nexec " + os.Getenv("BAZEL_SH") + " \"$@\"\n"
+		if err := os.WriteFile(shell, []byte(wrapper), 0755); err != nil {
+			t.Fatal(err)
+		}
+		ref := t.TempDir()
+		writeWorkspace(t, ref, files)
+		want := s.bazel(t, ref, args...)
+		if st := s.build(t, dir, local, args...); st.Hit != (i > 0) || st.Executed != 3-i || st.Restored != i {
+			t.Fatalf("shell %s: %+v", value, st)
+		}
+		compare(t, want, dir, ".")
+	}
+}
+
 // Overlapping producers are shareable only when the entire action matches.
 func TestSharedActions(t *testing.T) {
 	s := setup(t)

@@ -181,6 +181,9 @@ func (p project) usesVenv() bool {
 }
 
 func (p project) buildArgs() []string {
+	if p.src == "EXAMPLES_SRC" || p.name == runtimeProject.name || p.src == transitionsProject.src {
+		return append([]string{"--shell_executable=" + os.Getenv("EXAMPLES_SHELL")}, p.targets...)
+	}
 	if p.src == modernConversionProject.src {
 		return append([]string{"--jobs=8", "--repository_disable_download", "--features=-supports_start_end_lib"}, p.targets...)
 	}
@@ -205,9 +208,6 @@ func (p project) buildArgs() []string {
 
 func (p project) bazelTargets() []string {
 	args := []string{"--dynamic_mode=off"}
-	if p.src == "EXAMPLES_SRC" || p.name == runtimeProject.name || p.src == transitionsProject.src {
-		args = append(args, "--shell_executable="+os.Getenv("EXAMPLES_SHELL"))
-	}
 	if p.usesPython() {
 		// Select the pinned local interpreter instead of downloading Python.
 		args = append(args, "--extra_toolchains=@bazel_tools//tools/python:autodetecting_toolchain",
@@ -583,12 +583,12 @@ func TestUpstream(t *testing.T) {
 				case "MODULE_TRANSITIONS_SRC":
 					for _, name := range []string{"app_with_feature1", "app_with_feature2"} {
 						want := run(t, oracle, filepath.Join(ref, "cc_binary_selectable_copts", name))
-						got := run(t, dir, s.binary, "run", "--cache-dir", cacheDir, "//cc_binary_selectable_copts:"+name)
+						got := run(t, dir, s.binary, "run", "--cache-dir", cacheDir, "--shell_executable="+os.Getenv("EXAMPLES_SHELL"), "//cc_binary_selectable_copts:"+name)
 						if !bytes.Equal(want, got) {
 							t.Fatalf("%s: Bazel %q, Fazel %q", name, want, got)
 						}
 					}
-					got := run(t, dir, s.binary, "test", "--cache-dir", cacheDir, "//cc_test:my-test")
+					got := run(t, dir, s.binary, "test", "--cache-dir", cacheDir, "--shell_executable="+os.Getenv("EXAMPLES_SHELL"), "//cc_test:my-test")
 					if !bytes.Contains(got, []byte("MYTEST ARGV[1]: x\nMYTEST ARGV[2]: y\nMYTEST ARGV[3]: z\nMYTEST ARGV[4]: new arg\n")) || bytes.Contains(got, []byte("ARGV[5]")) {
 						t.Fatalf("unexpected transitioned test arguments: %s", got)
 					}
@@ -702,7 +702,7 @@ func TestUpstream(t *testing.T) {
 					p.count = 2
 					selected := p.checkout(t)
 					ref := s.bazel(t, p.checkout(t), p.bazelTargets()...)
-					st := s.build(t, selected, cacheDir, p.targets...)
+					st := s.build(t, selected, cacheDir, p.buildArgs()...)
 					if st.Restored != 1 || st.Executed != 1 {
 						t.Fatalf("selecting custom rule outputs: %+v", st)
 					}

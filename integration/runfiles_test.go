@@ -17,7 +17,7 @@ func (s suite) checkRulePrograms(t *testing.T, dir, ref, cacheDir string) {
 	t.Helper()
 	launch := func(target string) []byte {
 		t.Helper()
-		return run(t, dir, s.binary, "run", "--cache-dir", cacheDir, target)
+		return run(t, dir, s.binary, "run", "--cache-dir", cacheDir, "--shell_executable="+os.Getenv("EXAMPLES_SHELL"), target)
 	}
 	data, err := os.ReadFile(filepath.Join(dir, "runfiles/data.txt"))
 	if err != nil {

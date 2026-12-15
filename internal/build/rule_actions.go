@@ -400,7 +400,7 @@ func (s *ruleActions) runShell(_ *starlark.Thread, _ *starlark.Builtin, args sta
 	}
 	// Unlike genrule, run_shell uses plain bash -c. When passing arguments
 	// the empty $0 keeps the first argument at $1.
-	act := action{Inputs: names, Args: []string{"bash", "-c", command}, mnemonic: mnemonic, Run: run}
+	act := action{Inputs: names, Args: []string{s.analyzer.base.opts.shell(), "-c", command}, mnemonic: mnemonic, Run: run}
 	if err := act.configureRun(env, requirements); err != nil {
 		return nil, err
 	}

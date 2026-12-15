@@ -1119,6 +1119,9 @@ With this file in `docs/BUILD`, `fazel build //docs:manual` writes
 `ctx.actions.run` and `ctx.actions.run_shell` start with an empty environment.
 `use_default_shell_env = True` adds the configured tool `PATH`. Explicit
 `env` entries override defaults and participate in the action cache key.
+For rules that rely on a shell wrapper, use `--shell_executable=/absolute/path`
+with `build`, `run` or `test`. Changing the wrapper invalidates `genrule`
+and `run_shell` actions without forcing unrelated actions to rerun.
 
 `test` runs tests and their shards concurrently up to `--jobs`. Each has
 its own runfiles and temporary directory. Fazel prints buffered logs in

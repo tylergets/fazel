@@ -53,7 +53,14 @@ func decodeOutputs(buf []byte, n int) [][]byte {
 	return files
 }
 
-func (e *executor) prepareExecution(g *graph) {
+func (o Options) shell() string {
+	if o.ShellExecutable != "" {
+		return o.ShellExecutable
+	}
+	return "bash"
+}
+
+func (e *executor) prepareExecution(g *graph, opts Options) error {
 	tools := os.Getenv("FAZEL_TOOL_PATH")
 	if tools != "" {
 		e.platform = cache.Key("platform", []any{runtime.GOOS, runtime.GOARCH, tools, e.local})
@@ -71,8 +78,26 @@ func (e *executor) prepareExecution(g *graph) {
 		tools = os.Getenv("PATH")
 	}
 	e.pathEnv = "PATH=" + tools
+	e.shell = opts.shell()
+	if opts.ShellExecutable != "" {
+		// A wrapper can change in place without invalidating analysis. Only
+		// shell actions depend on its contents.
+		info, err := os.Stat(e.shell)
+		if err != nil {
+			return err
+		}
+		if !info.Mode().IsRegular() || info.Mode()&0111 == 0 {
+			return fmt.Errorf("--shell_executable: %s is not executable", e.shell)
+		}
+		digest, err := fileDigest(e.shell, info, e.store.Dir)
+		if err != nil {
+			return err
+		}
+		e.shellKey = cache.Key("shell-platform", []string{e.platform, e.shell, digest})
+	}
 	_, err := os.Stat(e.outputPath(e.binPrefix))
 	e.existing = err == nil
+	return nil
 }
 
 func (e *executor) executable(tool string) (string, error) {
@@ -118,7 +143,9 @@ func (e *executor) execute(ctx context.Context, a *action, stageJobs int) (bool,
 	}
 	if e.platform != "" && !a.NoCache {
 		platform := e.platform
-		if len(a.Args) != 0 && e.ccPlatforms != nil {
+		if e.shellKey != "" && (a.Command != "" || a.Script != "" || len(a.Args) != 0 && a.Args[0] == e.shell) {
+			platform = e.shellKey
+		} else if len(a.Args) != 0 && e.ccPlatforms != nil {
 			if key := e.ccPlatforms[a.Args[0]]; key != "" {
 				platform = key
 			}
@@ -553,9 +580,9 @@ func (e *executor) runAction(ctx context.Context, a *action, dir string) error {
 		if err := cache.WriteFile(filepath.Join(dir, genruleSetup), []byte("set -eu -o pipefail\n"), 0444); err != nil {
 			return err
 		}
-		args = []string{"bash", a.Script}
+		args = []string{e.shell, a.Script}
 	} else if len(args) == 0 {
-		args = []string{"bash", "-eu", "-o", "pipefail", "-c", a.Command}
+		args = []string{e.shell, "-eu", "-o", "pipefail", "-c", a.Command}
 	}
 	tool, err := e.executable(args[0])
 	if err != nil {
@@ -571,7 +598,7 @@ func (e *executor) runAction(ctx context.Context, a *action, dir string) error {
 			}
 		}
 		if a.Command == "" && a.Script == "" {
-			// run() defaults to an empty environment, not the client's PATH.
+			// run and run_shell default to an empty environment.
 			cmd.Env = []string{}
 			if a.Run.DefaultEnv {
 				cmd.Env = append(cmd.Env, e.pathEnv)

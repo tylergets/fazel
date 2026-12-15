@@ -18,6 +18,7 @@ type Options struct {
 	Cxxopts                          []string
 	features                         featureRequests
 	Command, Strategy, Cleanup, Mode string
+	ShellExecutable                  string
 	DisableDownloads                 bool
 	Jobs                             int
 	Args                             []string
@@ -77,6 +78,8 @@ type executor struct {
 	tools       sync.Map // action tool name -> resolved executable
 	pathEnv     string
 	platform    string
+	shell       string
+	shellKey    string
 	ccPlatforms map[string]string
 	existing    bool
 	openRoot    func() (string, error)
@@ -94,6 +97,9 @@ func Run(targets []string, store cache.Store, opts Options) (Stats, error) {
 	}
 	if opts.Jobs < 1 || opts.Jobs > 4096 {
 		return stats, fmt.Errorf("jobs must be between 1 and 4096")
+	}
+	if opts.ShellExecutable != "" && !filepath.IsAbs(opts.ShellExecutable) {
+		return stats, fmt.Errorf("--shell_executable requires an absolute path")
 	}
 	switch opts.Mode {
 	case "fastbuild", "dbg", "opt":
@@ -117,7 +123,9 @@ func Run(targets []string, store cache.Store, opts Options) (Stats, error) {
 		}
 		e.binPrefix = g.TargetPrefix
 	}
-	e.prepareExecution(&g)
+	if err := e.prepareExecution(&g, opts); err != nil {
+		return stats, err
+	}
 	if err := adoptBin(); err != nil {
 		return stats, err
 	}

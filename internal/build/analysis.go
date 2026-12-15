@@ -574,6 +574,9 @@ func analyze(targets []string, store cache.Store, stats *Stats, opts Options) (g
 	if len(opts.Cxxopts) > 0 {
 		keyParts = append(keyParts, cache.Key("cxxopt", opts.Cxxopts))
 	}
+	if opts.ShellExecutable != "" {
+		keyParts = append(keyParts, "shell_executable", opts.ShellExecutable)
+	}
 	if opts.features != (featureRequests{}) {
 		keyParts = append(keyParts, cache.Key("cc-features", [2]ccFeatures{opts.features.enabled, opts.features.disabled}))
 	}
@@ -1211,7 +1214,10 @@ func (a *analyzer) resolveRule(l label, r *rule) (target, error) {
 	// threshold. The generated script is itself a cached build product.
 	const setup = "source " + genruleSetup + "; "
 	if len(setup)+len(cmd) > 64000 {
-		shell := os.Getenv("FAZEL_SCRIPT_SHELL")
+		shell := a.base.opts.ShellExecutable
+		if shell == "" {
+			shell = os.Getenv("FAZEL_SCRIPT_SHELL")
+		}
 		if shell == "" {
 			shell = "/bin/bash"
 		}
