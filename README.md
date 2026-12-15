@@ -277,8 +277,16 @@ Chalk and JSONPath Plus, including transitive and peer dependencies. All
 reruns extraction, linking and compilation. The emitted JavaScript is
 identical, so the Node action reuses its cached result.
 
-Together with the Bazel 7 suite and `TestModernCC`, that covers **37 workloads and 3,643
-products per cache state**.
+`TestVenvSources` uses `rules_venv` 0.40.0's `py_library`, source aspect
+and original mypy helper libraries. The [Python index](integration/venv)
+uses `PyInfo` from `rules_python` 2.5.2. It includes a generated module in
+the source checksums but excludes it from linting. Editing the shared
+`mypy_modules.py` reruns only the checksum action. The [three-round benchmark](benchmarks/VENV_BENCHMARKS.md)
+measured 214 ms cold, 6 ms in the same checkout, 16 ms in a fresh checkout
+with disk cache, 19 ms on a fresh HTTP worker and 11 ms after the edit.
+
+Together with the Bazel 7 suite and `TestModernCC`, that covers **38 workloads
+and 3,646 products per cache state**.
 
 `TestBuildifier` runs `//:format` with upstream `buildifier_prebuilt`
 10.3.0.1 and Buildifier 10.3.0, registered after Protobuf and `rules_python`
@@ -864,7 +872,7 @@ With this file in `docs/BUILD`, `fazel build //docs:manual` writes
 | `toolchains` with `TemplateVariableInfo` in genrules and C++ `copts`, `ctx.var` for `COMPILATION_MODE`, `TARGET_CPU`, `BINDIR` and `GENDIR` | Full Make variable expansion |
 | Computed private label and label-list defaults, `values` constraints for strings and integers, forward references in `select` | Configurable attributes as inputs to rule transitions |
 | Starlark rule and attribute transitions, named splits, `ctx.split_attr`, `ctx.build_setting_value`, `flag_values`, native `cpu`, `compilation_mode`, `platform_suffix`, `platforms` and `test_arg`, host settings and local host execution priority | Arbitrary execution platforms, command-line overrides for Starlark settings and transitions inside exec configurations |
-| Custom `rule` implementations with label, label-keyed dictionary, output, string, string list, boolean and integer attributes, `provider` fields and initializers, `DefaultInfo`, named output groups and transitive file, string or provider depsets | Arbitrary depset elements and orders other than default and postorder |
+| Custom `rule` implementations with label, label-keyed dictionary, output, string, string list, boolean and integer attributes, `allow_files` extension lists, `provider` fields and initializers, `DefaultInfo`, named output groups and transitive file, string or provider depsets (default, preorder and postorder) | Arbitrary depset elements and topological order |
 | Aspects with `attr_aspects`, configured `ctx.rule.attr` and `ctx.rule.files`, actions, Make and location expansion, `required_providers`, `provides` and dynamic `toolchains_aspects` on genrules; `config_common.FeatureFlagInfo` in `flag_values` | Aspect parameters, aspect dependencies and complete native rule attribute inspection |
 | Starlark `executable` and `test` rules, `ctx.outputs.executable`, `args`, `DefaultInfo`, `ctx.runfiles`, `merge`, `merge_all` and `ctx.expand_location` with explicit targets | Runfiles symlink maps and full test attributes |
 | `ctx.bin_dir.path`, `ctx.configuration.default_shell_env`, `ctx.actions.write`, `expand_template`, `declare_file`, `run_shell`, `run`, `FilesToRunProvider` tools and target `_validation` outputs | Resource-aware scheduling and full action APIs |
@@ -1188,6 +1196,7 @@ nix develop -c go test -count=1 -v ./...          # Run tests with verbose outpu
 ./scripts/benchmark.sh --transitions 3            # C++ variants, wrapped test and split transitions
 ./scripts/benchmark.sh --exec 3                   # Target and exec generators
 ./scripts/benchmark.sh --providers 3              # Provider examples and 2,048 libraries
+./scripts/benchmark.sh --venv 3                   # rules_venv Python source indexing and lint aspect
 ./scripts/benchmark.sh --runtime 3                # Executables, tests, generators and Skylib wrappers
 ./scripts/benchmark.sh --extensions 3             # Tagged module extensions and Python tools
 nix develop -c go test -run '^$' -bench '^BenchmarkMemory$' -benchtime=5x ./integration

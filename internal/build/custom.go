@@ -66,6 +66,22 @@ type inputAttr struct {
 	required   []*provider
 }
 
+// Bazel checks each label separately. A filegroup with one matching
+// output still contributes all of its files to the attribute.
+func (in *inputAttr) acceptsFiles(d *dependency) bool {
+	if len(in.extensions) == 0 {
+		return in.extensions == nil || d.cfg != nil
+	}
+	for _, item := range d.files.flatten() {
+		for _, ext := range in.extensions {
+			if strings.HasSuffix(item.(*ruleFile).name, ext) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // Label(":tool") is relative to the defining .bzl package. Plain strings
 // supplied by a caller are relative to the consuming BUILD package.
 type labelValue struct{ label }
@@ -256,9 +272,6 @@ var attributes = func() starlark.Value {
 			if !allowEmpty {
 				fields["nonempty"] = starlark.True
 			}
-			if single.Type() == "list" {
-				fields["single_extensions"] = single
-			}
 			if tr != nil {
 				fields["transition"] = tr
 			}
@@ -286,6 +299,9 @@ var attributes = func() starlark.Value {
 				fields["extensions"] = allowFiles
 			} else if allowFiles != nil && allowFiles.Type() != "bool" {
 				return nil, fmt.Errorf("expected bool or list for allow_files")
+			}
+			if single.Type() == "list" {
+				fields["extensions"] = single
 			}
 			return record("attribute", fields), nil
 		})
@@ -381,7 +397,7 @@ func (p *loader) defineRule(thread *starlark.Thread, _ *starlark.Builtin, args s
 		if v, _ := attr.Attr("nonempty"); v != nil {
 			f.nonempty = true
 		}
-		if v, _ := attr.Attr("single_extensions"); v != nil {
+		if v, _ := attr.Attr("extensions"); v != nil {
 			if err := f.extensions.Unpack(v); err != nil {
 				return nil, err
 			}
@@ -424,7 +440,7 @@ func (p *loader) defineRule(thread *starlark.Thread, _ *starlark.Builtin, args s
 				return nil, err
 			}
 		}
-		for _, opt := range []string{"extensions", "flags", "exec_group"} {
+		for _, opt := range []string{"flags", "exec_group"} {
 			if v, _ := attr.Attr(opt); v != nil {
 				f.unsupported = opt
 			}
@@ -912,6 +928,9 @@ func (a *analyzer) resolveCustom(l label, r *rule) (target, error) {
 						}
 					}
 					set := d.files
+					if !in.acceptsFiles(d) {
+						return target{}, fmt.Errorf("%s: %s requires a file matching %v", key, dep, in.extensions)
+					}
 					if in.aspects != nil {
 						if err := d.applyAspects(in.aspects); err != nil {
 							return target{}, fmt.Errorf("%s: %s: %w", key, dep, err)
@@ -931,9 +950,6 @@ func (a *analyzer) resolveCustom(l label, r *rule) (target, error) {
 							f = files[0].(*ruleFile)
 						}
 						inputs[key] = f
-						if in.extensions != nil && !slices.ContainsFunc(in.extensions, func(ext string) bool { return strings.HasSuffix(f.name, ext) }) {
-							return target{}, fmt.Errorf("%s requires a file matching %v, got %s", key, in.extensions, f)
-						}
 						if in.kind == "executable" {
 							if d.fileTool == nil && (len(child.programs) != 1 || child.programs[0] != f.name) {
 								return target{}, fmt.Errorf("%s requires an executable: %s", key, dep)

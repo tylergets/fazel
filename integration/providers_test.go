@@ -147,6 +147,66 @@ export_index()`,
 	}
 }
 
+var venvProject = project{"rules_venv 0.40.0", "VENV_SRC", []string{"//python/mypy/index"}, 3}
+
+func editVenv(t testing.TB, dir string) {
+	t.Helper()
+	editArchiveSource(t, filepath.Join(dir, "python/mypy/private/mypy_modules.py"),
+		`SITE_PACKAGES = "site-packages"`, `SITE_PACKAGES = "dist-packages"`)
+}
+
+// Upstream rules_venv builds a diamond through mypy_modules. Its source
+// aspect excludes generated Python from linting, while PyInfo includes it.
+func TestVenvSources(t *testing.T) {
+	s := setup(t)
+	t.Setenv("USE_BAZEL_VERSION", "9.3.3")
+	p := venvProject
+	p.targets = p.buildArgs()
+	oracle, root := p.checkout(t), t.TempDir()
+	build := func() map[string]fingerprint {
+		t.Helper()
+		run(t, oracle, os.Getenv("BAZEL_9"), bazel9Args(root, "build", p.targets...)...)
+		return p.products(t, filepath.Join(oracle, "bazel-bin"))
+	}
+	dir, local, _ := s.checkProjectCaches(t, p, build())
+	editVenv(t, oracle)
+	editVenv(t, dir)
+	if st := s.build(t, dir, local, p.targets...); !st.Hit || st.Executed != 1 || st.Restored != 2 {
+		t.Fatalf("shared module edit: %+v", st)
+	}
+	compareProducts(t, build(), p.products(t, filepath.Join(dir, "fazel-bin")))
+	// One valid .py source cannot make a second, invalid label acceptable.
+	writeWorkspace(t, dir, map[string]string{
+		"worker/BUILD": `load("//python:defs.bzl", "py_library")
+py_library(name = "worker", srcs = ["worker.py", "notes.txt"])`,
+		"worker/notes.txt": "not a Python source\n",
+	})
+	cmd := exec.CommandContext(t.Context(), s.binary, "build", "--cache-dir="+local, "--repository_disable_download", "//worker")
+	cmd.Dir = dir
+	if log, err := cmd.CombinedOutput(); err == nil || !strings.Contains(string(log), "notes.txt requires a file matching [.py]") {
+		t.Fatalf("expected rules_venv source rejection: %v %s", err, log)
+	}
+}
+
+func BenchmarkVenv(b *testing.B) {
+	benchmarkProjects(b, []project{venvProject}, `- Reproduce with `+"`./scripts/benchmark.sh --venv 3`"+`. Nix extracts the
+  Python packages of rules_venv 0.40.0, including its original mypy_cache,
+  mypy_paths and shared mypy_modules targets. The [consumer](../integration/venv)
+  uses rules_python 2.5.2's PyInfo and rules_venv's target_sources_aspect.
+- The products are a generated Python module, a lint and import index and
+  checksums of the transitive sources. This measures analysis and indexing,
+  not execution of mypy or installation of a Python environment.
+- Both tools use eight jobs, offline dependencies and independent disk and
+  loopback HTTP caches. Bazel 9.3.3 runs in batch mode with local execution
+  and a pre-extracted installation. Bazel writes the index internally and
+  caches the two shell actions. Fazel caches all three actions.
+- Same checkout and the shared module edit reuse the cold checkout. Fresh
+  checkout uses the warm disk cache. Fresh worker starts with an empty disk
+  cache. Editing mypy_modules.py reruns only the checksum action. Tool order
+  alternates. Workspace setup, cache seeding and product checks are untimed.
+`)
+}
+
 const layers, width = 128, 16
 
 // Each layer consumes the previous layer through overlapping diamonds.

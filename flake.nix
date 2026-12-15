@@ -312,6 +312,12 @@
             rules_cc-0.2.30/examples/my_c_compile
           cp ${./integration/cc9}/* .
         '';
+        VENV_SRC = pkgs.runCommand "rules-venv-mypy-0.40.0" {} ''
+          mkdir "$out"
+          cd "$out"
+          tar -xzf ${(moduleArchive "rules_venv/0.40.0").path} ./python
+          cp -R ${./integration/venv}/. .
+        '';
         FLATBUFFERS_SRC = packageTree "flatbuffers-generator" flatbuffers [ "BUILD" "build_defs.bzl" "include" "src" "tests" "grpc" ];
         SKYLIB_SRC = packageTree "skylib-rules" skylib [ "lib" "rules" "tests" ];
         BAZEL_SRC = packageTree "bazel-runfiles" bazelSrc [ "tools/cpp/runfiles" ];

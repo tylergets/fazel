@@ -14,6 +14,7 @@ type fileSet struct {
 	transitive  []*fileSet
 	flat        starlark.Tuple
 	elementType string // empty for files; otherwise a builtin type or provider key
+	order       string // empty for default, compatible with either traversal
 }
 
 func (*fileSet) Type() string           { return "depset" }
@@ -40,10 +41,13 @@ func newFileSet(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kw
 	if err := starlark.UnpackArgs("depset", args, kwargs, "direct??", &direct, "order?", &order, "transitive??", &transitive); err != nil {
 		return nil, err
 	}
-	if order != "" && order != "default" && order != "postorder" {
+	if order == "default" {
+		order = ""
+	}
+	if order != "" && order != "postorder" && order != "preorder" {
 		return nil, fmt.Errorf("unsupported depset order %q", order)
 	}
-	set := new(fileSet)
+	set := &fileSet{order: order}
 	accept := func(kind string) error {
 		if set.Truth() && set.elementType != kind {
 			return fmt.Errorf("depset elements must have the same type")
@@ -80,6 +84,9 @@ func newFileSet(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kw
 				return nil, fmt.Errorf("expected transitive depset")
 			}
 			if child.Truth() {
+				if order != "" && child.order != "" && order != child.order {
+					return nil, fmt.Errorf("incompatible depset orders: %s and %s", order, child.order)
+				}
 				if err := accept(child.elementType); err != nil {
 					return nil, err
 				}
@@ -112,8 +119,12 @@ func (s *fileSet) flatten() starlark.Tuple {
 			return
 		}
 		visited[node] = true
-		for _, child := range node.transitive {
-			visit(child)
+		// A default-order parent can contain children with either order.
+		// Keep each child's traversal and deduplicate across the whole DAG.
+		if node.order != "preorder" {
+			for _, child := range node.transitive {
+				visit(child)
+			}
 		}
 		for _, item := range node.direct {
 			var name string
@@ -135,6 +146,11 @@ func (s *fileSet) flatten() starlark.Tuple {
 			if !seen[name] {
 				s.flat = append(s.flat, item)
 				seen[name] = true
+			}
+		}
+		if node.order == "preorder" {
+			for _, child := range node.transitive {
+				visit(child)
 			}
 		}
 	}
