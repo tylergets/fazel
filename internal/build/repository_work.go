@@ -132,6 +132,7 @@ func (w *repoWork) context(kind string, fields starlark.StringDict) *starlarkstr
 	if !w.module {
 		fields["workspace_root"] = workspacePath{work: w}
 	}
+	fields["file"] = starlark.NewBuiltin("file", w.file)
 	fields["download"] = starlark.NewBuiltin("download", w.download)
 	fields["which"] = starlark.NewBuiltin("which", w.which)
 	fields["path"] = starlark.NewBuiltin("path", w.repoPath)

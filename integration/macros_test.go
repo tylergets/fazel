@@ -817,6 +817,37 @@ genrule(
 	compare(t, s.bazel(t, ref, "//bundle:build"), dir, "bundle")
 }
 
+func TestStarlarkLocation(t *testing.T) {
+	s := setup(t)
+	dir := t.TempDir()
+	writeWorkspace(t, dir, map[string]string{
+		"WORKSPACE": "",
+		"lib/goidc/BUILD": `load("//:rules.bzl", "library")
+library(name="goidc")`,
+		"BUILD": "",
+		"rules.bzl": `load(":helper.bzl", "get_file")
+def _library(ctx):
+    return get_file(struct())
+library = rule(implementation=_library)`,
+		"helper.bzl": `def get_file(value):
+    return value.file`,
+	})
+	for _, step := range []struct{ edit, want string }{
+		{"", "struct has no .file attribute (at helper.bzl:2:"},
+		{`fail("broken import")`, "broken import (at helper.bzl:1:"},
+	} {
+		if step.edit != "" {
+			writeWorkspace(t, dir, map[string]string{"helper.bzl": step.edit})
+		}
+		cmd := exec.CommandContext(t.Context(), s.binary, "build", "--cache-dir="+t.TempDir(), "//lib/goidc:goidc")
+		cmd.Dir = dir
+		log, err := cmd.CombinedOutput()
+		if err == nil || !strings.Contains(string(log), step.want) {
+			t.Fatalf("expected %q: %v: %s", step.want, err, log)
+		}
+	}
+}
+
 func TestSharedMacros(t *testing.T) {
 	s := setup(t)
 	cache := t.TempDir()

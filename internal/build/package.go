@@ -604,6 +604,25 @@ func (a *analyzer) thread(name string) *starlark.Thread {
 	return thread
 }
 
+// A nested load or repository callback can wrap several EvalErrors. Keep
+// the target chain and report the innermost Starlark expression, skipping
+// synthetic frames for builtins such as fail().
+func starlarkLocation(err error) error {
+	var site starlark.CallFrame
+	var eval *starlark.EvalError
+	for cause := err; errors.As(cause, &eval); cause = eval.Unwrap() {
+		for _, frame := range eval.CallStack {
+			if frame.Pos.Line > 0 {
+				site = frame
+			}
+		}
+	}
+	if site.Pos.Line == 0 {
+		return err
+	}
+	return fmt.Errorf("%w (at %s in %s)", err, site.Pos, site.Name)
+}
+
 func (p *loader) thread(filename, pkg string) *starlark.Thread {
 	// A module under //pkg:sub/file.bzl still resolves :other.bzl in //pkg.
 	thread := p.a.thread(filename)

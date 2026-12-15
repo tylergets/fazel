@@ -1508,7 +1508,15 @@ _report = repository_rule(implementation=_repo, attrs={"value": attr.string()})
 
 def _impl(ctx):
     flags = [ctx.is_dev_dependency(tag) for m in ctx.modules for tag in m.tags.tool]
-    _report(name="report", value=str([ctx.root_module_has_non_dev_dependency, flags]))
+    manifest = ctx.path("config").get_child("tags.json")
+    ctx.file(manifest, "draft", executable = False)
+    if ctx.read(manifest) != "draft":
+        fail("missing draft")
+    ctx.file("config/tags.json", json.encode([ctx.root_module_has_non_dev_dependency, flags]))
+    result = ctx.execute(["cat", manifest])
+    if result.return_code:
+        fail(result.stderr)
+    _report(name="report", value=result.stdout)
 
 ext = module_extension(implementation=_impl, tag_classes={"tool": tag_class()})`,
 		})

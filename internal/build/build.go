@@ -103,7 +103,7 @@ func Run(targets []string, store cache.Store, opts Options) (Stats, error) {
 	start := time.Now()
 	g, err := analyze(targets, store, &stats, opts)
 	if err != nil {
-		return stats, err
+		return stats, starlarkLocation(err)
 	}
 	stats.AnalysisUS = time.Since(start).Microseconds()
 	if opts.Progress != nil {
@@ -161,7 +161,7 @@ func Run(targets []string, store cache.Store, opts Options) (Stats, error) {
 	}
 	start = time.Now()
 	if err := e.schedule(g.Actions, opts.Jobs, &stats); err != nil {
-		return stats, err
+		return stats, starlarkLocation(err)
 	}
 	e.outputMemo.Save(store.Dir)
 	for dest, src := range g.Mirrors {
