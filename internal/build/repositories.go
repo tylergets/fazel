@@ -834,14 +834,15 @@ func (r *resolver) declarations(m *module, repo, filename string, data []byte) e
 	for _, name := range names {
 		env[name] = starlark.NewBuiltin(name, call)
 	}
+	if path.Base(filename) == "MODULE.bazel" {
+		return r.execModule(repo, filename, data, env)
+	}
 	thread := &starlark.Thread{Name: filename}
-	if path.Base(filename) != "MODULE.bazel" {
-		thread.Load = func(_ *starlark.Thread, text string) (starlark.StringDict, error) {
-			if text != "@bazel_tools//tools/build_defs/repo:http.bzl" {
-				return nil, fmt.Errorf("unsupported WORKSPACE load %s", text)
-			}
-			return httpRules(r.httpArchive(""), r.httpFile("")), nil
+	thread.Load = func(_ *starlark.Thread, text string) (starlark.StringDict, error) {
+		if text != "@bazel_tools//tools/build_defs/repo:http.bzl" {
+			return nil, fmt.Errorf("unsupported WORKSPACE load %s", text)
 		}
+		return httpRules(r.httpArchive(""), r.httpFile("")), nil
 	}
 	_, err := starlark.ExecFile(thread, filename, data, env)
 	return err

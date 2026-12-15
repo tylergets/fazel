@@ -1264,6 +1264,13 @@ When consumers permit a range of compatibility levels, Fazel tries the lowest
 level that satisfies the selected graph. Dependencies can declare `flag_alias`;
 Fazel doesn't accept Starlark flags on the command line yet.
 
+Split module declarations across packages with
+`include("//deps:tools.MODULE.bazel")`. Each file has its own variables.
+Nested includes share the module's dependencies and registrations. Fazel
+tracks the included files so worktrees can reuse analysis after reverting
+an edit. Bazel 9 mode also accepts includes in modules supplied by local
+paths or archive overrides and skips their `dev_dependency = True` includes.
+
 Only the root module's overrides apply. A pinned `archive_override`
 supplies the module for every direct and transitive request. Fazel uses
 the first URL, verifies the archive, applies `strip_prefix`, root patches

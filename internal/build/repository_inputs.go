@@ -114,12 +114,16 @@ func (w *repoWork) absoluteSource(filename string) (repoSource, error) {
 	return repoSource{w, labelValue{label{"", rel}}, filename}, nil
 }
 
+func (a *analyzer) watchRoot(name, digest string) {
+	if a.watched == nil {
+		a.watched = make(map[string]string)
+	}
+	a.watched[name] = digest
+}
+
 func (w *repoWork) trackSource(name, digest string) {
 	if !strings.HasPrefix(name, "external/") {
-		if w.a.watched == nil {
-			w.a.watched = make(map[string]string)
-		}
-		w.a.watched[name] = digest
+		w.a.watchRoot(name, digest)
 		if !w.module {
 			if w.inputs.Sources == nil {
 				w.inputs.Sources = make(map[string]string)

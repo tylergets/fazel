@@ -1563,6 +1563,87 @@ expand_template(name="render", template=":scripts", out="rendered.sh", substitut
 	}
 }
 
+func TestModuleInclude(t *testing.T) {
+	s := setup(t)
+	for _, version := range []string{"7.6.0", "9.3.3"} {
+		t.Run(version, func(t *testing.T) {
+			t.Setenv("USE_BAZEL_VERSION", version)
+			files := map[string]string{
+				"MODULE.bazel": `module(name="demo")
+path = "should-not-leak"
+include("//deps:tools.MODULE.bazel")`,
+				"deps/BUILD": "",
+				"deps/tools.MODULE.bazel": `include("//deps:source.MODULE.bazel")
+bazel_dep(name="templates")
+bazel_dep(name="bazel_skylib", version="1.9.2")`,
+				"deps/source.MODULE.bazel": `path = "first"
+local_path_override(module_name="templates", path=path)`,
+				"BUILD": `load("@bazel_skylib//rules:expand_template.bzl", "expand_template")
+expand_template(name="render", template="@templates//:input", out="rendered", substitutions={"@USER@":"world"})`,
+			}
+			for _, dir := range []string{"first", "second"} {
+				files[dir+"/MODULE.bazel"] = `module(name="templates")`
+				files[dir+"/BUILD"] = `exports_files(["input"])`
+				files[dir+"/input"] = dir + " @USER@\n"
+			}
+			if version == "9.3.3" {
+				files["MODULE.bazel"] += "\nbazel_dep(name=\"platforms\", version=\"1.1.0\")"
+				files["first/MODULE.bazel"] += `
+include("//:sources.MODULE.bazel")
+include("//:missing.MODULE.bazel", dev_dependency=True)`
+				files["first/sources.MODULE.bazel"] = `bazel_dep(name="bazel_skylib", version="1.9.2")`
+			}
+			checkout := func() string {
+				dir := t.TempDir()
+				writeWorkspace(t, dir, files)
+				return dir
+			}
+			p := project{"Module includes", "MODULE_INCLUDE", []string{"//:render"}, 1}
+			ref := checkout()
+			if version == "9.3.3" {
+				run(t, ref, os.Getenv("BAZEL_9"), bazel9Args(t.TempDir(), "build", p.targets...)...)
+			} else {
+				s.bazel(t, ref, p.bazelTargets()...)
+			}
+			want := p.products(t, filepath.Join(ref, "bazel-bin"))
+			remote := httptest.NewServer(cache.Store{Dir: t.TempDir()}.Handler())
+			defer remote.Close()
+			build := func(warm bool) string {
+				t.Helper()
+				dir := checkout()
+				st := s.build(t, dir, t.TempDir(), "--repository_disable_download", "--remote-cache="+remote.URL, "--remote-upload", "//:render")
+				if st.Hit != warm || (st.Restored == 1 && st.Evaluations == 0) != warm {
+					t.Fatalf("warm=%v: %+v", warm, st)
+				}
+				return dir
+			}
+			compareProducts(t, want, p.products(t, filepath.Join(build(false), "fazel-bin")))
+			const fragment = "deps/source.MODULE.bazel"
+			original := files[fragment]
+			files[fragment] = strings.Replace(original, "first", "second", 1)
+			if got, err := os.ReadFile(filepath.Join(build(false), "fazel-bin/rendered")); err != nil || string(got) != "second world\n" {
+				t.Fatalf("edited include: %q, %v", got, err)
+			}
+			files[fragment] = original
+			compareProducts(t, want, p.products(t, filepath.Join(build(true), "fazel-bin")))
+			for _, tc := range []struct{ src, want string }{
+				{`include("//deps:tools.MODULE.bazel")`, "include() cycle"},
+				{`include("//deps:bad.bzl")`, "invalid include label"},
+				{`include("//missing:file.MODULE.bazel")`, "no BUILD file"},
+				{`include(path)`, "literal label"},
+				{`local_path_override(module_name="templates", path=path)`, "undefined: path"},
+			} {
+				files[fragment] = tc.src
+				cmd := exec.CommandContext(t.Context(), s.binary, "build", "--cache-dir="+t.TempDir(), "--remote-cache="+remote.URL, "//:render")
+				cmd.Dir = checkout()
+				if log, err := cmd.CombinedOutput(); err == nil || !bytes.Contains(log, []byte(tc.want)) {
+					t.Fatalf("%s: want %q, got %v: %s", tc.src, tc.want, err, log)
+				}
+			}
+		})
+	}
+}
+
 func TestSingleVersionOverride(t *testing.T) {
 	s := setup(t)
 	registry, dist := t.TempDir(), t.TempDir()
