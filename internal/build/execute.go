@@ -420,11 +420,16 @@ func (e *executor) stageInput(dir, name string, seen map[string]bool) error {
 			if err := os.Mkdir(p, 0755); err != nil {
 				return err
 			}
+			unpack := func(src io.Reader) error {
+				return e.unpackTree(name, p, src, func(target string) error {
+					return e.stageInput(dir, target, seen)
+				})
+			}
 			if in.restoreKey != "" {
 				// Only a downstream miss needs a private staged copy. Verify
 				// the actual payload rather than trusting a writable checkout.
 				var digest string
-				dest := cache.Output{Digest: &digest, Unpack: func(src io.Reader) error { return unpackTree(p, src) }}
+				dest := cache.Output{Digest: &digest, Unpack: unpack}
 				data, ok := (cache.Store{Dir: e.store.Dir}).GetOutput(in.restoreKey, &dest)
 				if !ok || digest != in.digest {
 					return fmt.Errorf("%s changed during the build", name)
@@ -432,9 +437,9 @@ func (e *executor) stageInput(dir, name string, seen map[string]bool) error {
 				if data == nil {
 					return nil
 				}
-				return unpackTree(p, bytes.NewReader(data))
+				return unpack(bytes.NewReader(data))
 			}
-			return unpackTree(p, bytes.NewReader(in.data))
+			return unpack(bytes.NewReader(in.data))
 		}
 		if e.local && in.producer != nil {
 			return in.stageVerified(e.outputPath(name), p, "")

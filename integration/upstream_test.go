@@ -118,7 +118,14 @@ func (p project) usesJava() bool {
 
 func (p project) actions() int {
 	if p.src == imageProject.src {
-		return 9 // shared labels file, two generated entries, layers, manifests and tarballs
+		// Shared labels file, two entrypoints, layers, manifests and tarballs.
+		count := 9
+		for _, target := range p.targets {
+			if strings.HasSuffix(target, ":layout") {
+				count++
+			}
+		}
+		return count
 	}
 	if p.src == goGenerator.src {
 		return 9 // bootstrap, package list, two tool links, stdlib, two compiles, link, generator
@@ -164,7 +171,7 @@ func (p project) buildArgs() []string {
 	if p.src == modernConversionProject.src {
 		return append([]string{"--jobs=8", "--repository_disable_download", "--features=-supports_start_end_lib"}, p.targets...)
 	}
-	if p.src == ccAPIProject.src || p.src == descriptorProject.src || p.src == pyProtoProject.src || p.src == goGenerator.src || p.usesVenv() {
+	if p.src == ccAPIProject.src || p.src == descriptorProject.src || p.src == pyProtoProject.src || p.src == goGenerator.src || p.src == imageProject.src || p.usesVenv() {
 		return append([]string{"--jobs=8", "--repository_disable_download"}, p.targets...)
 	}
 	if p.src == conversionProject.src {
@@ -320,6 +327,7 @@ func (p project) scanWithRepositories(t testing.TB, root, workspace, repositorie
 		}
 		if entry.IsDir() {
 			if strings.HasPrefix(name, "node_modules/") || strings.Contains(name, "/node_modules/") ||
+				p.src == imageProject.src && strings.Contains(name, "/image_oci_layout") ||
 				p.src == goGenerator.src && strings.HasPrefix(name, "external/rules_go+/stdlib_/pkg") {
 				// Bazel makes tree artifacts read-only, including nested
 				// directories. Let TempDir remove them after comparison.

@@ -34,7 +34,8 @@ def package_image(name, service, config):
         symlinks={"/usr/bin/run":"/app/run"},
     )
     image_manifest(name=name, layers=[":rootfs"], env={"SERVICE": service}, entrypoint=["/app/run"])
-    native.filegroup(name="tarball", srcs=[":"+name], output_group="oci_tarball")`,
+    native.filegroup(name="tarball", srcs=[":"+name], output_group="oci_tarball")
+    native.filegroup(name="layout", srcs=[":"+name], output_group="oci_layout")`,
 		"maestro/otel_collector/BUILD": `load("//tools/oci:defs.bzl", "package_image")
 package_image(name="image", service="collector", config="config.yaml")`,
 		"maestro/otel_collector/config.yaml": "receivers: {}\n",
@@ -47,10 +48,17 @@ package_image(name="image", service="python", config="main.py")`,
 	t.Setenv(imageProject.src, dir)
 }
 
+func editImage(t testing.TB, dir string) {
+	t.Helper()
+	writeWorkspace(t, dir, map[string]string{"maestro/otel_collector/config.yaml": "receivers: {otlp: {}}\n"})
+}
+
 func TestOCIImages(t *testing.T) {
 	s := setup(t)
 	imageWorkspace(t)
 	p := imageProject
+	p.targets = append(p.targets, "//maestro/otel_collector:layout", "//tools/oci/hermetic_python:layout")
+	p.count += 10 // two layouts, each with an index, marker and three blobs
 	ref, root := p.checkout(t), t.TempDir()
 	build := func() map[string]fingerprint {
 		t.Helper()
@@ -59,10 +67,9 @@ func TestOCIImages(t *testing.T) {
 		return p.products(t, filepath.Join(ref, "bazel-bin"))
 	}
 	want := build()
-	targets := append([]string{"--repository_disable_download"}, p.targets...)
 	t.Setenv("USE_BAZEL_VERSION", "")
 	dir := p.checkout(t)
-	s.build(t, dir, t.TempDir(), targets...)
+	s.build(t, dir, t.TempDir(), p.buildArgs()...)
 	got := p.products(t, filepath.Join(dir, "fazel-bin"))
 	// Only the external repository separator differs between loader modes.
 	const labels = "/img/settings/empty_additional_image_labels.txt"
@@ -70,18 +77,19 @@ func TestOCIImages(t *testing.T) {
 	delete(got, "external/rules_img~"+labels)
 	compareProducts(t, want, got)
 	t.Setenv("USE_BAZEL_VERSION", "9.3.3")
-	p.targets = targets
-	dir, local, _ := s.checkProjectCaches(t, p, want)
+	offline := p
+	offline.targets = p.buildArgs()
+	dir, local, _ := s.checkProjectCaches(t, offline, want)
 	for _, workspace := range []string{dir, ref} {
-		writeWorkspace(t, workspace, map[string]string{"maestro/otel_collector/config.yaml": "receivers: {otlp: {}}\n"})
+		editImage(t, workspace)
 	}
 	edited := build()
 	const tar = "maestro/otel_collector/image_oci_layout.tar"
 	if want[tar] == edited[tar] {
 		t.Fatal("configuration change did not reach OCI tarball")
 	}
-	if st := s.build(t, dir, local, targets...); !st.Hit || st.Executed != 3 || st.Restored != 6 {
-		t.Fatalf("expected one layer, manifest and tarball after editing the collector: %+v", st)
+	if st := s.build(t, dir, local, p.buildArgs()...); !st.Hit || st.Executed != 4 || st.Restored != 7 {
+		t.Fatalf("expected one layer, manifest, layout and tarball after editing the collector: %+v", st)
 	}
 	compareProducts(t, edited, p.products(t, filepath.Join(dir, "fazel-bin")))
 }

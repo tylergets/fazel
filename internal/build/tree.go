@@ -9,6 +9,8 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"sync"
 
 	"fazel/internal/cache"
@@ -16,7 +18,28 @@ import (
 
 type treeMember struct {
 	name string
-	size int64 // zero denotes a directory; a file stores size+1
+	size int64  // zero denotes a directory; a file stores size+1
+	link string // relative destination followed by its input digest
+}
+
+const treeLinkBit = uint64(1) << 63
+
+// OCI layouts link blobs to sibling generated artifacts. Accept a canonical
+// relative link only to a declared regular output of a prerequisite. Include
+// its digest in the tree record: changing just the linked bytes must also
+// invalidate consumers that name only the directory.
+func (e *executor) treeLink(tree, member, link string) (target, digest string, err error) {
+	dir := filepath.Dir(filepath.Join(tree, member))
+	target = filepath.Join(dir, link)
+	rel, err := filepath.Rel(dir, target)
+	if err == nil && rel == link && len(link) <= 4096 && strings.HasPrefix(target, "bazel-out/") &&
+		slices.Contains(e.files[tree].producer.a.Inputs, target) {
+		in := e.files[target]
+		if in != nil && in.producer != nil && in.producer.a.Link == 0 && in.mode.IsRegular() && len(in.digest) == 64 {
+			return target, in.digest, nil
+		}
+	}
+	return "", "", fmt.Errorf("invalid tree link %s/%s -> %q: expected a generated file input", tree, member, link)
 }
 
 // Leave each checkout copy private until every output of the action has
@@ -107,19 +130,31 @@ func (e *executor) captureTree(dir string, t *pendingTree, key string, store cac
 		if !fs.ValidPath(name) || !filepath.IsLocal(name) {
 			return fmt.Errorf("invalid tree path %q", name)
 		}
-		var size int64
+		m := treeMember{name: name}
 		if !entry.IsDir() {
 			info, err := entry.Info()
 			if err != nil {
 				return err
 			}
-			if !info.Mode().IsRegular() {
+			switch {
+			case info.Mode().IsRegular():
+				m.size = info.Size() + 1
+			case info.Mode()&os.ModeSymlink != 0:
+				link, err := os.Readlink(filepath.Join(dir, name))
+				if err != nil {
+					return err
+				}
+				_, digest, err := e.treeLink(t.name, name, link)
+				if err != nil {
+					return err
+				}
+				m.link = link + digest
+			default:
 				return fmt.Errorf("unsupported directory output member %s", name)
 			}
-			size = info.Size() + 1
 		}
-		members = append(members, treeMember{name, size})
-		total += int64(len(name)+2*binary.MaxVarintLen64) + size
+		members = append(members, m)
+		total += int64(len(name)+len(m.link)+2*binary.MaxVarintLen64) + m.size
 		return nil
 	})
 	if err != nil {
@@ -185,11 +220,22 @@ func writeTree(dir, tmp string, members []treeMember, record io.Writer) error {
 	for _, m := range members {
 		header = binary.AppendUvarint(header[:0], uint64(len(m.name)))
 		header = append(header, m.name...)
-		header = binary.AppendUvarint(header, uint64(m.size))
+		if m.link != "" {
+			header = binary.AppendUvarint(header, treeLinkBit|uint64(len(m.link)))
+			header = append(header, m.link...)
+		} else {
+			header = binary.AppendUvarint(header, uint64(m.size))
+		}
 		if _, err := record.Write(header); err != nil {
 			return err
 		}
 		dest := filepath.Join(tmp, m.name)
+		if m.link != "" {
+			if err := os.Symlink(m.link[:len(m.link)-64], dest); err != nil {
+				return err
+			}
+			continue
+		}
 		if m.size == 0 {
 			if err := os.Mkdir(dest, 0755); err != nil {
 				return err
@@ -226,19 +272,20 @@ func writeTree(dir, tmp string, members []treeMember, record io.Writer) error {
 
 var treeReaders = sync.Pool{New: func() any { return bufio.NewReaderSize(nil, 128<<10) }}
 
-// Restore only into a new directory. No member can be a link or replace
-// another member, even when the cache comes from another worker.
-func unpackTree(dir string, src io.Reader) error {
+// Restore into a new directory. Install links last so a later record can
+// never write through one, even if the cache came from another worker.
+func (e *executor) unpackTree(tree, dir string, src io.Reader, stage func(string) error) error {
 	r := treeReaders.Get().(*bufio.Reader)
 	defer func() {
 		r.Reset(nil)
 		treeReaders.Put(r)
 	}()
 	r.Reset(src)
+	var links []treeMember
 	for {
 		n, err := binary.ReadUvarint(r)
 		if err == io.EOF {
-			return nil
+			break
 		}
 		if err != nil || n > uint64(r.Size()) {
 			return fmt.Errorf("invalid tree member")
@@ -254,6 +301,32 @@ func unpackTree(dir string, src io.Reader) error {
 			return fmt.Errorf("invalid tree path %q", name)
 		}
 		dest := filepath.Join(dir, name)
+		if size&treeLinkBit != 0 {
+			size &^= treeLinkBit
+			if size <= 64 || size > 4096+64 {
+				return fmt.Errorf("invalid tree link length at %s", name)
+			}
+			raw, err := r.Peek(int(size))
+			if err != nil {
+				return err
+			}
+			link := string(raw[:size-64])
+			target, digest, err := e.treeLink(tree, name, link)
+			if err != nil {
+				return err
+			}
+			if digest != string(raw[size-64:]) {
+				return fmt.Errorf("tree link input %s changed", target)
+			}
+			r.Discard(int(size))
+			if stage != nil {
+				if err := stage(target); err != nil {
+					return err
+				}
+			}
+			links = append(links, treeMember{name: name, link: link})
+			continue
+		}
 		if size == 0 {
 			if err := os.Mkdir(dest, 0755); err != nil {
 				return err
@@ -286,6 +359,19 @@ func unpackTree(dir string, src io.Reader) error {
 			return closeErr
 		}
 	}
+	if len(links) != 0 {
+		root, err := os.OpenRoot(dir)
+		if err != nil {
+			return err
+		}
+		defer root.Close()
+		for _, m := range links {
+			if err := root.Symlink(m.link, m.name); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // A large restored SDK can span hundreds of MiB. Remember the identities
@@ -360,7 +446,7 @@ func (e *executor) restoreTree(t *pendingTree, key string, store cache.Store) (b
 			if err != nil {
 				return err
 			}
-			return unpackTree(t.tmp, src)
+			return e.unpackTree(name, t.tmp, src, nil)
 		}
 	}
 	data, ok := store.GetOutput(key, dest)
@@ -382,7 +468,7 @@ func (e *executor) restoreTree(t *pendingTree, key string, store cache.Store) (b
 	if err != nil {
 		return false, err
 	}
-	return true, unpackTree(t.tmp, bytes.NewReader(data))
+	return true, e.unpackTree(name, t.tmp, bytes.NewReader(data), nil)
 }
 
 func newTree(dest string) (string, error) {

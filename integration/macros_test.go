@@ -571,6 +571,46 @@ inspect = rule(implementation=_inspect, attrs={"srcs": attr.label_list(), "extra
 	}
 }
 
+// The consumer sees only a tree, never the generated file its link names.
+// Changing the linked bytes leaves every path and link spelling unchanged.
+func TestTreeLinkInputs(t *testing.T) {
+	s := setup(t)
+	for _, strategy := range []string{"local", "isolated"} {
+		dir, local := t.TempDir(), t.TempDir()
+		writeWorkspace(t, dir, map[string]string{
+			"WORKSPACE": "",
+			"BUILD": `load(":links.bzl", "links")
+genrule(name="payload", srcs=["src"], outs=["blob"], cmd="cat $< > $@")
+links(name="tree", src=":payload", link="../blob")
+links(name="bad", src=":payload", link="../other")
+genrule(name="read", srcs=[":tree","extra"], outs=["out"], cmd="cat $(location :tree)/link $(location extra) > $@")`,
+			"links.bzl": `def _links(ctx):
+    out = ctx.actions.declare_directory(ctx.label.name)
+    ctx.actions.run_shell(inputs=[ctx.file.src], outputs=[out], use_default_shell_env=True,
+                          arguments=[ctx.attr.link, out.path], command='ln -s "$1" "$2/link"')
+    return [DefaultInfo(files=depset([out]))]
+links = rule(implementation=_links, attrs={"src":attr.label(allow_single_file=True), "link":attr.string()})`,
+		})
+		flag := "--spawn_strategy=" + strategy
+		for _, step := range []struct {
+			src, extra string
+			hits       int
+		}{{"one", "A", 0}, {"one", "B", 2}, {"two", "B", 0}} {
+			writeWorkspace(t, dir, map[string]string{"src": step.src, "extra": step.extra})
+			st := s.build(t, dir, local, flag, "//:read")
+			data, err := os.ReadFile(filepath.Join(dir, "fazel-bin/out"))
+			if err != nil || string(data) != step.src+step.extra || st.Restored != step.hits {
+				t.Fatalf("%s %+v: %q %v, %+v", strategy, step, data, err, st)
+			}
+		}
+		cmd := exec.CommandContext(t.Context(), s.binary, "build", "--cache-dir="+local, flag, "//:bad")
+		cmd.Dir = dir
+		if log, err := cmd.CombinedOutput(); err == nil || !strings.Contains(string(log), "invalid tree link") {
+			t.Fatalf("%s: expected undeclared link rejection: %v: %s", strategy, err, log)
+		}
+	}
+}
+
 // Targets passed to expand_location supplement the rule's own prerequisites.
 // Only explicitly passed data labels are visible, even in the same package.
 func TestRuleLocations(t *testing.T) {
