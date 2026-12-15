@@ -1041,7 +1041,10 @@ actions and runtime trees.
 
 Single-file actions stream local cache hits of 64 KiB or more through
 reusable buffers. Cache writes and HTTP transfers use a 1 MiB streaming
-threshold. An existing file can stay
+threshold. For large single-file downloads, the client verifies the cache
+record and writes the output in one pass. This reduced median
+[fresh-worker latency](benchmarks/FRESH_WORKER_BENCHMARKS.md) for
+double-conversion from 84.51 to 64.60 ms. An existing file can stay
 in place if its mode, size and checksum match. The HTTP server accepts
 records up to 4 GiB including the checksum, verifies uploads as they arrive
 and publishes them atomically. Cache format `v3` hashes the payload first

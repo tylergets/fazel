@@ -1,17 +1,17 @@
 # C++ archive linking with double-conversion 3.3.0
 
-2026-12-15 14:02 UTC. Median seconds over 3 runs per tool and cache state. Each CLI invocation
+2026-12-15 14:06 UTC. Median seconds over 3 runs per tool and cache state. Each CLI invocation
 builds the upstream //:cctest target from the sources pinned in [flake.lock](../flake.lock).
 Both tools use the upstream BUILD files and macros. The harness checks file type, relative path, SHA-256,
 executable bits and any symlink targets after every build.
 
 | Package | Products | Cache | Fazel (s) | Bazel (s) | Bazel / Fazel |
 | --- | ---: | --- | ---: | ---: | ---: |
-| double-conversion 3.3.0 | 24 | Cold | 1.777 | 4.807 | 2.70× |
-| double-conversion 3.3.0 | 24 | Same checkout | 0.028 | 2.039 | 72.25× |
-| double-conversion 3.3.0 | 24 | Fresh checkout, disk | 0.043 | 2.869 | 66.83× |
-| double-conversion 3.3.0 | 24 | Fresh worker, HTTP | 0.091 | 3.113 | 34.12× |
-| double-conversion 3.3.0 | 24 | Source edit | 0.379 | 2.448 | 6.45× |
+| double-conversion 3.3.0 | 24 | Cold | 1.680 | 4.576 | 2.72× |
+| double-conversion 3.3.0 | 24 | Same checkout | 0.027 | 2.039 | 75.61× |
+| double-conversion 3.3.0 | 24 | Fresh checkout, disk | 0.045 | 3.078 | 68.03× |
+| double-conversion 3.3.0 | 24 | Fresh worker, HTTP | 0.068 | 3.187 | 46.65× |
+| double-conversion 3.3.0 | 24 | Source edit | 0.347 | 2.447 | 7.04× |
 
 ## Stage medians (ms)
 
@@ -23,11 +23,11 @@ Separate medians exclude some process overhead and need not sum to wall time.
 
 | Package | Cache | Fazel analysis | Inputs | Execution | Bazel init + patterns | Bazel load + build |
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
-| double-conversion 3.3.0 | Cold | 8.314 | 9.450 | 1737.753 | 852.821 | 3295.715 |
-| double-conversion 3.3.0 | Same checkout | 0.564 | 4.836 | 19.629 | 808.065 | 535.130 |
-| double-conversion 3.3.0 | Fresh checkout, disk | 0.637 | 16.153 | 21.814 | 867.898 | 1316.994 |
-| double-conversion 3.3.0 | Fresh worker, HTTP | 1.729 | 17.148 | 66.680 | 880.232 | 1574.656 |
-| double-conversion 3.3.0 | Source edit | 0.574 | 4.914 | 370.060 | 822.285 | 962.910 |
+| double-conversion 3.3.0 | Cold | 8.247 | 17.136 | 1650.465 | 865.333 | 3027.196 |
+| double-conversion 3.3.0 | Same checkout | 0.588 | 5.233 | 18.136 | 826.441 | 549.774 |
+| double-conversion 3.3.0 | Fresh checkout, disk | 0.784 | 17.235 | 23.516 | 896.627 | 1422.480 |
+| double-conversion 3.3.0 | Fresh worker, HTTP | 2.059 | 16.799 | 43.099 | 879.171 | 1554.338 |
+| double-conversion 3.3.0 | Source edit | 0.573 | 4.172 | 337.703 | 833.119 | 952.966 |
 
 ## Targets
 

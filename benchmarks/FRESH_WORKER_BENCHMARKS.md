@@ -30,3 +30,29 @@ pin without changing the root module and checks that the new rule runs.
 
 Run `./scripts/benchmark.sh --fresh-worker 10`. To compare two revisions,
 set `FAZEL_BENCHMARK_BASELINE` to the absolute path of the other binary.
+
+## Large single-file restores
+
+The [double-conversion workload](CONVERSION_BENCHMARKS.md) restores 22
+objects, an archive and a test executable, about 42 MiB in total. Previously
+the client verified large HTTP records as they arrived, then read and hashed
+them again to publish the output. It now writes both private files in a
+single pass and verifies the checksum before publishing either one.
+
+| Revision | Wall (ms) | Analysis | Inputs | Execution |
+| --- | ---: | ---: | ---: | ---: |
+| `434328e` | 84.51 | 1.514 | 8.822 | 67.52 |
+| `32da377` | 64.60 | 1.843 | 12.65 | 43.94 |
+
+Median wall time fell 23.6% across ten alternating pairs. The new client
+finished faster in every pair. All 20 fresh workers restored 24 actions,
+ran none, evaluated no BUILD files and matched Bazel 7.6.0 exactly.
+
+```sh
+FAZEL_BENCHMARK_BASELINE=/absolute/path/to/old/fazel nix develop -c go test \
+  -run '^$' -bench '^BenchmarkFreshWorker$/^double-conversion' \
+  -benchtime=10x -count=1 -v ./integration
+```
+
+For revisions before `5565d71` that lack `--features`, select the older
+workloads with `-bench '^BenchmarkFreshWorker$/^(Brotli|rules_js)'`.
