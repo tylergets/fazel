@@ -259,6 +259,12 @@ jar(name = "custom", downloaded_file_name = "formatter.jar",
 	}
 }
 
+const formatterLock = `{"gofumpt":{"binaries":[
+  {"kind":"file","os":"linux","cpu":"x86_64","url":"https://github.com/mvdan/gofumpt/releases/download/v0.12.0/gofumpt_v0.12.0_linux_amd64","sha256":"3bc4fcad497439918f5f56d4987de4709a99da0a355e6bec13a7278532b01d38"}
+]}, "ruff":{"binaries":[
+  {"kind":"archive","os":"linux","cpu":"x86_64","url":"https://github.com/astral-sh/ruff/releases/download/0.17.6/ruff-x86_64-unknown-linux-musl.tar.gz","sha256":"3c8d5a4264558df8b1587ce32409b658069b6a1ef5bfe4d279431eb1db62a183","file":"ruff-x86_64-unknown-linux-musl/ruff"}
+]}}`
+
 func TestShellCheckAspect(t *testing.T) {
 	s := setup(t)
 	t.Setenv("USE_BAZEL_VERSION", "9.3.3")
@@ -271,25 +277,45 @@ func TestShellCheckAspect(t *testing.T) {
 	writeWorkspace(t, src, map[string]string{
 		"MODULE.bazel": string(module) + "\n" + lintModules + `bazel_dep(name = "rules_shell", version = "0.10.0")
 bazel_dep(name = "rules_java", version = "9.3.0")
+mt = use_extension("@rules_multitool//multitool:extension.bzl", "multitool")
+mt.hub(hub_name = "project_tools", lockfile = "//:multitool.lock.json")
+use_repo(mt, "multitool", "project_tools")
+register_toolchains("@project_tools//toolchains:all")
 `,
+		"multitool.lock.json": formatterLock,
 		"lint.bzl": `load("@aspect_rules_lint//lint:shellcheck.bzl", "lint_shellcheck_aspect")
+load("@aspect_rules_lint//lint:ruff.bzl", "lint_ruff_aspect")
 shellcheck = lint_shellcheck_aspect(
     binary = Label("@aspect_rules_lint//lint:shellcheck_bin"),
     config = Label("//:.shellcheckrc"),
 )
+ruff = lint_ruff_aspect(
+    binary = Label("@project_tools//tools/ruff"),
+    configs = [Label("//:ruff.toml")],
+    args = ["--no-cache"],
+)
 def _reports(ctx):
-    groups = ctx.attr.src[OutputGroupInfo]
-    return [DefaultInfo(files = depset(transitive = [groups.rules_lint_human, groups.rules_lint_machine]))]
-reports = rule(implementation = _reports, attrs = {"src": attr.label(aspects = [shellcheck])})`,
+    files = []
+    for dep in [ctx.attr.sh, ctx.attr.py]:
+        groups = dep[OutputGroupInfo]
+        files.extend([groups.rules_lint_human, groups.rules_lint_machine])
+    return [DefaultInfo(files = depset(transitive = files))]
+reports = rule(implementation = _reports, attrs = {
+    "sh": attr.label(aspects = [shellcheck]),
+    "py": attr.label(aspects = [ruff]),
+})`,
 		"BUILD": `load("@rules_shell//shell:sh_library.bzl", "sh_library")
 load(":lint.bzl", "reports")
-exports_files([".shellcheckrc"])
+exports_files([".shellcheckrc", "ruff.toml", "multitool.lock.json"])
 sh_library(name = "scripts", srcs = ["script.sh"])
-reports(name = "lint", src = ":scripts")`,
+filegroup(name = "python", srcs = ["worker.py"], tags = ["lint-with-ruff"])
+reports(name = "lint", sh = ":scripts", py = ":python")`,
+		"worker.py":     "print(missing_name)\n",
+		"ruff.toml":     "[lint]\nselect = ['F821']\n",
 		"script.sh":     "#!/bin/bash\necho $1\n",
 		".shellcheckrc": "shell=bash\n",
 	})
-	p := project{"ShellCheck 0.11.0", "SHELLCHECK_SRC", []string{"--repository_disable_download", "//:lint"}, 6}
+	p := project{"ShellCheck 0.11.0 and Ruff 0.17.6", "SHELLCHECK_SRC", []string{"--repository_disable_download", "//:lint"}, 12}
 	t.Setenv(p.src, src)
 	ref, root := p.checkout(t), t.TempDir()
 	build := func() map[string]fingerprint {
@@ -302,7 +328,7 @@ reports(name = "lint", src = ":scripts")`,
 	for _, path := range []string{ref, dir} {
 		writeWorkspace(t, path, map[string]string{".shellcheckrc": "shell=bash\ndisable=SC2086\n"})
 	}
-	if st := s.build(t, dir, local, p.targets...); !st.Hit || st.Executed != 3 || st.Restored != 1 {
+	if st := s.build(t, dir, local, p.targets...); !st.Hit || st.Executed != 3 || st.Restored != p.actions()-3 {
 		t.Fatalf("ShellCheck config edit: %+v", st)
 	}
 	changed := build()
@@ -311,6 +337,18 @@ reports(name = "lint", src = ":scripts")`,
 		t.Fatalf("expected SC2086 before disabling it: %v -> %v", want[code], changed[code])
 	}
 	compareProducts(t, changed, p.productsWithCache(t, filepath.Join(dir, "fazel-bin"), local))
+	for _, path := range []string{ref, dir} {
+		writeWorkspace(t, path, map[string]string{"worker.py": "print(42)\n"})
+	}
+	if st := s.build(t, dir, local, p.targets...); !st.Hit || st.Executed != 3 || st.Restored != p.actions()-3 {
+		t.Fatalf("Ruff source edit: %+v", st)
+	}
+	fixed := build()
+	const pyCode = "python.AspectRulesLintRuff.out.exit_code"
+	if changed[pyCode].hash != sha256.Sum256([]byte("1\n")) || fixed[pyCode].hash != sha256.Sum256([]byte("0\n")) {
+		t.Fatalf("expected F821 before fixing worker.py: %v -> %v", changed[pyCode], fixed[pyCode])
+	}
+	compareProducts(t, fixed, p.productsWithCache(t, filepath.Join(dir, "fazel-bin"), local))
 }
 
 func TestRuleExecutionConstraints(t *testing.T) {
@@ -485,14 +523,10 @@ sh_binary(
     args = ["$(rlocationpath @multitool//tools/gofumpt)", "$(rlocationpath @multitool//tools/ruff)", "$(rlocationpath :tofu)"],
     data = ["@multitool//tools/gofumpt", "@multitool//tools/ruff", ":tofu"],
 )`,
-			"multitool.lock.json": `{"gofumpt":{"binaries":[
-  {"kind":"file","os":"linux","cpu":"x86_64","url":"https://github.com/mvdan/gofumpt/releases/download/v0.12.0/gofumpt_v0.12.0_linux_amd64","sha256":"3bc4fcad497439918f5f56d4987de4709a99da0a355e6bec13a7278532b01d38"}
-]}, "ruff":{"binaries":[
-  {"kind":"archive","os":"linux","cpu":"x86_64","url":"https://github.com/astral-sh/ruff/releases/download/0.17.6/ruff-x86_64-unknown-linux-musl.tar.gz","sha256":"3c8d5a4264558df8b1587ce32409b658069b6a1ef5bfe4d279431eb1db62a183","file":"ruff-x86_64-unknown-linux-musl/ruff"}
-]}}`,
-			"ts-version.json": `{"devDependencies":{"typescript":"7.0.2"}}`,
-			"tsconfig.json":   `{"compilerOptions":{"target":"ES2022"}}`,
-			"src/add.ts":      "export const add = (a: number, b: number) => a + b;\n",
+			"multitool.lock.json": formatterLock,
+			"ts-version.json":     `{"devDependencies":{"typescript":"7.0.2"}}`,
+			"tsconfig.json":       `{"compilerOptions":{"target":"ES2022"}}`,
+			"src/add.ts":          "export const add = (a: number, b: number) => a + b;\n",
 			"format.sh": "#!" + os.Getenv("BAZEL_SH") + `
 set -eu
 source "${RUNFILES_DIR:-$0.runfiles}/bazel_tools/tools/bash/runfiles/runfiles.bash"

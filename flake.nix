@@ -128,6 +128,15 @@
           "sha256-PI1aQmRVjfixWHzjJAm2WAabah71v+TSeUMesdtioYM=")
         (download "https://github.com/koalaman/shellcheck/releases/download/v0.11.0/shellcheck-v0.11.0.linux.x86_64.tar.xz"
           "sha256-jDvhKwXVwXegTCnjx4zomshvFZVoHKsUm2W5fE4icZg=")
+        # rules_lint's Ruff aspect resolves the patcher's diffutils toolchain.
+        (download "https://github.com/kormide/diffutils-prebuilt/releases/download/3.12/cmp_linux_amd64"
+          "sha256-qXWMxGR3OP/eEy3xlLwp4qmc+LYrgMAa4mep6xfcMws=")
+        (download "https://github.com/kormide/diffutils-prebuilt/releases/download/3.12/diff_linux_amd64"
+          "sha256-q6OnxPKtPHwm/ibHbmsndi44J8wowq/yJtMsIDK1z6I=")
+        (download "https://github.com/kormide/diffutils-prebuilt/releases/download/3.12/diff3_linux_amd64"
+          "sha256-QM0oHc42n3mW0lX3PyHZGYMIIGGLxhw5nq5KovD8Dm0=")
+        (download "https://github.com/kormide/diffutils-prebuilt/releases/download/3.12/sdiff_linux_amd64"
+          "sha256-qo3DxtugZqmFj2vjIsq4DZf1K63objzl3o1cnTSaiPs=")
         (download "https://github.com/aspect-build/rules_lint/releases/download/v2.9.1/sarif_parser-linux_amd64"
           "sha256-LZch5nyvEFzXjKlZFzfWkyq8dl5e0NwnKrBqMZmOQdU=")
         (let url = "https://github.com/opentofu/opentofu/releases/download/v1.11.6/tofu_1.11.6_SHA256SUMS";

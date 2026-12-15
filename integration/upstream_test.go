@@ -144,7 +144,7 @@ func (p project) actions() int {
 		return 9 // bootstrap, package list, two tool links, stdlib, two compiles, link, generator
 	}
 	if p.src == "SHELLCHECK_SRC" {
-		return 4 // tool, two ShellCheck invocations (each with exit code), SARIF
+		return 8 // tool, two lint invocations and SARIF for each linter
 	}
 	if p.src == vitestProject.src || p.src == vitestSDKProject.src {
 		return 149 // 52 package trees, 79 relative links, ten copies and eight launchers

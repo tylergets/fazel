@@ -562,7 +562,7 @@ func analyze(targets []string, store cache.Store, stats *Stats, opts Options) (g
 	if err != nil {
 		return graph{}, err
 	}
-	keyParts := []string{"graph-v121", runtime.GOOS, runtime.GOARCH, version, opts.Mode, opts.Command, os.Getenv("FAZEL_SCRIPT_SHELL"), ignoreDigest}
+	keyParts := []string{"graph-v122", runtime.GOOS, runtime.GOARCH, version, opts.Mode, opts.Command, os.Getenv("FAZEL_SCRIPT_SHELL"), ignoreDigest}
 	// Worktrees often build identical labels with different SDK versions.
 	// Keep their analysis records side by side rather than overwriting the
 	// last graph whenever a checkout changes the root module.
@@ -1033,13 +1033,13 @@ func (a *analyzer) resolveRule(l label, r *rule) (target, error) {
 		}
 		return unique(files), nil
 	}
-	if r.kind == "alias" || r.kind == "toolchain" {
+	if r.kind == "alias" {
 		dep, err := a.parseLabel(l.pkg, r.actual)
 		if err != nil {
 			return target{}, err
 		}
 		t, err := a.resolve(dep, l.pkg)
-		if r.kind == "alias" && t.actual == nil {
+		if t.actual == nil {
 			t.actual = &dep
 		}
 		return t, err
@@ -1086,7 +1086,7 @@ func (a *analyzer) resolveRule(l label, r *rule) (target, error) {
 		}
 	}
 	switch r.kind {
-	case "constraint_setting", "toolchain_type":
+	case "constraint_setting", "toolchain_type", "toolchain":
 		return target{}, nil
 	case "platform":
 		if _, err := a.platformConstraints(l, make(map[label]bool)); err != nil {

@@ -604,7 +604,10 @@ candidate:
 		if err != nil {
 			return nil, err
 		}
-		t, err := a.resolve(l, l.pkg)
+		// The registration's toolchain attribute is a NODEP_LABEL. Selection
+		// can reach a private implementation in another package or repo;
+		// normal visibility still applies to its own dependencies.
+		t, err := a.resolve(impl, impl.pkg)
 		if err != nil {
 			// An unavailable C++ implementation cannot provide a compiler
 			// for optional consumers (e.g. rules_go's cgo probe). Preserve

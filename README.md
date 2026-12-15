@@ -440,12 +440,13 @@ compares the generated launcher, environment configuration, runfiles manifest
 and check marker. Editing the Python source reruns only Ruff. Both tools
 report `F821` for an undefined name.
 
-`TestShellCheckAspect` applies `aspect_rules_lint` 2.9.1's ShellCheck
-aspect to a `rules_shell` library. It compares the ShellCheck 0.11.0 tool
-link, human and machine diagnostics, exit codes and SARIF report. Disabling
-SC2086 in `.shellcheckrc` clears the warning and reuses the cached tool.
+`TestShellCheckAspect` applies `aspect_rules_lint` 2.9.1's ShellCheck and
+Ruff aspects to a `rules_shell` library and a tagged Python filegroup.
+It compares both tool links, human and machine diagnostics, exit codes
+and SARIF reports. Disabling SC2086 in `.shellcheckrc` or fixing F821 in
+`worker.py` reruns only the affected linter's three actions.
 
-The cold and shared-disk comparisons cover **50 workloads and 6,267
+The cold and shared-disk comparisons cover **50 workloads and 6,273
 products per cache state**: 30 Bazel 7 workloads and 20 Bazel 9 workloads.
 This counts `TestUpstream` and the tests using `checkProjectCaches`, including
 both multi-platform OCI indexes and the OpenTelemetry exporter. It excludes
