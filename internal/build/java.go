@@ -244,8 +244,12 @@ func (a *analyzer) javaHeader(dep *javaInfo) error {
 	if repo, sub := splitRepository(owner.pkg); repo != "" {
 		stamp = "@" + repo + "//" + sub + ":" + owner.name
 	}
+	// The native ijar link is deferred. Emit its producers before this
+	// eager interface extraction, just once across all imported JARs.
+	inputs := []string{dep.jar, ijar}
+	a.materializeFiles(inputs)
 	a.graph.Actions = append(a.graph.Actions, action{
-		Inputs: []string{dep.jar, ijar}, Outputs: []string{dep.hjar},
+		Inputs: inputs, Outputs: []string{dep.hjar},
 		Args: []string{ijar, dep.jar, dep.hjar, "--target_label", stamp},
 	})
 	return nil
