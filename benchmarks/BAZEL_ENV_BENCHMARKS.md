@@ -64,8 +64,23 @@ Times below are milliseconds, with the same sampling protocol as above.
 | Empty disk, HTTP | 1,458 | 1,446 | 1,347 → 1,337 | 88.16 | 13.83 | — | — | — |
 
 The new binary was faster in every same-checkout, fresh-checkout and edit
-pair. The difference for empty-disk workers was small compared with the
-cost of extracting the SDK.
+pair. Empty-disk workers still spend most of their time extracting the SDK.
+The pinned Node archive has one XZ block, expanding from 29.6 to 192.4 MiB.
+In three separate probes, reading the compressed file to `/dev/null` took
+2.3 ms at the median. XZ 5.8.4 took 1,105 ms to decompress it to `/dev/null`
+without parsing tar headers or writing any SDK files. These probes overlapped
+integration tests; their times are separate from the build measurements.
+
+```sh
+nix develop -c bash -c '
+  archive="$BAZEL_DISTDIR/node-v22.23.4-linux-x64.tar.xz"
+  xz --list --verbose "$archive"
+  for i in 1 2 3; do
+    time cat "$archive" >/dev/null
+    time xz --decompress --stdout --format=xz --memlimit-decompress=256MiB "$archive" >/dev/null
+  done
+'
+```
 
 ## Reproduce
 
