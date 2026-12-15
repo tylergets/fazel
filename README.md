@@ -1226,7 +1226,8 @@ missing pinned module archives from the HTTPS URLs in the local registry's
 `source.json` files, public npm tarballs from `https://registry.npmjs.org`,
 versioned Node.js distributions from `https://nodejs.org/dist/`,
 Go SDK archives from `https://dl.google.com/go/` and pinned
-GitHub release assets used by `http_file`, `http_jar`, `http_archive`,
+GitHub release assets and source archives (`.tar.gz` or `.zip`) used by
+`archive_override`, `http_file`, `http_jar`, `http_archive`,
 `repository_ctx.download` or `repository_ctx.download_and_extract`.
 Two releases can share a filename such as `copy_directory-linux_amd64`.
 If the distdir has a different version, Fazel looks up the requested release
@@ -1268,8 +1269,9 @@ supplies the module for every direct and transitive request. Fazel uses
 the first URL, verifies the archive, applies `strip_prefix`, root patches
 and `patch_cmds`, then reads the resulting `MODULE.bazel` for dependencies.
 The [archive override test](integration/registry_test.go) uses upstream
-`rules_shell` 0.10.0 and Skylib 1.9.2 to render a script. A fresh HTTP
-worker can restore it without either archive.
+`rules_fuzzing` 0.5.3 to generate a template, `rules_shell` 0.10.0 to
+provide it and Skylib 1.9.2 to render the script. A fresh HTTP worker
+can restore both products without any of the three archives.
 
 A root `single_version_override` pins direct and transitive requests before
 Fazel reads registry metadata. It also accepts a local `file://` registry and

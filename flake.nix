@@ -99,6 +99,8 @@
       distdir = pkgs.linkFarm "bazel-distdir" ([
         javaArchive
         protoc36
+        (download "https://github.com/bazelbuild/rules_fuzzing/archive/v0.5.3.tar.gz"
+          "sha256-CCdEIsQ4NBbfX5gpQ+QNWBQfdJwJAIu3gEQO7OaxE+Q=")
         (download "https://dl.google.com/go/go1.27.4.linux-amd64.tar.gz"
           "sha256-ciZzbCM5cZzaKPvzpU1xqmO87+N26YzvAANCaNqySEA=")
         (download "https://github.com/bazel-contrib/rules_img/releases/download/v0.3.28/img_linux_amd64"

@@ -1454,6 +1454,7 @@ func TestArchiveOverride(t *testing.T) {
 	const module = `module(name="demo")
 bazel_dep(name="rules_shell", version="91.0.0")
 bazel_dep(name="bazel_skylib", repo_name="templates")
+bazel_dep(name="rules_fuzzing", version="0.5.3")
 archive_override(
     module_name="rules_shell",
     strip_prefix="rules_shell-0.10.0",
@@ -1467,6 +1468,13 @@ archive_override(
     integrity="sha256-N837xvrv6pT3s3dgowXJjAiYERbCvJ6CHjtCMiH62Mg=",
     urls=["https://github.com/bazelbuild/bazel-skylib/releases/download/1.9.2/bazel-skylib-1.9.2.tar.gz"],
 )
+# Protobuf 36.2 uses this GitHub source archive rather than a release asset.
+archive_override(
+    module_name="rules_fuzzing",
+    integrity="sha256-CCdEIsQ4NBbfX5gpQ+QNWBQfdJwJAIu3gEQO7OaxE+Q=",
+    strip_prefix="rules_fuzzing-0.5.3",
+    urls=["https://github.com/bazelbuild/rules_fuzzing/archive/v0.5.3.tar.gz"],
+)
 `
 	checkout := func(mod string) string {
 		dir := t.TempDir()
@@ -1475,10 +1483,11 @@ archive_override(
 			"BUILD": `load("@templates//rules:expand_template.bzl", "expand_template")
 load("@templates//:version.bzl", "version")
 load("@rules_shell//shell:sh_library.bzl", "sh_library")
+load("@rules_fuzzing//fuzzing/private:util.bzl", "generate_file")
 exports_files(["fix.patch"])
+generate_file(name="script", output="script.in", contents="echo @VERSION@\n")
 sh_library(name="scripts", srcs=["script.in"])
 expand_template(name="render", template=":scripts", out="rendered.sh", substitutions={"@VERSION@":version})`,
-			"script.in": "echo @VERSION@\n",
 			"fix.patch": `--- a/version.bzl
 +++ b/version.bzl
 @@ -17 +17 @@
@@ -1488,7 +1497,7 @@ expand_template(name="render", template=":scripts", out="rendered.sh", substitut
 		})
 		return dir
 	}
-	p := project{"Archive overrides", "MODULE_ARCHIVE", []string{"//:render"}, 1}
+	p := project{"Archive overrides", "MODULE_ARCHIVE", []string{"//:render"}, 2}
 	for _, version := range []string{"7.6.0", "9.3.3"} {
 		t.Run(version, func(t *testing.T) {
 			t.Setenv("USE_BAZEL_VERSION", version)
@@ -1505,31 +1514,44 @@ expand_template(name="render", template=":scripts", out="rendered.sh", substitut
 			want := p.products(t, filepath.Join(ref, "bazel-bin"))
 			remote := httptest.NewServer(cache.Store{Dir: t.TempDir()}.Handler())
 			defer remote.Close()
-			build := func(dir string) stats {
-				return s.build(t, dir, t.TempDir(), "--repository_disable_download", "--remote-cache="+remote.URL, "--remote-upload", "//:render")
+			build := func(dir string, flags ...string) stats {
+				return s.build(t, dir, t.TempDir(), append(flags, "--remote-cache="+remote.URL, "--remote-upload", "//:render")...)
+			}
+			dist := os.Getenv("BAZEL_DISTDIR")
+			flags := []string{"--repository_disable_download"}
+			if os.Getenv("FAZEL_TEST_NETWORK") == "1" {
+				// Omit just the source archive so this exercises the redirect
+				// to codeload.github.com as well as the pinned release inputs.
+				partial := t.TempDir()
+				for _, f := range []string{"rules_shell-v0.10.0.tar.gz", "bazel-skylib-1.9.2.tar.gz"} {
+					if err := os.Symlink(filepath.Join(dist, f), filepath.Join(partial, f)); err != nil {
+						t.Fatal(err)
+					}
+				}
+				t.Setenv("BAZEL_DISTDIR", partial)
+				flags = nil
 			}
 			dir := checkout(mod)
-			if st := build(dir); st.Hit || st.Executed != 1 {
+			if st := build(dir, flags...); st.Hit || st.Executed != 2 {
 				t.Fatalf("cold archive build: %+v", st)
 			}
 			compareProducts(t, want, p.products(t, filepath.Join(dir, "fazel-bin")))
-			dist := os.Getenv("BAZEL_DISTDIR")
 			t.Setenv("BAZEL_DISTDIR", t.TempDir())
 			worker := checkout(mod)
-			if st := build(worker); !st.Hit || st.Evaluations != 0 || st.Restored != 1 {
+			if st := build(worker, "--repository_disable_download"); !st.Hit || st.Evaluations != 0 || st.Restored != 2 {
 				t.Fatalf("expected analysis-only archives to be omitted: %+v", st)
 			}
 			compareProducts(t, want, p.products(t, filepath.Join(worker, "fazel-bin")))
 			t.Setenv("BAZEL_DISTDIR", dist)
 			editArchiveSource(t, filepath.Join(dir, "fix.patch"), "1.9.2-patched", "edited")
-			st := build(dir)
-			if got, err := os.ReadFile(filepath.Join(dir, "fazel-bin/rendered.sh")); err != nil || string(got) != "echo edited\n" || st.Hit || st.Executed != 1 {
+			st := build(dir, "--repository_disable_download")
+			if got, err := os.ReadFile(filepath.Join(dir, "fazel-bin/rendered.sh")); err != nil || string(got) != "echo edited\n" || st.Hit || st.Executed != 1 || st.Restored != 1 {
 				t.Fatalf("patch edit: %q, %v, %+v", got, err, st)
 			}
 		})
 	}
 	for _, tc := range []struct{ mod, want string }{
-		{strings.Replace(module, "sha256-Eu34", "sha256-Au34", 1), "checksum mismatch"},
+		{strings.Replace(module, "sha256-CCdE", "sha256-ACdE", 1), "checksum mismatch"},
 		{module + `local_path_override(module_name="rules_shell", path=".")`, "multiple overrides"},
 		{strings.ReplaceAll(module, `name="rules_shell"`, `name="another"`), "unexpected module"},
 	} {

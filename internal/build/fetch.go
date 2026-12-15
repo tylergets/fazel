@@ -31,7 +31,10 @@ func npmURL(raw string) string {
 	return ""
 }
 
-var githubAsset = regexp.MustCompile(`^https://github\.com/[a-zA-Z0-9_-]+/[a-zA-Z0-9_.-]+/releases/download/[a-zA-Z0-9_.+-]+/[a-zA-Z0-9_.+-]+$`)
+const githubRepo = `^https://github\.com/[a-zA-Z0-9_-]+/[a-zA-Z0-9_.-]+/`
+
+var githubAsset = regexp.MustCompile(githubRepo + `releases/download/[a-zA-Z0-9_.+-]+/[a-zA-Z0-9_.+-]+$`)
+var githubSource = regexp.MustCompile(githubRepo + `archive/(refs/(tags|heads)/)?[a-zA-Z0-9_.+-]+\.(tar\.gz|zip)$`)
 
 const nodeDist = `^https://nodejs\.org/dist/(v[0-9]+\.[0-9]+\.[0-9]+)/`
 
@@ -43,7 +46,7 @@ var nodeArchive = regexp.MustCompile(nodeDist + `node-(v[0-9]+\.[0-9]+\.[0-9]+)-
 var goArchive = regexp.MustCompile(`^https://dl\.google\.com/go/go[0-9]+\.[0-9]+(\.[0-9]+|(beta|rc)[0-9]+)?\.[a-z0-9]+-[a-z0-9]+\.(tar\.gz|zip)$`)
 
 func releaseURL(raw string) string {
-	if githubAsset.MatchString(raw) && validPath(strings.TrimPrefix(raw, "https://github.com/")) {
+	if (githubAsset.MatchString(raw) || githubSource.MatchString(raw)) && validPath(strings.TrimPrefix(raw, "https://github.com/")) {
 		return raw
 	}
 	if m := nodeArchive.FindStringSubmatch(raw); m != nil && m[1] == m[2] {
