@@ -119,16 +119,19 @@ func (s Store) GetOutput(key string, dest *Output) ([]byte, bool) {
 		return nil, false
 	}
 	if resp.ContentLength > StreamThreshold || resp.ContentLength < 0 {
-		// A single file can share the download's checksum pass. Keep both
-		// files private until the entire response has been verified.
+		// Stream to a private output while filling the local cache. Neither
+		// the file nor an unpacked tree is published on a bad checksum.
 		if dest != nil && dest.Path != "" {
 			err := writeAtomic(dest.Path, dest.Mode, func(out *os.File) error {
-				return s.receive(key, resp.Body, out, dest.Digest)
+				return s.receive(key, resp.Body, out, dest)
 			})
 			return nil, err == nil
 		}
-		if err := s.receive(key, resp.Body, nil, nil); err != nil {
+		if err := s.receive(key, resp.Body, nil, dest); err != nil {
 			return nil, false
+		}
+		if dest != nil && dest.Unpack != nil {
+			return nil, true
 		}
 		return s.local(key, dest)
 	}
@@ -222,7 +225,7 @@ var errInvalidRecord = errors.New("invalid cache record")
 
 // Never publish a partial upload. Verify the key-bound checksum as the
 // payload arrives, without retaining an artifact-sized buffer per request.
-func (s Store) receive(key string, body io.Reader, out *os.File, digest *string) error {
+func (s Store) receive(key string, body io.Reader, out *os.File, dest *Output) error {
 	var sum [sha256.Size]byte
 	if _, err := io.ReadFull(body, sum[:]); err != nil {
 		return errInvalidRecord
@@ -236,10 +239,28 @@ func (s Store) receive(key string, body io.Reader, out *os.File, digest *string)
 		if out != nil {
 			dst = io.MultiWriter(dst, out)
 		}
-		buf := transferBuffers.Get().(*[transferSize]byte)
-		defer transferBuffers.Put(buf)
-		n, err := io.CopyBuffer(dst, io.LimitReader(body, maxRecordSize-sha256.Size+1), buf[:])
-		if err != nil || n > maxRecordSize-sha256.Size || !bytes.Equal(sum[:], bindKey(h, key, digest)) {
+		var digest *string
+		if dest != nil {
+			digest = dest.Digest
+		}
+		src := &io.LimitedReader{R: body, N: maxRecordSize - sha256.Size + 1}
+		if dest != nil && dest.Unpack != nil {
+			if err := dest.Unpack(io.TeeReader(src, dst)); err != nil {
+				return errInvalidRecord
+			}
+			// Reject an unpacker that stopped at a valid prefix.
+			var extra [1]byte
+			if _, err := io.ReadFull(src, extra[:]); err != io.EOF {
+				return errInvalidRecord
+			}
+		} else {
+			buf := transferBuffers.Get().(*[transferSize]byte)
+			defer transferBuffers.Put(buf)
+			if _, err := io.CopyBuffer(dst, src, buf[:]); err != nil {
+				return err
+			}
+		}
+		if src.N == 0 || !bytes.Equal(sum[:], bindKey(h, key, digest)) {
 			return errInvalidRecord
 		}
 		return nil
