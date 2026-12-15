@@ -46,6 +46,8 @@ type ruleField struct {
 	name, kind  string
 	def         starlark.Value
 	exec        bool
+	sortLabels  bool
+	skipOutputs bool
 	required    []*provider
 	allowed     *starlark.List
 	compute     *starlark.Function
@@ -56,20 +58,27 @@ type ruleField struct {
 }
 
 type inputAttr struct {
-	allowRules stringList
-	aspects    aspectPath
-	extensions stringList
-	cfg        *transition
-	kind       string
-	labels     []starlark.Value
-	aliases    []starlark.Value // string keys or values in label order
-	exec       bool
-	required   []*provider
+	allowRules  stringList
+	aspects     aspectPath
+	extensions  stringList
+	cfg         *transition
+	kind        string
+	labels      []starlark.Value
+	aliases     []starlark.Value // string keys or values in label order
+	exec        bool
+	sortLabels  bool
+	skipOutputs bool
+	required    []*provider
 }
 
 // Bazel checks each label separately. A filegroup with one matching
 // output still contributes all of its files to the attribute.
 func (in *inputAttr) acceptsFiles(d *dependency) bool {
+	// SKIP_ANALYSIS_TIME_FILETYPE_CHECK applies to a rule's output set,
+	// not to direct references to source or generated file labels.
+	if in.skipOutputs && d.cfg != nil {
+		return true
+	}
 	if len(in.extensions) == 0 {
 		return in.extensions == nil || d.cfg != nil
 	}
@@ -295,8 +304,17 @@ var attributes = func() starlark.Value {
 			if allowRules != nil {
 				fields["allow_rules"] = allowRules
 			}
-			if len(flags) > 0 && !slices.Equal(flags, stringList{"SKIP_CONSTRAINTS_OVERRIDE"}) {
-				fields["flags"] = starlark.True
+			for _, flag := range flags {
+				switch flag {
+				case "SKIP_CONSTRAINTS_OVERRIDE", "DIRECT_COMPILE_TIME_INPUT":
+					// Metadata for constraint overrides and --compile_one_dependency.
+				case "ORDER_INDEPENDENT":
+					fields["ordered_by_label"] = starlark.True
+				case "SKIP_ANALYSIS_TIME_FILETYPE_CHECK":
+					fields["skip_output_check"] = starlark.True
+				default:
+					fields["flags"] = starlark.True
+				}
 			}
 			if aspects != nil && aspects.Len() > 0 {
 				fields["aspects"] = aspects
@@ -420,6 +438,15 @@ func (p *loader) ruleFields(impl starlark.Callable, attrs *starlark.Dict, groups
 		if v, _ := attr.Attr("flags"); v != nil {
 			f.unsupported = "flags"
 		}
+		if v, _ := attr.Attr("ordered_by_label"); v != nil {
+			if f.kind != "label_list" {
+				f.unsupported = "ORDER_INDEPENDENT on " + f.kind
+			}
+			f.sortLabels = true
+		}
+		if v, _ := attr.Attr("skip_output_check"); v != nil {
+			f.skipOutputs = true
+		}
 		if v, _ := attr.Attr("exec_group"); v != nil {
 			key, _ := v.(*starlarkstruct.Struct).Attr("group")
 			group, _ := starlark.AsString(key)
@@ -445,10 +472,15 @@ func (p *loader) ruleFields(impl starlark.Callable, attrs *starlark.Dict, groups
 			}
 		}
 		if name == "_allowlist_function_transition" {
-			if f.kind != "files" || f.def != starlark.String("@bazel_tools//tools/allowlists/function_transition_allowlist") {
-				return nil, fmt.Errorf("expected Bazel's function transition allowlist")
+			// rules_python normalizes the default to a Label in its attribute builder.
+			if f.kind == "files" {
+				switch f.def {
+				case starlark.String("@bazel_tools//tools/allowlists/function_transition_allowlist"),
+					labelValue{label{"external/bazel_tools/tools/allowlists/function_transition_allowlist", "function_transition_allowlist"}}:
+					continue
+				}
 			}
-			continue
+			return nil, fmt.Errorf("expected Bazel's function transition allowlist")
 		}
 		if fn, ok := f.def.(*starlark.Function); ok {
 			if !strings.HasPrefix(name, "_") || (f.kind != "label" && f.kind != "files" && f.kind != "executable" && f.kind != "label_list") {
@@ -500,6 +532,17 @@ func (p *loader) defineRule(thread *starlark.Thread, _ *starlark.Builtin, args s
 	}
 	if attrs == nil {
 		attrs = starlark.NewDict(0)
+	}
+	if test && !hasExecGroup(groups.declared, "test") {
+		// Tests have a separate runner group even without explicit exec_groups.
+		if groups.declared == nil {
+			groups.declared = starlark.NewDict(1)
+		}
+		group := &execGroup{Struct: record("exec_group", nil)}
+		if strings.HasPrefix(p.a.bazelVersion, "9.") {
+			group.types = toolchainRequirements{{name: labelValue{testToolchainType}, mandatory: true}}
+		}
+		groups.declared.SetKey(starlark.String("test"), group)
 	}
 	defPkg, _ := thread.Local("package").(string)
 	fields, err := p.ruleFields(impl, attrs, groups)
@@ -574,6 +617,7 @@ func (p *loader) defineRule(thread *starlark.Thread, _ *starlark.Builtin, args s
 		// inherit no environment variables from them.
 		c.values["exec_properties"] = emptyDict
 		c.values["deprecation"] = starlark.String(deprecation)
+		c.values["tags"] = r.tagList()
 		if properties != nil {
 			dict, err := stringDictAttr("exec_properties", "string_dict", properties)
 			if err != nil {
@@ -704,6 +748,7 @@ func (r *rule) bindAttr(p *loader, f *ruleField, supplied starlark.Value) error 
 	case "label", "files", "executable", "label_list", "label_keyed_string_dict", "string_keyed_label_dict":
 		in := inputAttr{kind: f.kind, exec: f.exec, required: f.required, cfg: f.cfg, extensions: f.extensions, aspects: f.aspects}
 		in.allowRules = f.allowRules
+		in.sortLabels, in.skipOutputs = f.sortLabels, f.skipOutputs
 		var items starlark.Iterable = starlark.Tuple{val}
 		if f.kind == "label_list" {
 			// Bazel coerces dictionary keys in insertion order. For
@@ -946,9 +991,6 @@ func (a *analyzer) configureContext(l label, r *rule, ctx *ruleContext) ([]label
 					if len(in.allowRules) != 0 && !slices.Contains(in.allowRules, child.class) {
 						return nil, fmt.Errorf("%s: %s must be one of %v", key, dep, in.allowRules)
 					}
-					if key == "data" && len(r.args) > 0 {
-						dataLabels = append(dataLabels, dep)
-					}
 					d := cfg.dependency(dep, child)
 					for _, p := range in.required {
 						if d.providers[p.key] == nil {
@@ -968,7 +1010,6 @@ func (a *analyzer) configureContext(l label, r *rule, ctx *ruleContext) ([]label
 						}
 					}
 					deps = append(deps, d)
-					filesByAttr[key] = append(filesByAttr[key], set)
 					if in.kind == "label" || in.kind == "executable" {
 						var f *ruleFile
 						if in.kind == "executable" && len(child.programs) == 1 {
@@ -991,6 +1032,21 @@ func (a *analyzer) configureContext(l label, r *rule, ctx *ruleContext) ([]label
 							}
 							actions.toolFiles[f] = child.manifest()
 						}
+					}
+				}
+				if in.sortLabels && len(deps)-start > 1 {
+					slices.SortFunc(deps[start:], func(x, y starlark.Value) int {
+						left, right := x.(*dependency), y.(*dependency)
+						lr, lp := splitRepository(left.pkg)
+						rr, rp := splitRepository(right.pkg)
+						return cmp.Or(strings.Compare(lr, rr), strings.Compare(lp, rp), strings.Compare(left.name, right.name))
+					})
+				}
+				for _, value := range deps[start:] {
+					d := value.(*dependency)
+					filesByAttr[key] = append(filesByAttr[key], d.files)
+					if key == "data" && len(r.args) > 0 {
+						dataLabels = append(dataLabels, d.label)
 					}
 				}
 				if byKey != nil && len(deps) > start {

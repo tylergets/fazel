@@ -2,9 +2,12 @@
 
 load("@rules_cc//cc:find_cc_toolchain.bzl", "find_cc_toolchain", "use_cc_toolchain")
 load("@rules_cc//cc/common:cc_common.bzl", "cc_common")
+load("@rules_cc//cc/common:cc_helper.bzl", "cc_helper")
+load("@rules_cc//cc/common:semantics.bzl", "semantics")
 
 def _impl(ctx):
     cc = find_cc_toolchain(ctx)
+    cc_helper.report_invalid_options(cc, ctx.fragments.cpp)
     config = cc_common.configure_features(
         ctx = ctx,
         cc_toolchain = cc,
@@ -36,6 +39,12 @@ def _impl(ctx):
         if cc_common.is_enabled(feature_configuration = config, feature_name = name)
     ]
     lines = [str(argv), str(enabled), str(ctx.fragments.platform.platform), str(ctx.fragments.platform.host_platform)]
+    for inputs in [cc_helper.get_srcs(ctx), cc_helper.get_private_hdrs(ctx), cc_helper.get_public_hdrs(ctx)]:
+        lines.append(str([(f.path, str(label)) for f, label in inputs]))
+    lines.append(str([f.path for f in ctx.files.hdrs]))
+    lines.append(str([f.path for f in ctx.files.deps]))
+    lines.append(str(ctx.attr.tags))
+    lines.append(ctx.file._def_parser.path if ctx.file._def_parser else "no parser")
     variables = ctx.var
     lines.extend([str((k, variables[k])) for k in sorted(variables.keys())])
     if "CC" in variables:
@@ -44,7 +53,17 @@ def _impl(ctx):
     ctx.actions.write(out, "\n".join(lines))
     return [DefaultInfo(files = depset([out]))]
 
-flags = rule(implementation = _impl, toolchains = use_cc_toolchain(), fragments = ["cpp", "platform"])
+flags = rule(
+    implementation = _impl,
+    toolchains = use_cc_toolchain(),
+    fragments = ["cpp", "platform"],
+    attrs = {
+        "_def_parser": semantics.get_def_parser(),
+        "srcs": attr.label_list(allow_files = True, flags = ["DIRECT_COMPILE_TIME_INPUT"]),
+        "hdrs": attr.label_list(allow_files = True, flags = ["ORDER_INDEPENDENT", "DIRECT_COMPILE_TIME_INPUT"]),
+        "deps": attr.label_list(allow_files = [".ld"], flags = ["SKIP_ANALYSIS_TIME_FILETYPE_CHECK"]),
+    },
+)
 
 def _variables_impl(ctx):
     return [platform_common.TemplateVariableInfo({"BUILD_TAG": ctx.label.name})]

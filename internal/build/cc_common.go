@@ -18,6 +18,7 @@ func (a *analyzer) cppFragment() starlark.Value {
 		"cxxopts":             stringList(a.opts.Cxxopts).list(),
 		"compilation_mode":    constantBuiltin("compilation_mode", starlark.String(a.opts.Mode)),
 		"force_pic":           constantBuiltin("force_pic", starlark.False),
+		"grte_top":            constantBuiltin("grte_top", starlark.None),
 		"apple_generate_dsym": starlark.False, "_dont_enable_host_nonhost": starlark.True,
 		"fdo_instrument":            constantBuiltin("fdo_instrument", starlark.None),
 		"cs_fdo_instrument":         constantBuiltin("cs_fdo_instrument", starlark.None),

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"testing"
 
@@ -175,6 +176,14 @@ func TestModernCC(t *testing.T) {
 		t.Fatalf("action name edit: %+v", st)
 	}
 	compareProducts(t, changed, p.products(t, filepath.Join(dir, "fazel-bin")))
+	// SKIP_ANALYSIS_TIME_FILETYPE_CHECK permits the filegroup's outputs,
+	// but a direct file label still has to satisfy the extension list.
+	editArchiveSource(t, filepath.Join(dir, "BUILD"), `deps = [":headers"]`, `deps = ["public.h"]`)
+	cmd := exec.CommandContext(t.Context(), s.binary, "build", "--repository_disable_download", "--cache-dir="+local, "//:compiler")
+	cmd.Dir = dir
+	if log, err := cmd.CombinedOutput(); err == nil || !bytes.Contains(log, []byte("public.h requires a file matching [.ld]")) {
+		t.Fatalf("expected invalid direct dependency: %v %s", err, log)
+	}
 }
 
 func TestCCFeatures(t *testing.T) {

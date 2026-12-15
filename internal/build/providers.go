@@ -216,8 +216,22 @@ func (s stringList) list() *starlark.List {
 	return starlark.NewList(items)
 }
 
+var emptyTags = func() *starlark.List {
+	tags := starlark.NewList(nil)
+	tags.Freeze()
+	return tags
+}()
+
+func (r *rule) tagList() *starlark.List {
+	if len(r.tags) == 0 {
+		return emptyTags
+	}
+	slices.Sort(r.tags)
+	return r.tags.list()
+}
+
 func (a *analyzer) aspectRule(l label, r *rule, scope aspectScope, kind string) (*starlarkstruct.Struct, error) {
-	attrs := starlark.StringDict{"name": starlark.String(l.name), "tags": r.tags.list()}
+	attrs := starlark.StringDict{"name": starlark.String(l.name)}
 	files := fileAttributes{}
 	if r.executable || len(r.args) > 0 {
 		attrs["args"] = r.args.list()
@@ -226,6 +240,7 @@ func (a *analyzer) aspectRule(l label, r *rule, scope aspectScope, kind string) 
 		maps.Copy(attrs, r.custom.values)
 		files = r.custom.files
 	} else {
+		attrs["tags"] = r.tagList()
 		inputs := map[string]stringList{"srcs": r.srcs, "data": r.data, "toolchains": r.templateDeps}
 		switch {
 		case r.cc != nil:
@@ -332,7 +347,7 @@ func (a *analyzer) aspectToolchains(l label, r *rule, def *aspect) (*starlark.Di
 		labels = append(labels, labelValue{dep})
 	}
 	attr := record("attr", starlark.StringDict{
-		"tags":       record("attribute", starlark.StringDict{"value": r.tags.list()}),
+		"tags":       record("attribute", starlark.StringDict{"value": r.tagList()}),
 		"toolchains": record("attribute", starlark.StringDict{"value": starlark.NewList(labels)}),
 	})
 	ctx := record("propagation_ctx", starlark.StringDict{

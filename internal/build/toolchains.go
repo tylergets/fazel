@@ -14,6 +14,7 @@ import (
 var templateVariableInfo = &provider{key: "TemplateVariableInfo"}
 var constraintValueInfo = &provider{key: "ConstraintValueInfo"}
 var toolchainInfo = &provider{key: "ToolchainInfo"}
+var testToolchainType = label{"external/bazel_tools/tools/test", "default_test_toolchain_type"}
 
 // rules_cc constructs an empty compilation context at module load, even
 // when the consumer only imports a non-C++ toolchain.
@@ -415,7 +416,7 @@ func (a *analyzer) findToolchain(r *resolver, want label) (*resolvedToolchain, e
 		}
 		// Bazel 9's built-in test toolchain constrains execution to the
 		// target platform and supplies an empty ToolchainInfo.
-		if i == 0 && r.separator == "+" && want == (label{"external/bazel_tools/tools/test", "default_test_toolchain_type"}) {
+		if i == 0 && r.separator == "+" && want == testToolchainType {
 			return &resolvedToolchain{info: starlarkstruct.FromStringDict(toolchainInfo, nil)}, nil
 		}
 		// Bazel 9 registers its platform-specific launchers before any
