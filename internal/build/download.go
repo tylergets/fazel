@@ -193,19 +193,12 @@ func (w *repoWork) delete(_ *starlark.Thread, fn *starlark.Builtin, args starlar
 	if w.archive != nil {
 		// Bazel's patch helper deletes its scratch directory even when
 		// no patches were supplied. Never modify a published snapshot.
-		repo, err := w.finish()
+		exists, err := w.inspectArchive(name, "lstat")
 		if err != nil {
 			return nil, err
 		}
-		root, err := os.OpenRoot(repo.localRoot)
-		if err != nil {
-			return nil, err
-		}
-		defer root.Close()
-		if _, err := root.Lstat(name); os.IsNotExist(err) {
+		if len(exists) == 0 {
 			return starlark.False, nil
-		} else if err != nil {
-			return nil, err
 		}
 		for file := range w.archive.Files {
 			if file == name || strings.HasPrefix(file, name+"/") {

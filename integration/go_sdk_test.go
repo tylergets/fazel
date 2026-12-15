@@ -235,6 +235,20 @@ func BenchmarkGoGenerator(b *testing.B) {
 `)
 }
 
+// Isolate repository setup from compiling the Go builder and standard
+// library. Load the generated version file and consume a real SDK member.
+func BenchmarkGoSDK(b *testing.B) {
+	b.Setenv("USE_BAZEL_VERSION", "9.3.3")
+	benchmarkBuild(b, project{name: b.Name(), targets: []string{"//:version"}, count: 1}, func(dir string) {
+		writeWorkspace(b, dir, map[string]string{
+			"MODULE.bazel": "module(name=\"demo\")\n" + goGeneratorModule(b, dir),
+			"BUILD": `load("@go_sdk//:version.bzl", "MAJOR_VERSION", "MINOR_VERSION", "PATCH_VERSION")
+genrule(name="version", srcs=["@go_sdk//:lib/wasm/wasm_exec.js"], outs=["version.txt"],
+        cmd="echo %s.%s.%s > $@ && cat $< >> $@" % (MAJOR_VERSION, MINOR_VERSION, PATCH_VERSION))`,
+		})
+	})
+}
+
 func TestGoGenerator(t *testing.T) {
 	s := setup(t)
 	goWorkspace(t)

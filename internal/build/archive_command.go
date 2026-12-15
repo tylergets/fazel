@@ -19,6 +19,12 @@ type archiveCommand struct {
 }
 
 func (w *repoWork) prepareArchiveCommand() error {
+	// Never let an arbitrary command mutate an inspection snapshot.
+	if p := w.probe; p != nil && p.temp != "" {
+		if err := p.publishBase(w.a.repositoryCache); err != nil {
+			return err
+		}
+	}
 	base := path.Join(w.a.store.Dir, "repositories")
 	if err := os.MkdirAll(base, 0755); err != nil {
 		return err

@@ -868,6 +868,58 @@ find = repository_rule(implementation=_impl)`, sha256.Sum256([]byte("missing")))
 	check("edited?", false)
 }
 
+func TestArchiveInspection(t *testing.T) {
+	s := setup(t)
+	dir, dist, local := t.TempDir(), t.TempDir(), t.TempDir()
+	t.Setenv("BAZEL_DISTDIR", dist)
+	sum := writeArchive(t, dist, "sdk.tar", map[string]string{"VERSION": "original"})
+	writeWorkspace(t, dir, map[string]string{
+		"MODULE.bazel": fmt.Sprintf(`module(name="demo")
+sdk = use_repo_rule("//:sdk.bzl", "sdk")
+sdk(name="sdk", digest="%x")`, sum),
+		"sdk.bzl": `def _sdk(ctx):
+    ctx.download_and_extract("https://example.invalid/sdk.tar", sha256=ctx.attr.digest, output="lib")
+    version = ctx.path("lib/VERSION")
+    if not version.exists or ctx.delete("scratch"):
+        fail("unexpected archive contents")
+    value = ctx.read(version)
+    if not ctx.delete(version):
+        fail("expected to delete VERSION")
+    ctx.file("lib/VERSION", "new")
+    ctx.file("report", value)
+    ctx.file("BUILD", 'exports_files(["report", "lib/VERSION"])')
+sdk = repository_rule(implementation=_sdk, attrs={"digest":attr.string()})`,
+		"BUILD": `genrule(name="copy", srcs=["@sdk//:report","@sdk//:lib/VERSION"], outs=["result"], cmd="cat $(SRCS) > $@")`,
+	})
+	build := func() string {
+		t.Helper()
+		st := s.build(t, dir, local, "--repository_disable_download", "//:copy")
+		data, err := os.ReadFile(filepath.Join(dir, "fazel-bin/result"))
+		if err != nil || st.Hit {
+			t.Fatalf("expected reanalysis: %+v, %v", st, err)
+		}
+		return string(data)
+	}
+	if got := build(); got != "originalnew" {
+		t.Fatal(got)
+	}
+	// Re-read the original VERSION without the archive or a second SDK tree.
+	t.Setenv("BAZEL_DISTDIR", t.TempDir())
+	editArchiveSource(t, filepath.Join(dir, "BUILD"), "genrule(", "# reload\ngenrule(")
+	if got := build(); got != "originalnew" {
+		t.Fatal(got)
+	}
+	// A path converted to a string must keep pointing to the original
+	// snapshot, even if the overlaid tree is already in the cache.
+	t.Setenv("BAZEL_DISTDIR", dist)
+	editArchiveSource(t, filepath.Join(dir, "sdk.bzl"), "value = ctx.read(version)", "value = str(version)")
+	result := build()
+	data, err := os.ReadFile(strings.TrimSuffix(result, "new"))
+	if err != nil || string(data) != "original" {
+		t.Fatalf("exposed version path: %q: %s, %v", result, data, err)
+	}
+}
+
 func TestDirectRepoRules(t *testing.T) {
 	s := setup(t)
 	dist := t.TempDir()

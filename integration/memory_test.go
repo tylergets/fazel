@@ -134,7 +134,13 @@ func benchmarkBuild(b *testing.B, p project, populate func(string)) {
 	s := setup(b)
 	ref := b.TempDir()
 	populate(ref)
-	run(b, ref, "bazel", bazelArgs(b.TempDir(), true, append([]string{"--jobs=8"}, p.bazelTargets()...)...)...)
+	if p.name == "BenchmarkGoSDK" {
+		flags := []string{"--jobs=8", "--shell_executable=" + os.Getenv("EXAMPLES_SHELL")}
+		run(b, ref, os.Getenv("BAZEL_9"), bazel9Args(b.TempDir(), "build", append(flags, p.targets...)...)...)
+		p.targets = append([]string{"--repository_disable_download"}, p.targets...)
+	} else {
+		run(b, ref, "bazel", bazelArgs(b.TempDir(), true, append([]string{"--jobs=8"}, p.bazelTargets()...)...)...)
+	}
 	want := p.products(b, filepath.Join(ref, "bazel-bin"))
 	samples := map[string][]int64{}
 	type tool struct{ binary, prefix string }
@@ -149,6 +155,8 @@ func benchmarkBuild(b *testing.B, p project, populate func(string)) {
 		tiers := []string{"cold", "warm", "fresh"}
 		if p.name == "BenchmarkMemory" {
 			tiers = []string{"cold", "warm", "repeat", "edit", "fresh"}
+		} else if p.name == "BenchmarkGoSDK" {
+			tiers = []string{"cold", "warm", "reanalysis"}
 		}
 		for _, tier := range tiers {
 			workspace := dir
@@ -160,6 +168,8 @@ func benchmarkBuild(b *testing.B, p project, populate func(string)) {
 				// Force the final action to consume all 256 MiB again, without
 				// changing the expected contents of the index.
 				editArchiveSource(b, filepath.Join(dir, "BUILD"), "wc -c $(SRCS)", "LC_ALL=C wc -c $(SRCS)")
+			} else if tier == "reanalysis" {
+				editArchiveSource(b, filepath.Join(dir, "BUILD"), "genrule(", "# force reanalysis\ngenrule(")
 			}
 			args := append([]string{"build", "--stats", "--cache-dir=" + disk, "--jobs=8"}, p.buildArgs()...)
 			cmd := exec.CommandContext(b.Context(), tool.binary, args...)
@@ -173,7 +183,7 @@ func benchmarkBuild(b *testing.B, p project, populate func(string)) {
 			if tier == "edit" {
 				hits--
 			}
-			if err != nil || json.Unmarshal(log, &st) != nil || st.Hit != (warm && tier != "edit") || st.Restored != hits || st.Executed+st.Restored != p.actions() {
+			if err != nil || json.Unmarshal(log, &st) != nil || st.Hit != (warm && tier != "edit" && tier != "reanalysis") || st.Restored != hits || st.Executed+st.Restored != p.actions() {
 				b.Fatalf("%s: %v: %s", tier, err, log)
 			}
 			tier = tool.prefix + tier

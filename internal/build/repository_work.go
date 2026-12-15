@@ -27,6 +27,7 @@ type repoWork struct {
 	root          *os.Root
 	files         map[string]repoFile
 	archive       *archiveSource
+	probe         *archiveProbe
 	snapshots     map[string]bool
 	commandTree   *archiveCommand
 	metadata      map[string]metadataFile
@@ -67,6 +68,9 @@ func (w *repoWork) open() error {
 
 func (w *repoWork) close() {
 	w.transfers.Wait()
+	if w.probe != nil {
+		w.probe.discard()
+	}
 	if w.endStatus != nil {
 		w.endStatus()
 	}
@@ -388,16 +392,7 @@ func (w *repoWork) readFile(value starlark.Value, watch bool) ([]byte, error) {
 		return file.Data, nil
 	}
 	if w.archive != nil {
-		repo, err := w.finish()
-		if err != nil {
-			return nil, err
-		}
-		root, err := os.OpenRoot(repo.localRoot)
-		if err != nil {
-			return nil, err
-		}
-		defer root.Close()
-		return root.ReadFile(name)
+		return w.inspectArchive(name, "read")
 	}
 	if err := w.open(); err != nil {
 		return nil, err
@@ -412,18 +407,23 @@ type repoPath struct {
 	name string
 }
 
-func (p repoPath) Type() string          { return "path" }
-func (p repoPath) String() string        { return filepath.Join(p.dir, p.name) }
+func (p repoPath) Type() string { return "path" }
+func (p repoPath) String() string {
+	if probe := p.work.probe; probe != nil && p.dir == probe.base.localRoot {
+		probe.exposed = true
+	}
+	return filepath.Join(p.dir, p.name)
+}
 func (p repoPath) Freeze()               {}
 func (p repoPath) Truth() starlark.Bool  { return true }
-func (p repoPath) Hash() (uint32, error) { return starlark.String(p.String()).Hash() }
+func (p repoPath) Hash() (uint32, error) { return starlark.String(filepath.Join(p.dir, p.name)).Hash() }
 func (p repoPath) AttrNames() []string {
 	return []string{"basename", "dirname", "exists", "get_child"}
 }
 func (p repoPath) Attr(name string) (starlark.Value, error) {
 	switch name {
 	case "basename":
-		return starlark.String(filepath.Base(p.String())), nil
+		return starlark.String(filepath.Base(filepath.Join(p.dir, p.name))), nil
 	case "dirname":
 		if p.name == "" {
 			return parentPath(p.String()).Attr(name)
@@ -437,11 +437,11 @@ func (p repoPath) Attr(name string) (starlark.Value, error) {
 		return starlark.NewBuiltin(name, getChild).BindReceiver(p), nil
 	case "exists":
 		if p.work.archive != nil {
-			repo, err := p.work.finish()
-			if err != nil {
-				return nil, err
+			if p.name == "" {
+				return starlark.True, nil
 			}
-			p.dir = repo.localRoot
+			data, err := p.work.inspectArchive(p.name, "stat")
+			return starlark.Bool(len(data) != 0), err
 		} else if p.work.commandTree != nil {
 			p.dir = p.work.root.Name()
 		}
@@ -540,11 +540,15 @@ func (w *repoWork) repoPath(_ *starlark.Thread, _ *starlark.Builtin, args starla
 		}
 	}
 	if w.archive != nil {
-		// Read the current immutable snapshot. Future extractions and writes
-		// produce a different recipe; never mutate a shared cached tree.
-		repo, err := w.finish()
-		if err != nil {
-			return nil, err
+		var repo *repository
+		if p := w.primary(); p != nil {
+			repo = &p.base
+		} else {
+			var err error
+			repo, err = w.finish()
+			if err != nil {
+				return nil, err
+			}
 		}
 		if w.snapshots == nil {
 			w.snapshots = map[string]bool{}
@@ -722,12 +726,28 @@ func (file repoFile) contents(c repositoryCache) ([]byte, error) {
 }
 
 func (w *repoWork) finish() (*repository, error) {
+	if p := w.probe; p != nil && p.exposed {
+		if err := p.publishBase(w.a.repositoryCache); err != nil {
+			return nil, err
+		}
+		w.probe = nil
+	}
 	if w.commandTree != nil {
 		return w.finishArchiveCommand()
 	}
 	if w.archive != nil {
 		w.referenceMetadata(w.archive.Files)
 		repo := &repository{Archive: w.archive}
+		if p := w.probe; p != nil && p.temp != "" {
+			defer p.discard()
+			if repo.archiveReady(w.a.store.Dir) {
+				return repo, nil
+			}
+			if err := w.archive.applyChanges(p.temp, w.a.repositoryCache); err != nil {
+				return nil, err
+			}
+			return repo, repo.publish(p.temp)
+		}
 		return repo, repo.materializeArchive(w.a.repositoryCache)
 	}
 	if w.files != nil {

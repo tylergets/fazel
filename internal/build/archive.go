@@ -304,19 +304,28 @@ func distPath(file string) (string, error) {
 }
 
 func (r *repository) extractArchive(c repositoryCache) error {
-	base := path.Dir(r.localRoot)
-	if err := os.MkdirAll(base, 0755); err != nil {
-		return err
-	}
-	temp, err := os.MkdirTemp(base, ".extract-")
+	temp, err := r.prepareArchive(c)
 	if err != nil {
 		return err
 	}
 	defer os.RemoveAll(temp)
-	if err := r.populate(temp, c); err != nil {
-		return err
-	}
 	return r.publish(temp)
+}
+
+func (r *repository) prepareArchive(c repositoryCache) (string, error) {
+	base := path.Dir(r.localRoot)
+	if err := os.MkdirAll(base, 0755); err != nil {
+		return "", err
+	}
+	temp, err := os.MkdirTemp(base, ".extract-")
+	if err != nil {
+		return "", err
+	}
+	if err := r.populate(temp, c); err != nil {
+		os.RemoveAll(temp)
+		return "", err
+	}
+	return temp, nil
 }
 
 func (r *repository) populate(temp string, c repositoryCache) error {
@@ -334,6 +343,10 @@ func (r *repository) populate(temp string, c repositoryCache) error {
 	if err := r.unpackPrimary(dest, c); err != nil {
 		return err
 	}
+	return src.applyChanges(temp, c)
+}
+
+func (src *archiveSource) applyChanges(temp string, c repositoryCache) error {
 	if len(src.Additional) > 0 {
 		if err := src.unpackAdditional(temp, c); err != nil {
 			return err
@@ -424,11 +437,9 @@ func (r *repository) populate(temp string, c repositoryCache) error {
 	return nil
 }
 
-// rules_multitool checks that an executable exists before linking it, and
-// rules_ts reads package.json before adding the platform archives. Both
-// reads have already published the verified primary archive. Copy it into
-// the private tree rather than decompressing it a second time. The final
-// recipe is still self-contained for a worker without that snapshot.
+// A repository rule may have exposed the primary snapshot as a path.
+// Copy it rather than decompressing it again. The final recipe is still
+// self-contained for a worker without that snapshot.
 func (r *repository) unpackPrimary(dest string, c repositoryCache) (err error) {
 	src := r.Archive
 	if (len(src.Files) != 0 || len(src.Additional) != 0 || len(src.Deleted) != 0) && len(src.Patches) == 0 && src.Override == nil && len(src.Overlay) == 0 {
