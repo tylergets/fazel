@@ -6,6 +6,7 @@ import (
 
 	"go.starlark.net/starlark"
 	"go.starlark.net/starlarkstruct"
+	"go.starlark.net/syntax"
 )
 
 var ccInfoProvider = &provider{key: "CcInfo"}
@@ -31,20 +32,65 @@ func createLibraryToLink(_ *starlark.Thread, fn *starlark.Builtin, args starlark
 	}), nil
 }
 
+// An owner can contribute multiple distinct inputs. Bazel gives each
+// nonempty group of link flags its own identity, so e.g. two occurrences
+// of -lfoo survive a merge, but forwarding the same input twice does not.
+type ccLinkerInput struct {
+	*starlarkstruct.Struct
+	owner labelValue
+	flags stringList
+}
+
+func (*ccLinkerInput) Type() string            { return "LinkerInput" }
+func (i *ccLinkerInput) Hash() (uint32, error) { return i.owner.Hash() }
+func (i *ccLinkerInput) CompareSameType(op syntax.Token, other starlark.Value, depth int) (bool, error) {
+	j := other.(*ccLinkerInput)
+	if len(i.flags)+len(j.flags) == 0 {
+		return i.Struct.CompareSameType(op, j.Struct, depth)
+	}
+	switch op {
+	case syntax.EQL:
+		return i == j, nil
+	case syntax.NEQ:
+		return i != j, nil
+	default:
+		return false, fmt.Errorf("linker inputs do not support %s", op)
+	}
+}
+
+func newLinkerInput(owner labelValue, libraries *starlark.List, flags stringList) *ccLinkerInput {
+	fields := starlarkstruct.FromStringDict(linkerInput, starlark.StringDict{
+		"owner": owner, "libraries": libraries, "user_link_flags": flags.list(), "additional_inputs": emptyTags,
+	})
+	fields.Freeze()
+	return &ccLinkerInput{fields, owner, flags}
+}
+
 func createLinkerInput(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 	var owner labelValue
+	var flags starlark.Value
 	libs := &fileSet{}
-	if err := starlark.UnpackArgs(fn.Name(), args, kwargs, "owner", &owner, "libraries??", &libs); err != nil {
+	if err := starlark.UnpackArgs(fn.Name(), args, kwargs, "owner", &owner, "libraries??", &libs, "user_link_flags??", &flags); err != nil {
 		return nil, err
 	}
 	if libs.Truth() && libs.elementType != libraryToLink.key {
 		return nil, fmt.Errorf("expected a depset of LibraryToLink")
 	}
-	libraries := starlark.NewList(libs.flatten())
-	libraries.Freeze()
-	return starlarkstruct.FromStringDict(linkerInput, starlark.StringDict{
-		"owner": owner, "libraries": libraries,
-	}), nil
+	var opts stringList
+	if flags != nil {
+		values, err := sequence(flags)
+		if err != nil {
+			return nil, fmt.Errorf("user_link_flags: %w", err)
+		}
+		for value := range starlark.Elements(values) {
+			flag, ok := starlark.AsString(value)
+			if !ok {
+				return nil, fmt.Errorf("user_link_flags: expected string, got %s", value.Type())
+			}
+			opts = append(opts, flag)
+		}
+	}
+	return newLinkerInput(owner, starlark.NewList(libs.flatten()), opts), nil
 }
 
 func createLinkingContext(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
@@ -119,12 +165,7 @@ func (c *ccInfo) linkerInputs() *fileSet {
 			fields[prefix+"static_library"] = file(c.archive)
 			libs.Append(starlarkstruct.FromStringDict(libraryToLink, fields))
 		}
-		input := starlarkstruct.FromStringDict(linkerInput, starlark.StringDict{
-			"owner": labelValue{c.owner}, "libraries": libs,
-			"user_link_flags": stringList(c.linkopts).list(), "additional_inputs": emptyTags,
-		})
-		input.Freeze()
-		inputs.direct = starlark.Tuple{input}
+		inputs.direct = starlark.Tuple{newLinkerInput(labelValue{c.owner}, libs, c.linkopts)}
 	}
 	c.linkInputs = inputs
 	return inputs
@@ -164,14 +205,12 @@ func newCcInfo(args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, er
 	}
 	result := &ccInfo{linkInputs: link.inputs}
 	for _, input := range result.linkInputs.flatten() {
-		libraries, _ := input.(providerInstance).Attr("libraries")
-		if flags, _ := input.(providerInstance).Attr("user_link_flags"); flags != nil {
-			var opts stringList
-			if err := opts.Unpack(flags); err != nil {
-				return nil, err
-			}
-			result.linkopts = append(result.linkopts, opts...)
+		item, ok := input.(*ccLinkerInput)
+		if !ok {
+			return nil, fmt.Errorf("expected LinkerInput, got %s", input.Type())
 		}
+		result.linkopts = append(result.linkopts, item.flags...)
+		libraries, _ := item.Attr("libraries")
 		for lib := range libraries.(*starlark.List).Elements() {
 			fields := lib.(providerInstance)
 			file, _ := fields.Attr("static_library")

@@ -943,6 +943,14 @@ actions and matched Bazel 9.3.3. Set `FAZEL_BENCHMARK_BASELINE` to a
 `6dce1b6` binary and run `nix develop -c go test -run '^$' -bench
 '^BenchmarkCCRuntimeAnalysis$' -benchtime=11x ./integration`.
 
+The [linker input benchmark](integration/conversion_test.go) merges 2,048
+leaves and checks the order of all 4,095 native C++ libraries against
+Bazel 7.6.0. Indexing linker inputs by owner instead of scanning every
+previous input cut median cold analysis from **1,438 to 74.51 ms** over
+11 alternating pairs. Set `FAZEL_BENCHMARK_BASELINE` to a `73cb0e1` binary
+and run `nix develop -c go test -run '^$' -bench '^BenchmarkLinkerInputAnalysis$'
+-benchtime=11x ./integration`.
+
 The [generated header benchmark](benchmarks/HEADERS_BENCHMARKS.md) adds a synthetic
 library with 256 C++ sources, 1,024 checked-in headers and one header from
 the same upstream generator. Sharing each ordered header list across compiler

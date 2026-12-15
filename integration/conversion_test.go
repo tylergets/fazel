@@ -361,6 +361,36 @@ filegroup(name = "reports", srcs = reports)
 	})
 }
 
+// Flatten a single merged linking context with shared dependencies at
+// every level. Compare the entire ordered owner list with Bazel 7.
+func BenchmarkLinkerInputAnalysis(b *testing.B) {
+	s := setup(b)
+	dir := b.TempDir()
+	writeWorkspace(b, dir, map[string]string{
+		"WORKSPACE": "",
+		"BUILD": `load(":defs.bzl", "report")
+[cc_library(name="node%d" % i, deps=[":node%d" % ((i-1)//2)] if i else []) for i in range(4095)]
+report(name="report", deps=[":node%d" % i for i in range(2047,4095)])`,
+		"defs.bzl": `def _report(ctx):
+    merged = cc_common.merge_cc_infos(cc_infos=[dep[CcInfo] for dep in ctx.attr.deps])
+    out = ctx.actions.declare_file("report.txt")
+    ctx.actions.write(out, "\n".join([x.owner.name for x in merged.linking_context.linker_inputs.to_list()]))
+    return [DefaultInfo(files=depset([out]))]
+report = rule(implementation=_report, attrs={"deps":attr.label_list()})`,
+	})
+	run(b, dir, "bazel", bazelArgs(b.TempDir(), true, "//:report")...)
+	p := project{name: "4,095 native linker inputs", count: 1}
+	want := p.products(b, filepath.Join(dir, "bazel-bin"))
+	benchmarkAnalysis(b, s, func(tool suite, _ int) int64 {
+		st := tool.build(b, dir, b.TempDir(), "//:report")
+		if st.Hit || st.Executed != 1 {
+			b.Fatalf("expected cold analysis and one report: %+v", st)
+		}
+		compareProducts(b, want, p.products(b, filepath.Join(dir, "fazel-bin")))
+		return st.Analysis
+	})
+}
+
 func TestCCFeatures(t *testing.T) {
 	s := setup(t)
 	files := map[string]string{
@@ -380,7 +410,15 @@ def _forward(ctx):
     (lib,) = item.libraries
     if item.owner != ctx.attr.dep.label or item.user_link_flags != ["-lm"] or not lib.alwayslink or lib.static_library.basename != "libinit.lo":
         fail("incorrect native linker input: %s" % item)
-    return [CcInfo(linking_context=link)]
+    # Repeating an input deduplicates it, but separately declared flags
+    # must survive even when owner and text are identical.
+    a = cc_common.create_linker_input(owner=ctx.label, user_link_flags=["-lm"])
+    b = cc_common.create_linker_input(owner=ctx.label, user_link_flags=depset(["-lm"]))
+    extra = depset([a, a, b], order="topological")
+    if type(a) != "LinkerInput" or a == b or len(extra.to_list()) != 2:
+        fail("incorrect linker flag identity")
+    own = CcInfo(linking_context=cc_common.create_linking_context(linker_inputs=extra))
+    return [cc_common.merge_cc_infos(direct_cc_infos=[own], cc_infos=[CcInfo(linking_context=link)])]
 link_only = rule(implementation=_forward, attrs={"dep": attr.label(providers=[CcInfo])})
 def _impl(ctx):
     tc = ctx.toolchains[CPP]

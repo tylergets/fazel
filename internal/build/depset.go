@@ -141,6 +141,7 @@ func (s *fileSet) flatten() starlark.Tuple {
 	}
 	visited := make(map[*fileSet]bool)
 	seen := make(map[string]bool)
+	var linkers *starlark.Set
 	var visit func(*fileSet)
 	visit = func(node *fileSet) {
 		if visited[node] {
@@ -162,6 +163,17 @@ func (s *fileSet) flatten() starlark.Tuple {
 				name = v.dest + "\x00" + v.file.name
 			case starlark.String:
 				name = string(v)
+			case *ccLinkerInput:
+				// Large native link closures have thousands of distinct
+				// owners. Only compare inputs whose owner hashes collide.
+				if linkers == nil {
+					linkers = starlark.NewSet(0)
+				}
+				n := linkers.Len()
+				if err := linkers.Insert(v); err != nil || n != linkers.Len() {
+					s.flat = append(s.flat, item)
+				}
+				continue
 			default:
 				// Provider instances may contain unhashable depsets.
 				if !slices.ContainsFunc(s.flat, func(prev starlark.Value) bool {
