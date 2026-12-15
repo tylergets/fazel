@@ -304,6 +304,15 @@ func TestOCIImages(t *testing.T) {
 	s := setup(t)
 	imageWorkspace(t)
 	p := imageProject
+	// Resolve @rules_buf_toolchains//:all before the image tools. Buf's
+	// repository rule returns repo_metadata with attrs_for_reproducibility.
+	// Reuse the release already pinned for rules_lint in the offline distdir.
+	editArchiveSource(t, filepath.Join(os.Getenv(p.src), "MODULE.bazel"), `module(name = "demo")`, `module(name = "demo")
+bazel_dep(name = "rules_buf", version = "0.6.1")
+buf = use_extension("@rules_buf//buf:extensions.bzl", "buf")
+buf.toolchains(version = "v1.47.2", sha256 = "1b37b75dc0a777a0cba17fa2604bc9906e55bb4c578823d8b7a8fe3fc9fe4439")
+use_repo(buf, "rules_buf_toolchains")
+register_toolchains("@rules_buf_toolchains//:all")`)
 	const pkg = "maestro/otel_collector"
 	writeWorkspace(t, os.Getenv(p.src), map[string]string{
 		pkg + "/app.bzl": `def _app(ctx):
