@@ -150,11 +150,16 @@ func TestGoGenerator(t *testing.T) {
 	ref := p.checkout(t)
 	// Local unsandboxed Bazel sees excluded SDK test sources. Isolate
 	// actions so both builders compile exactly the declared standard library.
-	args := bazel9Args(t.TempDir(), "build", "--spawn_strategy=processwrapper-sandbox",
-		"--jobs=8", "--shell_executable="+os.Getenv("EXAMPLES_SHELL"), "//:schema")
+	root := t.TempDir()
+	bazel := func(command, target string) {
+		t.Helper()
+		args := bazel9Args(root, command, "--spawn_strategy=processwrapper-sandbox",
+			"--jobs=8", "--shell_executable="+os.Getenv("EXAMPLES_SHELL"), target)
+		run(t, ref, os.Getenv("BAZEL_9"), args...)
+	}
 	build := func() map[string]fingerprint {
 		t.Helper()
-		run(t, ref, os.Getenv("BAZEL_9"), args...)
+		bazel("build", "//:schema")
 		return p.products(t, filepath.Join(ref, "bazel-bin"))
 	}
 	want := build()
@@ -170,6 +175,28 @@ func TestGoGenerator(t *testing.T) {
 		t.Fatalf("Go library edit after HTTP restore: %+v", st)
 	}
 	compareProducts(t, edited, p.products(t, filepath.Join(dir, "fazel-bin")))
+
+	// go_test joins internal and external package providers (including
+	// shared runfiles) and generates its own test main. Reuse the builder.
+	files := map[string]string{
+		"lib/buildinfo/BUILD.bazel": `load("@rules_go//go:def.bzl", "go_library", "go_test")
+go_library(name="buildinfo", srcs=["buildinfo.go"], importpath="example.org/demo/lib/buildinfo")
+go_test(name="buildinfo_test", srcs=["buildinfo_test.go"], embed=[":buildinfo"])`,
+		"lib/buildinfo/buildinfo.go": "package buildinfo\nconst Version = \"1\"\n",
+		"lib/buildinfo/buildinfo_test.go": `package buildinfo
+import "testing"
+func TestVersion(t *testing.T) { if Version != "1" { t.Fatal(Version) } }
+`,
+	}
+	writeWorkspace(t, ref, files)
+	writeWorkspace(t, dir, files)
+	const test = "//lib/buildinfo:buildinfo_test"
+	bazel("test", test)
+	if out := run(t, dir, s.binary, "test", "--jobs=8", "--cache-dir="+local, "--repository_disable_download", test); !bytes.Contains(out, []byte("PASS")) {
+		t.Fatalf("go_test: %s", out)
+	}
+	p.count += 403 // target stdlib, support libraries, test main and binary
+	compareProducts(t, p.products(t, filepath.Join(ref, "bazel-bin")), p.products(t, filepath.Join(dir, "fazel-bin")))
 }
 
 // Exercise the upstream SDK rule, including its patch helper and version

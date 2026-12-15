@@ -303,7 +303,9 @@ func (c *ruleContext) checkExecutable(t *target) error {
 }
 
 type ruleRunfiles struct {
-	*starlarkstruct.Struct
+	// Don't inherit Struct.CompareSameType: a runfiles value is an opaque
+	// object, not a *Struct, even when nested in a provider in a depset.
+	starlark.HasAttrs
 	files                 *fileSet
 	roots                 rootLinks
 	pythonInits, noLegacy bool
@@ -312,7 +314,7 @@ type ruleRunfiles struct {
 func (*ruleRunfiles) Type() string { return "runfiles" }
 
 func runfilesValue(set *fileSet) *ruleRunfiles {
-	return &ruleRunfiles{Struct: record("runfiles", starlark.StringDict{"files": set}), files: set}
+	return &ruleRunfiles{HasAttrs: record("runfiles", starlark.StringDict{"files": set}), files: set}
 }
 
 func (r *ruleRunfiles) merge(other *ruleRunfiles) error {
@@ -346,7 +348,7 @@ func (r *ruleRunfiles) Attr(name string) (starlark.Value, error) {
 		return new(fileSet), nil
 	}
 	if name != "merge" && name != "merge_all" {
-		return r.Struct.Attr(name)
+		return r.HasAttrs.Attr(name)
 	}
 	return starlark.NewBuiltin(name, func(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 		var items starlark.Iterable
