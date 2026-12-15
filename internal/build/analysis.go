@@ -115,7 +115,7 @@ type graph struct {
 }
 
 type packageFile struct {
-	disabled     ccFeatures
+	features     featureRequests
 	conditions   map[string]configCondition
 	loading      bool
 	name, digest string
@@ -524,7 +524,7 @@ func analyze(targets []string, store cache.Store, stats *Stats, opts Options) (g
 	if err != nil {
 		return graph{}, err
 	}
-	keyParts := []string{"graph-v74", runtime.GOOS, runtime.GOARCH, version, opts.Mode, opts.Command, os.Getenv("FAZEL_SCRIPT_SHELL"), ignoreDigest}
+	keyParts := []string{"graph-v75", runtime.GOOS, runtime.GOARCH, version, opts.Mode, opts.Command, os.Getenv("FAZEL_SCRIPT_SHELL"), ignoreDigest}
 	// Worktrees often build identical labels with different SDK versions.
 	// Keep their analysis records side by side rather than overwriting the
 	// last graph whenever a checkout changes the root module.
@@ -536,8 +536,8 @@ func analyze(targets []string, store cache.Store, stats *Stats, opts Options) (g
 	if len(opts.Cxxopts) > 0 {
 		keyParts = append(keyParts, cache.Key("cxxopt", opts.Cxxopts))
 	}
-	if opts.disabled != 0 {
-		keyParts = append(keyParts, cache.Key("disabled-cc-features", opts.disabled))
+	if opts.features != (featureRequests{}) {
+		keyParts = append(keyParts, cache.Key("cc-features", [2]ccFeatures{opts.features.enabled, opts.features.disabled}))
 	}
 	for _, l := range roots {
 		f, err := a.lookup(l.pkg)
@@ -1002,8 +1002,8 @@ func (a *analyzer) resolveRule(l label, r *rule) (target, error) {
 		if err != nil {
 			return target{}, err
 		}
-		r.cc.copts, err = a.expandTokens(l.pkg, r.cc.copts, locations, vars, false)
-		if err != nil {
+		ctx := makeContext{analyzer: a, pkg: l.pkg, binPrefix: binPrefix, locations: locations, vars: vars}
+		if err := ctx.expandCCOptions(r.cc); err != nil {
 			return target{}, err
 		}
 		t, err := a.compile(l, r, srcs, hdrs, runtimeFiles, nil)

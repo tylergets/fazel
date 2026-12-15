@@ -449,7 +449,9 @@ genrule(name="header", outs=["mode.h"], cmd=select({
 }))
 settings(name="settings")
 cc_binary(name="generator", srcs=["main.cc", ":mode.h"],
-          toolchains=[":settings"], copts=["-DCONFIG_$(MODE_NAME)"])
+          toolchains=[":settings"], features=["no_copts_tokenization"],
+          copts=["-DCONFIG_$(MODE_NAME)", '-DNAME="two words"', "$(EXTRA_FLAGS)"],
+          local_defines=["LEVEL=$(LEVEL)"], linkopts=["-lm -pthread"])
 generate(name="generate", host=":generator", target=":generator", out="generated.txt")
 genrule(name="paths", tools=[":generator"], toolchains=[":settings"], outs=["paths.txt"],
         cmd="echo $(MODE_FLAG) $(execpath :generator) $(rootpath :generator) $(rlocationpath :generator) > $@")`,
@@ -457,6 +459,8 @@ genrule(name="paths", tools=[":generator"], toolchains=[":settings"], outs=["pat
     return [platform_common.TemplateVariableInfo({
         "MODE_NAME": "$(COMPILATION_MODE)",
         "MODE_FLAG": "-DCONFIG_$(MODE_NAME)",
+        "EXTRA_FLAGS": "-DLEFT=2 -DRIGHT=3",
+        "LEVEL": "5",
     })]
 settings = rule(implementation=_settings)
 def _impl(ctx):
@@ -471,6 +475,7 @@ generate = rule(implementation=_impl, attrs={
 })`,
 		"main.cc": `#include <cstdio>
 #include "mode.h"
+static_assert(sizeof(NAME) == 10 && LEFT + RIGHT == LEVEL, "unexpected compiler arguments");
 #if (MODE && !defined(CONFIG_opt)) || (!MODE && !defined(CONFIG_fastbuild))
 #error Make variable does not match the configured header
 #endif

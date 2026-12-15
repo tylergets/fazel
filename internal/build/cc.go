@@ -68,16 +68,24 @@ func sortCompiles(compiles []compileTask, jobs int) {
 	}
 }
 
-// These features are enabled by default on the pinned Linux GCC toolchain.
 type ccFeatures uint8
 
 const (
 	defaultCompileFlags ccFeatures = 1 << iota
 	defaultLinkLibs
 	supportsStartEndLib
+	noCoptsTokenization
+	gccDefaults = defaultCompileFlags | defaultLinkLibs | supportsStartEndLib
 )
 
-func parseFeatures(features []string) (enabled, disabled ccFeatures, err error) {
+type featureRequests struct{ enabled, disabled ccFeatures }
+
+func (r featureRequests) apply(base ccFeatures) ccFeatures {
+	return (base | r.enabled) &^ r.disabled
+}
+
+func parseFeatures(features []string) (featureRequests, error) {
+	var requests featureRequests
 	for _, feature := range features {
 		name, off := strings.CutPrefix(feature, "-")
 		var bit ccFeatures
@@ -88,30 +96,38 @@ func parseFeatures(features []string) (enabled, disabled ccFeatures, err error) 
 			bit = defaultLinkLibs
 		case "supports_start_end_lib":
 			bit = supportsStartEndLib
+		case "no_copts_tokenization":
+			bit = noCoptsTokenization
 		case "layering_check", "parse_headers", "header_modules":
 			continue // unavailable on the local GCC toolchain
 		default:
-			return 0, 0, fmt.Errorf("unsupported feature %q", feature)
+			return requests, fmt.Errorf("unsupported feature %q", feature)
 		}
 		if off {
-			disabled |= bit
+			requests.disabled |= bit
 		} else {
-			enabled |= bit
+			requests.enabled |= bit
 		}
 	}
-	return enabled, disabled, nil
+	return requests, nil
 }
 
 // AddFeature applies one --features argument. Command-line exclusions
 // take precedence even over an explicit request on the target.
 func (o *Options) AddFeature(feature string) error {
-	_, disabled, err := parseFeatures([]string{feature})
-	o.disabled |= disabled
+	r, err := parseFeatures([]string{feature})
+	o.features.enabled |= r.enabled &^ gccDefaults
+	o.features.disabled |= r.disabled
 	return err
 }
 
+func (a *analyzer) ccFeatures(pkg string, opts *ccAttrs) ccFeatures {
+	base := a.files[pkg].features.apply(gccDefaults | a.opts.features.enabled)
+	return opts.features.apply(base) &^ a.opts.features.disabled
+}
+
 type ccAttrs struct {
-	enabled, disabled                                            ccFeatures
+	features                                                     featureRequests
 	textual                                                      stringList
 	alwayslink                                                   starlark.Value
 	hdrs, deps, copts, linkopts, includes, defines, localDefines stringList
@@ -120,17 +136,17 @@ type ccAttrs struct {
 }
 
 func (c *ccAttrs) params() []any {
-	return []any{"hdrs?", &c.hdrs, "deps?", &c.deps, "copts?", &c.copts, "linkopts?", &c.linkopts,
+	return []any{"hdrs?", (*labelList)(&c.hdrs), "deps?", (*labelList)(&c.deps), "copts?", &c.copts, "linkopts?", &c.linkopts,
 		"includes?", &c.includes, "defines?", &c.defines, "local_defines?", &c.localDefines,
 		"strip_include_prefix?", &c.strip, "include_prefix?", &c.prefix, "linkstatic?", &c.linkstatic,
-		"textual_hdrs?", &c.textual, "alwayslink?", &c.alwayslink}
+		"textual_hdrs?", (*labelList)(&c.textual), "alwayslink?", &c.alwayslink}
 }
 
 // Keep the dependency DAG rather than copying the full link closure into
 // every library. Consumers propagate only compilation inputs, not sources.
 type ccInfo struct {
 	alwayslink                        bool
-	disabled                          ccFeatures
+	features                          ccFeatures
 	archive                           string
 	virtual                           map[string]string
 	headers, flags, objects, linkopts []string
@@ -191,8 +207,8 @@ func (c *ccInfo) linkOrder() []*ccInfo {
 func (a *analyzer) compile(l label, r *rule, srcs, hdrs, runtimeFiles []string, deps []*ccInfo) (target, error) {
 	binPrefix := a.binPrefix()
 	opts := r.cc
-	disabled := a.files[l.pkg].disabled&^opts.enabled | opts.disabled | a.opts.disabled
-	info := &ccInfo{headers: hdrs, linkopts: opts.linkopts, disabled: disabled, deps: deps}
+	features := a.ccFeatures(l.pkg, opts)
+	info := &ccInfo{headers: hdrs, linkopts: opts.linkopts, features: features, deps: deps}
 	info.alwayslink = opts.alwayslink != nil && bool(opts.alwayslink.Truth())
 	var roots rootLinks
 	repo, _ := splitRepository(l.pkg)
@@ -259,7 +275,7 @@ func (a *analyzer) compile(l label, r *rule, srcs, hdrs, runtimeFiles []string, 
 		}
 		obj := binPrefix + path.Join(l.pkg, "_objs", l.name, stem+".o")
 		args := []string{"gcc"}
-		if disabled&defaultCompileFlags == 0 {
+		if features&defaultCompileFlags != 0 {
 			args = append(args, "-U_FORTIFY_SOURCE", "-fstack-protector", "-Wall", "-Wunused-but-set-parameter", "-Wno-free-nonheap-object", "-fno-omit-frame-pointer")
 			switch a.opts.Mode {
 			case "opt":
@@ -390,7 +406,7 @@ func (a *analyzer) link(bin string, info *ccInfo, shared bool) action {
 		}
 		// The consuming link selects archives or object groups, irrespective
 		// of the feature requests on the libraries themselves.
-		if info.disabled&supportsStartEndLib != 0 {
+		if info.features&supportsStartEndLib == 0 {
 			objects = append(objects, dep.archive)
 			if dep.alwayslink {
 				args = append(args, "-Wl,-whole-archive", dep.archive, "-Wl,-no-whole-archive")
@@ -412,7 +428,7 @@ func (a *analyzer) link(bin string, info *ccInfo, shared bool) action {
 	for _, dep := range order {
 		args = append(args, dep.linkopts...)
 	}
-	if info.disabled&defaultLinkLibs == 0 {
+	if info.features&defaultLinkLibs != 0 {
 		args = append(args, "-Wl,--push-state,-as-needed", "-lstdc++", "-Wl,--pop-state", "-Wl,--push-state,-as-needed", "-lm", "-Wl,--pop-state")
 	}
 	return action{Inputs: objects, Outputs: []string{bin}, Args: args}

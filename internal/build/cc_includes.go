@@ -85,20 +85,55 @@ func (e *executor) stageVirtualHeaders(dir string, headers map[string]string) er
 	return nil
 }
 
-// Bazel expands Make variables before tokenizing copts and args. Quotes group text
-// but aren't passed to GCC. No shell command is executed here.
+func (c *makeContext) expandCCOptions(opts *ccAttrs) error {
+	var err error
+	literal := c.ccFeatures(c.pkg, opts)&noCoptsTokenization != 0
+	opts.copts, err = c.tokens(opts.copts, literal)
+	if err != nil {
+		return err
+	}
+	opts.linkopts, err = c.tokens(opts.linkopts, false)
+	if err != nil {
+		return err
+	}
+	// Defines are always tokenized, independently of the copts feature.
+	for _, defs := range []stringList{opts.defines, opts.localDefines} {
+		for i, def := range defs {
+			if def != "" && !strings.ContainsAny(def, "$ \t'\"\\") {
+				continue
+			}
+			values, err := c.tokens([]string{def}, false)
+			if err != nil {
+				return err
+			}
+			if len(values) != 1 {
+				return fmt.Errorf("expected one token in definition %q, got %d", def, len(values))
+			}
+			defs[i] = values[0]
+		}
+	}
+	return nil
+}
+
 func (a *analyzer) expandTokens(pkg string, options []string, locations map[label][]string, vars map[string]string, runfiles bool) ([]string, error) {
+	ctx := makeContext{analyzer: a, pkg: pkg, binPrefix: a.binPrefix(), locations: locations, vars: vars, runfiles: runfiles}
+	return ctx.tokens(options, false)
+}
+
+// no_copts_tokenization preserves each expanded option as one argument,
+// except when the original option was a whole Make variable.
+func (c *makeContext) tokens(options []string, literal bool) ([]string, error) {
 	var result []string
 	for _, opt := range options {
+		preserve := literal && !(strings.HasPrefix(opt, "$(") && strings.HasSuffix(opt, ")"))
 		if strings.Contains(opt, "$") {
-			ctx := makeContext{analyzer: a, pkg: pkg, binPrefix: a.binPrefix(), locations: locations, vars: vars, runfiles: runfiles}
-			expanded, err := ctx.expand(opt, 0)
+			expanded, err := c.expand(opt, 0)
 			if err != nil {
 				return nil, err
 			}
 			opt = expanded
 		}
-		if opt != "" && !strings.ContainsAny(opt, " \t'\"\\") {
+		if preserve || opt != "" && !strings.ContainsAny(opt, " \t'\"\\") {
 			result = append(result, opt)
 			continue
 		}

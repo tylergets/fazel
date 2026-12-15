@@ -31,6 +31,7 @@ var upstreamProjects = []project{
 	// //:dictionary refers to a missing dictionary.bin in the release.
 	// Select all five C/C++ targets explicitly, including the header library.
 	{"Brotli 1.1.0", "BROTLI_SRC", []string{"//:brotli_inc", "//:brotlicommon", "//:brotlidec", "//:brotlienc", "//:brotli"}, 39},
+	{"Flex 2.6.4", "FLEX_SRC", []string{"//:flex_lib"}, 22},
 	flatbuffersProject,
 	{"Bazel Skylib 1.4.2", "SKYLIB_SRC", []string{"//tests/expand_template:filled_template", "//tests/expand_template:test"}, 4},
 	{"Bazel rule examples c511c5d", "EXAMPLES_SRC", []string{"//actions_write:hello", "//implicit_output:build_hash", "//predeclared_outputs:animal_hashes", "//shell_command:all"}, 8},
@@ -1777,6 +1778,9 @@ const upstreamScope = `- RE2: the full root package (//:all), including 20 test 
 - Brotli: the CLI and all four C library targets, including one header-only
   library. The release's separate dictionary filegroup references a missing
   dictionary.bin and is excluded from both builds. We compare all 32 objects.
+- Flex: the registry's 2.6.4 source patch and BUILD overlay with rules_cc
+  0.0.14 in WORKSPACE mode. Compare 20 objects and both libraries. The CLI
+  and its rules_m4 runtime are outside this workload.
 - Both Bzlmod examples use complete, unmodified project directories, including
   MODULE.bazel, with Bazel 7.6.0 selected via USE_BAZEL_VERSION. The data
   example imports two CSVs through module extensions and a local override.

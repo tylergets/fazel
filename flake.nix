@@ -142,7 +142,7 @@
         "abseil-cpp/20230802.0" "googletest/1.14.0" "rules_python/0.25.0"
         "rules_foreign_cc/0.9.0" "google_benchmark/1.8.2"
         "bazel_skylib/1.7.1" "platforms/0.0.10" "glog/0.5.0" "gflags/2.2.2"
-        "platforms/0.0.11" "sqlite3/3.49.1"
+        "platforms/0.0.11" "sqlite3/3.49.1" "rules_cc/0.0.14"
         "rules_java/7.11.1" "rules_proto/5.3.0-21.7" "abseil-cpp/20230802.1"
         "abseil-cpp/20240722.0" "zlib/1.3.1.bcr.3" "rules_python/0.33.2"
         "rules_proto/6.0.0-rc1" "apple_support/1.15.1"
@@ -254,6 +254,27 @@
         '';
         BROTLI_SRC = "${brotli}";
         DOUBLE_CONVERSION_SRC = "${doubleConversion}";
+        # Keep the BCR overlay and source patch. The library needs the split
+        # rules_cc entry points, but not the executable's m4 runtime.
+        FLEX_SRC = let
+          cc = builtins.fromJSON (builtins.readFile "${registry}/modules/rules_cc/0.0.14/source.json");
+        in pkgs.runCommand "flex-library-2.6.4" {} ''
+          mkdir "$out"
+          cd "$out"
+          tar -xzf ${(moduleArchive "flex/2.6.4").path} --strip-components=1
+          patch -p1 < ${registry}/modules/flex/2.6.4/patches/hardcode_int_max_log10.patch
+          cp ${registry}/modules/flex/2.6.4/overlay/BUILD.bazel .
+          cat > WORKSPACE <<'EOF'
+          workspace(name = "flex")
+          load("@bazel_tools//tools/build_defs/repo:http.bzl", "http_archive")
+          http_archive(
+              name = "rules_cc",
+              urls = ["${cc.url}"],
+              strip_prefix = "${cc.strip_prefix}",
+              integrity = "${cc.integrity}",
+          )
+          EOF
+        '';
         FLATBUFFERS_SRC = packageTree "flatbuffers-generator" flatbuffers [ "BUILD" "build_defs.bzl" "include" "src" "tests" "grpc" ];
         SKYLIB_SRC = packageTree "skylib-rules" skylib [ "lib" "rules" "tests" ];
         BAZEL_SRC = packageTree "bazel-runfiles" bazelSrc [ "tools/cpp/runfiles" ];

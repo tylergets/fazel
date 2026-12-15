@@ -188,7 +188,7 @@ type configCondition struct {
 type flagMatch struct{ key, value string }
 
 type loader struct {
-	disabled    ccFeatures
+	features    featureRequests
 	configured  bool // may resolve providers referenced by config_setting
 	ruleNames   map[*starlark.Builtin]string
 	repoCode    string
@@ -375,7 +375,7 @@ func (a *analyzer) evaluate(pkg, filename string, data []byte) (map[string]*rule
 			return nil, nil, fmt.Errorf("%s: %w in %s", filename, errForwardCondition, pending[0].fn.Name())
 		}
 	}
-	a.files[pkg].disabled = p.disabled
+	a.files[pkg].features = p.features
 	return p.rules, p.conditions, nil
 }
 
@@ -840,12 +840,12 @@ func (p *loader) unpackNative(r *rule, kwargs []starlark.Tuple) error {
 			return err
 		}
 	}
-	enabled, disabled, err := parseFeatures(features)
+	requests, err := parseFeatures(features)
 	if err != nil {
 		return err
 	}
 	if r.cc != nil {
-		r.cc.enabled, r.cc.disabled = enabled, disabled
+		r.cc.features = requests
 	}
 	if linkshared != nil && linkshared.Truth() {
 		r.selectErr = fmt.Errorf("linkshared is unsupported")
@@ -1009,8 +1009,8 @@ func (p *loader) builtin(thread *starlark.Thread, fn *starlark.Builtin, args sta
 		if err := unpack("default_visibility?", &p.visibility, "default_testonly?", &testonly, "default_applicable_licenses?", &licenses, "features?", &features); err != nil {
 			return nil, err
 		}
-		_, disabled, err := parseFeatures(features)
-		p.disabled = disabled
+		requests, err := parseFeatures(features)
+		p.features = requests
 		return starlark.None, err
 	case "package_name":
 		_, pkg := splitRepository(p.pkg)
