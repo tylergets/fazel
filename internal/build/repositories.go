@@ -230,8 +230,7 @@ func (g *graph) finishRepositories(c repositoryCache, requested []string) error 
 			ephemeral[repo] = true
 		}
 	}
-	// Bound graph overhead and serial hashing per archive. Large SDKs
-	// retain the ordinary parallel input path.
+	// Bound graph overhead for archives that expose many individual files.
 	const maxDeferredMembers = 32
 	candidates := make(map[string][]string)
 	for _, name := range g.Sources {
@@ -335,42 +334,76 @@ func (g *graph) recordDeferredInputs(c repositoryCache, candidates map[string][]
 			keep(act.Inputs)
 		}
 	}
-	repos := slices.Collect(maps.Keys(candidates))
-	return parallelInputs(len(repos), min(c.jobs, 8), func(i int) error {
-		repo := repos[i]
-		members := candidates[repo]
+	var names []string
+	for repo, members := range candidates {
 		r := g.Repositories[repo]
-		if r.Generated != nil {
-			// npm_import can generate megabytes of declarations during
-			// analysis. If only the unmodified download reaches an action,
-			// its pin and mode suffice to reconstruct the staged input.
-			_, rel := splitRepository(members[0])
-			if file := r.Generated[rel]; file.Download != nil {
-				r.PinnedTree = path.Base(r.localRoot)
-				r.Generated = map[string]repoFile{rel: file}
-			}
-			return nil
+		if r.Generated == nil {
+			names = append(names, members...)
+			continue
 		}
-		inputs := make(map[string]archiveInput, len(members))
-		for _, name := range members {
-			filename := g.Repositories.sourcePath(name)
-			info, err := os.Stat(filename)
-			if err != nil {
-				return err
-			}
-			if !info.Mode().IsRegular() {
-				return nil
-			}
-			digest, err := fileDigest(filename, info, c.store.Dir)
-			if err != nil {
-				return err
-			}
-			_, rel := splitRepository(name)
-			inputs[rel] = archiveInput{Digest: digest, Mode: 0444 | info.Mode()&0111}
+		_, rel := splitRepository(members[0])
+		r.deferGenerated(rel)
+	}
+	// rules_ts supplies one directory per native platform. Hash them in the
+	// same bounded pool as independent files, then publish complete maps.
+	inputs := make([]archiveInput, len(names))
+	err := parallelInputs(len(names), min(c.jobs, 8), func(i int) error {
+		filename := g.Repositories.sourcePath(names[i])
+		info, err := os.Stat(filename)
+		if err != nil {
+			return err
 		}
-		r.Deferred = inputs
-		return nil
+		switch {
+		case info.IsDir():
+			inputs[i].Mode = os.ModeDir | 0555
+			inputs[i].Digest, err = repositoryDirectory(filename, "", c.store.Dir)
+		case info.Mode().IsRegular():
+			inputs[i].Mode = 0444 | info.Mode()&0111
+			inputs[i].Digest, err = fileDigest(filename, info, c.store.Dir)
+		default:
+			return fmt.Errorf("%s is not a regular file or directory", filename)
+		}
+		return err
 	})
+	if err != nil {
+		return err
+	}
+	for i, name := range names {
+		repo, rel := splitRepository(name)
+		r := g.Repositories[repo]
+		if r.Deferred == nil {
+			r.Deferred = make(map[string]archiveInput, len(candidates[repo]))
+		}
+		r.Deferred[rel] = inputs[i]
+	}
+	return nil
+}
+
+// npm_import exposes either a pinned tarball or its patched package tree.
+// The latter already has all staged bytes in the graph. Neither needs the
+// other or the generated declarations on a fresh worker.
+func (r *repository) deferGenerated(rel string) {
+	if file, ok := r.Generated[rel]; ok {
+		if file.Download == nil {
+			return
+		}
+		r.Generated = map[string]repoFile{rel: file}
+	} else {
+		tree := make(map[string]repoFile)
+		for name, file := range r.Generated {
+			if strings.HasPrefix(name, rel+"/") {
+				if file.Download != nil || file.Metadata != nil || file.Link != "" {
+					return
+				}
+				tree[name] = file
+			}
+		}
+		if len(tree) == 0 {
+			return
+		}
+		r.Generated = tree
+	}
+	r.PinnedTree = path.Base(r.localRoot)
 }
 
 func validRepo(name string) bool {

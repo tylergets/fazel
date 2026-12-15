@@ -468,7 +468,7 @@ func (repos repositories) toolDigest(name, cacheDir string) (string, error) {
 	if os.IsNotExist(err) && r != nil {
 		// On a fresh graph hit a pinned tool can also be an action input.
 		// Its first use will verify the staged bytes against this digest.
-		if in, ok := r.Deferred[rel]; ok && r.unpack != nil && in.Mode&0111 != 0 {
+		if in, ok := r.Deferred[rel]; ok && r.unpack != nil && in.Mode.IsRegular() && in.Mode&0111 != 0 {
 			return in.Digest, nil
 		}
 		if file := r.Generated[rel]; r.download != nil && file.Download != nil && file.Exec&0111 != 0 {

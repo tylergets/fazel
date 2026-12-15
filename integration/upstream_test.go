@@ -1009,10 +1009,26 @@ func TestPatchedVite(t *testing.T) {
 	remote := httptest.NewServer(cache.Store{Dir: local}.Handler())
 	defer remote.Close()
 	dir, local = checkout(), t.TempDir()
-	if st := s.build(t, dir, local, append([]string{"--remote-cache=" + remote.URL}, targets...)...); !st.Hit || st.Executed != 0 {
-		t.Fatalf("fresh worker: %+v", st)
-	}
-	compareProducts(t, want, viteProducts(t, dir, "fazel"))
+	t.Run("restore without SDK or npm archives", func(t *testing.T) {
+		t.Setenv("BAZEL_DISTDIR", t.TempDir())
+		st := s.build(t, dir, local, append([]string{"--remote-cache=" + remote.URL}, targets...)...)
+		if !st.Hit || st.Evaluations != 0 || st.Executed != 0 || st.Restored != 198 {
+			t.Fatalf("fresh worker: %+v", st)
+		}
+		got := viteProducts(t, dir, "fazel")
+		compareProducts(t, want, got)
+		compareProducts(t, got, want)
+		t.Logf("%d Bazel products matched: %+v", len(want), st)
+	})
+	t.Run("compile with restored SDK", func(t *testing.T) {
+		omitDistFiles(t, "", ".tgz")
+		writeWorkspace(t, dir, map[string]string{"src/add.ts": "export const add = (a: number, b: number): number => a - b;\n"})
+		st := s.build(t, dir, local, targets...)
+		got, err := os.ReadFile(filepath.Join(dir, "fazel-bin/src/add.js"))
+		if err != nil || !bytes.Contains(got, []byte("a - b")) || !st.Hit || st.Executed != 2 || st.Restored != 196 {
+			t.Fatalf("TypeScript edit: %+v %s: %v", st, got, err)
+		}
+	})
 	const patch = "3rdparty/vite/vite.patch"
 	data, err := os.ReadFile(filepath.Join(dir, patch))
 	if err != nil {
@@ -1025,12 +1041,6 @@ func TestPatchedVite(t *testing.T) {
 		t.Fatalf("edited Vite patch: %+v: %v", st, err)
 	}
 	t.Logf("8 tests passed in both loader modes; %d Bazel products matched; patch edit: %+v", len(want), st)
-	writeWorkspace(t, dir, map[string]string{"src/add.ts": "export const add = (a: number, b: number): number => a - b;\n"})
-	st = s.build(t, dir, local, targets...)
-	got, err = os.ReadFile(filepath.Join(dir, "fazel-bin/src/add.js"))
-	if err != nil || !bytes.Contains(got, []byte("a - b")) || !st.Hit || st.Executed != 2 {
-		t.Fatalf("TypeScript edit: %+v %s: %v", st, got, err)
-	}
 	// A fresh worktree can select a different compiler while keeping the
 	// same MODULE, BUILD and pnpm lock. Compare both configurations again.
 	dir, oracle = checkout(), checkout()

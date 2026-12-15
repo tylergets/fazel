@@ -416,20 +416,6 @@ func (e *executor) stageInput(dir, name string, seen map[string]bool) error {
 			}
 			return os.Symlink(target, p)
 		}
-		if in.producer == nil && in.mode.IsDir() {
-			repo, rel := splitRepository(name)
-			if e.repos[repo].Archive != nil {
-				digest, err := repositoryDirectory(e.repos.sourcePath(name), p, e.store.Dir)
-				if err != nil {
-					return err
-				}
-				if digest != in.digest {
-					return fmt.Errorf("%s changed during the build", name)
-				}
-				return nil
-			}
-			return e.repos[repo].writeGenerated(p, rel+"/", repositoryCache{store: cache.Store{Dir: e.store.Dir}, offline: true})
-		}
 		if in.producer != nil && in.mode.IsDir() {
 			if err := os.Mkdir(p, 0755); err != nil {
 				return err

@@ -16,9 +16,26 @@ import (
 func BenchmarkFreshWorker(b *testing.B) {
 	s := setup(b)
 	b.Setenv("USE_BAZEL_VERSION", "9.3.3")
-	for _, p := range []project{tarProject, vitestProject, linkedProject, conversionProject, ruffProject, modernConversionProject, descriptorProject} {
+	sdk := project{"rules_ts 3.9.2 + TypeScript 7.0.2 + Vitest", vitestProject.src, vitestProject.targets, 3539}
+	for _, p := range []project{tarProject, vitestProject, linkedProject, sdk, conversionProject, ruffProject, modernConversionProject, descriptorProject} {
 		b.Run(p.name, func(b *testing.B) {
-			oracle := p.checkout(b)
+			checkout := func() string { return p.checkout(b) }
+			products := func(dir, tool string) map[string]fingerprint {
+				return p.products(b, filepath.Join(dir, tool+"-bin"))
+			}
+			actions := p.actions()
+			if p.name == sdk.name {
+				checkout = patchedViteFixture(b)
+				actions = 198
+				products = func(dir, tool string) map[string]fingerprint {
+					got := viteProducts(b, dir, tool) // includes the exec-configured compiler
+					if len(got) != p.count {
+						b.Fatalf("%s produced %d products, want %d", tool, len(got), p.count)
+					}
+					return got
+				}
+			}
+			oracle := checkout()
 			args := append([]string{"--jobs=8", "--repository_disable_download"}, p.targets...)
 			if p.src == conversionProject.src {
 				b.Setenv("USE_BAZEL_VERSION", "7.6.0")
@@ -35,7 +52,7 @@ func BenchmarkFreshWorker(b *testing.B) {
 				}
 				run(b, oracle, os.Getenv("BAZEL_9"), bazel9Args(b.TempDir(), "build", append(flags, p.targets...)...)...)
 			}
-			want := p.products(b, filepath.Join(oracle, "bazel-bin"))
+			want := products(oracle, "bazel")
 			type client struct {
 				name string
 				suite
@@ -51,7 +68,7 @@ func BenchmarkFreshWorker(b *testing.B) {
 					}
 				}
 				seed := b.TempDir()
-				if st := tool.build(b, p.checkout(b), seed, args...); st.Hit || st.Executed != p.actions() {
+				if st := tool.build(b, checkout(), seed, args...); st.Hit || st.Executed != actions {
 					b.Fatalf("%s prime: %+v", name, st)
 				}
 				server := httptest.NewServer(cache.Store{Dir: seed}.Handler())
@@ -62,16 +79,16 @@ func BenchmarkFreshWorker(b *testing.B) {
 			for b.Loop() {
 				b.StopTimer()
 				for _, c := range clients {
-					dir, local := p.checkout(b), b.TempDir()
+					dir, local := checkout(), b.TempDir()
 					b.StartTimer()
 					start := time.Now()
 					st := c.build(b, dir, local, c.args...)
 					wall := time.Since(start)
 					b.StopTimer()
-					if !st.Hit || st.Evaluations != 0 || st.Executed != 0 || st.Restored != p.actions() {
+					if !st.Hit || st.Evaluations != 0 || st.Executed != 0 || st.Restored != actions {
 						b.Fatalf("%s fresh worker: %+v", c.name, st)
 					}
-					compareProducts(b, want, p.products(b, filepath.Join(dir, "fazel-bin")))
+					compareProducts(b, want, products(dir, "fazel"))
 					for stage, d := range map[string]time.Duration{
 						"wall": wall, "analysis": time.Duration(st.Analysis) * time.Microsecond,
 						"inputs": time.Duration(st.Inputs) * time.Microsecond, "execution": time.Duration(st.Execution) * time.Microsecond,
@@ -80,6 +97,12 @@ func BenchmarkFreshWorker(b *testing.B) {
 						samples[key] = append(samples[key], d)
 					}
 					b.Logf("%s: %s, %d products, %+v", c.name, wall, len(want), st)
+					// Keep disk use bounded for multi-gigabyte SDK trials.
+					for _, tree := range []string{dir, local} {
+						if err := os.RemoveAll(tree); err != nil {
+							b.Fatal(err)
+						}
+					}
 				}
 				slices.Reverse(clients)
 				b.StartTimer()

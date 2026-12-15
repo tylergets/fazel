@@ -87,8 +87,7 @@ func (e *executor) readSource(in *artifact, name string, retained *atomic.Int64)
 		return nil
 	}
 	if r != nil && r.Generated != nil {
-		if r.download != nil {
-			file := r.Generated[rel]
+		if file, ok := r.Generated[rel]; ok && r.download != nil {
 			if file.Download == nil {
 				return fmt.Errorf("unexpected input %s in pinned repository", name)
 			}
@@ -269,6 +268,9 @@ func (e *executor) stageSource(in *artifact, name, dest string) error {
 	if r == nil || r.Archive == nil && r.Generated == nil {
 		return in.stageVerified(src, dest, "")
 	}
+	if in.mode.IsDir() && r.Generated != nil {
+		return r.writeGenerated(dest, rel+"/", repositoryCache{store: cache.Store{Dir: e.store.Dir}, offline: true})
+	}
 	if r.download != nil {
 		if _, err := os.Stat(src); os.IsNotExist(err) {
 			// Stage straight from the distdir or download cache. Neither
@@ -284,6 +286,16 @@ func (e *executor) stageSource(in *artifact, name, dest string) error {
 		if err := r.unpack(); err != nil {
 			return err
 		}
+	}
+	if in.mode.IsDir() {
+		digest, err := repositoryDirectory(src, dest, e.store.Dir)
+		if err != nil {
+			return err
+		}
+		if digest != in.digest {
+			return fmt.Errorf("%s changed during the build", name)
+		}
+		return nil
 	}
 	return in.stageVerified(src, dest, e.store.Dir)
 }
