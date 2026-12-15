@@ -735,6 +735,15 @@ action. Set `FAZEL_BENCHMARK_BASELINE` to the absolute path of a binary
 from `895c50b`, then run `nix develop -c go test -run '^$' -bench
 '^BenchmarkProviderAnalysis$' -benchtime=16x ./integration`.
 
+The [location benchmark](integration/macros_test.go) expands 512 arguments
+that name a configuration file alongside a 4,096-file asset group. Indexing
+the rule's labels once and expanding only the requested files cut median
+cold analysis from **48.77 to 12.67 ms** over 11 alternating pairs
+(`4e7b2a9` vs `029fd1d`). All 22 argument files matched Bazel 7.6.0.
+Set `FAZEL_BENCHMARK_BASELINE` to the absolute path of a `4e7b2a9` binary
+and run `nix develop -c go test -run '^$' -bench '^BenchmarkLocationAnalysis$'
+-benchtime=11x ./integration`.
+
 The [generated header benchmark](benchmarks/HEADERS_BENCHMARKS.md) adds a synthetic
 library with 256 C++ sources, 1,024 checked-in headers and one header from
 the same upstream generator. Sharing each ordered header list across compiler

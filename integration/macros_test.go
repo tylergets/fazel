@@ -1,6 +1,7 @@
 package integration_test
 
 import (
+	"fmt"
 	"net/http/httptest"
 	"os"
 	"os/exec"
@@ -482,6 +483,45 @@ paths = rule(implementation=_paths, attrs={
 	if log, err := cmd.CombinedOutput(); err == nil || !strings.Contains(string(log), "//pkg:extra is not a declared input") {
 		t.Fatalf("expected undeclared location: %v %s", err, log)
 	}
+}
+
+// Like run_binary, expand each argument separately with the entire source
+// list in scope. Only the small configuration file is named by the arguments.
+func BenchmarkLocationAnalysis(b *testing.B) {
+	s := setup(b)
+	dir := b.TempDir()
+	files := map[string]string{
+		"WORKSPACE": "",
+		"pkg/BUILD": `load(":args.bzl", "args")
+filegroup(name="assets", srcs=glob(["assets/*"]))
+args(name="bundle", srcs=[":assets", "config"], out="bundle.args",
+     options=["--option%d=$(execpath :config)" % i for i in range(512)])`,
+		"pkg/config": "config",
+		"pkg/args.bzl": `def _args(ctx):
+    lines = [ctx.expand_location(arg, targets=ctx.attr.srcs) for arg in ctx.attr.options]
+    ctx.actions.write(ctx.outputs.out, "\n".join(lines))
+args = rule(implementation=_args, attrs={
+    "srcs": attr.label_list(allow_files=True),
+    "options": attr.string_list(),
+    "out": attr.output(),
+})`,
+	}
+	for i := range 4096 {
+		files[fmt.Sprintf("pkg/assets/%d", i)] = ""
+	}
+	writeWorkspace(b, dir, files)
+	const target = "//pkg:bundle"
+	run(b, dir, "bazel", bazelArgs(b.TempDir(), true, target)...)
+	p := project{name: "location arguments", count: 1}
+	want := p.products(b, filepath.Join(dir, "bazel-bin"))
+	benchmarkAnalysis(b, s, func(tool suite, _ int) int64 {
+		st := tool.build(b, dir, b.TempDir(), target)
+		if st.Hit || st.Evaluations != 1 || st.Executed != 1 {
+			b.Fatalf("expected cold argument expansion: %+v", st)
+		}
+		compareProducts(b, want, p.products(b, filepath.Join(dir, "fazel-bin")))
+		return st.Analysis
+	})
 }
 
 // A single C++ label is both a target and an exec tool. Its generated header
