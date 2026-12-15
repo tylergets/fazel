@@ -20,7 +20,7 @@ import (
 func (s *archiveSource) snapshotKey() string {
 	kind := "xz-snapshot-v1"
 	if s.isGzip() {
-		kind = "gzip-snapshot-v1"
+		kind = "gzip-snapshot-v2"
 	}
 	return cache.Key(kind, []string{s.SHA256, s.Integrity, s.CanonicalID})
 }

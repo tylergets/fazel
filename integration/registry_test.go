@@ -171,6 +171,15 @@ new file mode 100644
 		t.Fatal(err)
 	}
 	archive = "sample.tar.gz"
+	checkCRC := func(data []byte) {
+		t.Helper()
+		data[len(data)-8] ^= 1
+		if err := os.WriteFile(filepath.Join(dist, archive), data, 0644); err != nil {
+			t.Fatal(err)
+		}
+		runBuild(sha256.Sum256(data), "gzip: invalid checksum", "igzip sample.tar.gz: exit status")
+		data[len(data)-8] ^= 1
+	}
 	for _, padding := range []int{1 << 20, 8 << 20} {
 		var compressed bytes.Buffer
 		gz, err := gzip.NewWriterLevel(&compressed, gzip.NoCompression)
@@ -189,11 +198,31 @@ new file mode 100644
 			t.Fatal(err)
 		}
 		data := compressed.Bytes()
-		data[len(data)-8] ^= 1 // CRC32
-		if err := os.WriteFile(filepath.Join(dist, archive), data, 0644); err != nil {
-			t.Fatal(err)
+		checkCRC(data)
+		if padding == 8<<20 {
+			// Stock igzip ignores trailing garbage. Copy the real footer so
+			// the size hint still selects the accelerated decoder.
+			junk := append(data, "junk"...)
+			junk = append(junk, data[len(data)-4:]...)
+			if err := os.WriteFile(filepath.Join(dist, archive), junk, 0644); err != nil {
+				t.Fatal(err)
+			}
+			runBuild(sha256.Sum256(junk), "unexpected EOF", "igzip sample.tar.gz: exit status")
+
+			// Another complete gzip member is valid after the tar EOF.
+			gz.Reset(&compressed)
+			if _, err := gz.Write(make([]byte, 512)); err != nil {
+				t.Fatal(err)
+			}
+			if err := gz.Close(); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dist, archive), compressed.Bytes(), 0644); err != nil {
+				t.Fatal(err)
+			}
+			s.build(t, checkout(sha256.Sum256(compressed.Bytes())), local, "--jobs=2", "//:read")
+			checkCRC(compressed.Bytes())
 		}
-		runBuild(sha256.Sum256(data), "gzip: invalid checksum", "igzip sample.tar.gz: exit status")
 	}
 }
 

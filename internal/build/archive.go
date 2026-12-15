@@ -19,6 +19,7 @@ import (
 	"os"
 	"os/exec"
 	"path"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -290,7 +291,10 @@ func (r *repository) archiveReady(cacheDir string) bool {
 	recipe := *r.Archive
 	recipe.RegistrySource = "" // the pin, not its location, identifies the tree
 	version := "archive-v1"
-	if len(recipe.Patches) != 0 || recipe.Override != nil {
+	// Trees extracted by stock igzip may have ignored trailing bytes.
+	if recipe.isGzip() || slices.ContainsFunc(recipe.Additional, (*archiveSource).isGzip) {
+		version = "archive-gzip-strict-v1"
+	} else if len(recipe.Patches) != 0 || recipe.Override != nil {
 		version = "archive-patched-v2"
 	}
 	r.localRoot = path.Join(cacheDir, "repositories", cache.Key(version, &recipe))
@@ -617,7 +621,8 @@ func gzipDecoder(f *os.File, size int64) *exec.Cmd {
 	if expanded == 0 || expanded%512 != 0 || expanded > 3*size {
 		return nil
 	}
-	tool, err := exec.LookPath("igzip")
+	// Only the strict CLI rejects trailing data after the last member.
+	tool, err := exec.LookPath("fazel-igzip")
 	if err != nil {
 		return nil
 	}
@@ -731,6 +736,9 @@ func (s *archiveSource) isXZ() bool {
 }
 
 func (s *archiveSource) isGzip() bool {
+	if s == nil {
+		return false
+	}
 	name := s.archiveName()
 	return strings.HasSuffix(name, ".tar.gz") || strings.HasSuffix(name, ".tgz")
 }

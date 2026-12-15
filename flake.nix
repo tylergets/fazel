@@ -19,7 +19,17 @@
       system = "x86_64-linux";
       pkgs = import nixpkgs { inherit system; };
       tools = with pkgs; [ bash coreutils python3 nodejs ruby stdenv.cc binutils gnused gnugrep gawk findutils patch getent ];
-      testTools = with pkgs; [ bazel git xz zstd isa-l ] ++ tools;
+      # Stock igzip treats non-gzip bytes after a member as EOF. Require
+      # complete consumption, like Go's gzip.Reader, even on concatenated input.
+      strictIgzip = pkgs.runCommandCC "fazel-igzip" { buildInputs = [ pkgs.isa-l ]; } ''
+        substitute ${pkgs.isa-l.src}/programs/igzip_cli.c igzip.c \
+          --replace-fail 'if (state.block_state != ISAL_BLOCK_FINISH)' \
+            'if (state.block_state != ISAL_BLOCK_FINISH || state.avail_in != 0)'
+        mkdir -p "$out/bin"
+        $CC -O2 -I${pkgs.isa-l}/include/isa-l igzip.c -lisal -o "$out/bin/fazel-igzip"
+        install -Dm644 ${pkgs.isa-l.src}/LICENSE "$out/share/doc/fazel-igzip/LICENSE"
+      '';
+      testTools = with pkgs; [ bazel git xz zstd strictIgzip ] ++ tools;
       toolPath = pkgs.lib.makeBinPath tools;
       # Nixpkgs rewrites the shebang in Bazel-generated shell scripts to
       # this Bash wrapper. Depend on the wrapper, not the Bazel executable.
@@ -447,7 +457,7 @@
         '';
         postInstall = ''
           wrapProgram "$out/bin/fazel" --set FAZEL_TOOL_PATH "${toolPath}" \
-            --prefix PATH : "${pkgs.lib.makeBinPath [ pkgs.patch pkgs.gitMinimal pkgs.bash pkgs.xz pkgs.zstd pkgs.isa-l pkgs.getent ]}" \
+            --prefix PATH : "${pkgs.lib.makeBinPath [ pkgs.patch pkgs.gitMinimal pkgs.bash pkgs.xz pkgs.zstd strictIgzip pkgs.getent ]}" \
             --set FAZEL_SCRIPT_SHELL "${env.FAZEL_SCRIPT_SHELL}" \
             --set FAZEL_PYTHON "${env.FAZEL_PYTHON}" \
             --set FAZEL_JAVA_HOME "${env.FAZEL_JAVA_HOME}" \
