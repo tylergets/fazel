@@ -89,7 +89,6 @@ func TestPyExecutables(t *testing.T) {
 
 func TestPythonInits(t *testing.T) {
 	s := setup(t)
-	t.Setenv("USE_BAZEL_VERSION", "9.3.3")
 	dir := pyExecProject.checkout(t)
 	writeWorkspace(t, dir, map[string]string{
 		"app/BUILD": `load("@rules_python//python:py_binary.bzl", "py_binary")
@@ -108,9 +107,17 @@ for f in sorted(root.rglob("__init__.py")):
 	})
 	run(t, dir, os.Getenv("BAZEL_9"), bazel9Args(t.TempDir(), "build", "//app:probe")...)
 	want := run(t, dir, os.Getenv("FAZEL_PYTHON"), "bazel-bin/app/probe")
-	got := run(t, dir, s.binary, "run", "--cache-dir="+t.TempDir(), "--repository_disable_download", "//app:probe")
-	if !bytes.Contains(want, []byte("data/module/child/__init__.py")) || !bytes.Equal(want, got) {
-		t.Fatalf("implicit packages:\nBazel: %s\nFazel: %s", want, got)
+	for _, version := range []string{"", "9.3.3"} {
+		t.Setenv("USE_BAZEL_VERSION", version)
+		got := run(t, dir, s.binary, "run", "--cache-dir="+t.TempDir(), "--repository_disable_download", "//app:probe")
+		if !bytes.Contains(want, []byte("data/module/child/__init__.py")) || !bytes.Equal(want, got) {
+			t.Fatalf("version=%q implicit packages:\nBazel: %s\nFazel: %s", version, want, got)
+		}
+		// Bazel 7's tools declare the launcher maker as a C++ binary.
+		// Linux needs its label during analysis, but none of its products.
+		if dirs, err := filepath.Glob(filepath.Join(dir, "fazel-out/*/bin/external/bazel_tools/src/tools/launcher")); err != nil || len(dirs) != 0 {
+			t.Fatalf("version=%q: unexpected native launcher outputs %v: %v", version, dirs, err)
+		}
 	}
 }
 

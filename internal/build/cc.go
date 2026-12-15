@@ -393,12 +393,10 @@ func (a *analyzer) compile(l label, r *rule, srcs, hdrs, runtimeFiles []string, 
 	}
 	for i, src := range sources {
 		build := compileObject(i, src, a.opts.Mode != "opt")
-		// A proto aspect needs generated dependency headers, but not the
-		// corresponding objects until they are archived or linked.
-		if r.kind == "cc_proto_library" {
-			a.producers[build.Outputs[0]] = &build
-		} else {
-			a.graph.Actions = append(a.graph.Actions, build)
+		// A provider can inspect headers or linker inputs without consuming
+		// the objects. Let the selected archive or executable pull them in.
+		if err := a.deferAction(build); err != nil {
+			return target{}, err
 		}
 		info.objects = append(info.objects, build.Outputs[0])
 	}
@@ -446,11 +444,11 @@ func (a *analyzer) compile(l label, r *rule, srcs, hdrs, runtimeFiles []string, 
 		return t, nil
 	}
 	bin := binPrefix + path.Join(l.pkg, l.name)
-	link := a.link(bin, info, false)
-	if len(a.producers) != 0 {
-		a.materializeFiles(link.Inputs)
+	// Rules can declare an executable tool but use it only on some
+	// platforms (e.g. rules_python's Windows launcher maker).
+	if err := a.deferAction(a.link(bin, info, false)); err != nil {
+		return target{}, err
 	}
-	a.graph.Actions = append(a.graph.Actions, link)
 	return target{files: []string{bin}, programs: []string{bin}, runfiles: unique(runtimeFiles), links: links}, nil
 }
 

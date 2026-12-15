@@ -223,6 +223,16 @@
           ${bazelSrc}/tools/cpp/runfiles/runfiles_src.cc > "$out/tools/cpp/runfiles/runfiles.cc"
         mkdir -p "$out/src/conditions"
         cp ${bazelSrc}/src/conditions/BUILD.tools "$out/src/conditions/BUILD"
+        # rules_python's executable rules reference the embedded launcher
+        # and zipper even when neither is used to build the Linux script.
+        export HOME="$TMPDIR"
+        mkdir workspace
+        cd workspace
+        touch WORKSPACE
+        install=$(${pkgs.bazel}/bin/bazel --batch --nohome_rc \
+          --output_user_root="$TMPDIR/root" info install_base)
+        cd "$install/embedded_tools"
+        cp -R --parents tools/launcher src/tools/launcher tools/zip "$out/"
       '';
       # Use the same embedded repository on both sides. Bazel's test
       # runner and XML generator need a Bash shebang in the Nix sandbox.
