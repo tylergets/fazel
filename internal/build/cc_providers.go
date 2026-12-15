@@ -2,6 +2,7 @@ package build
 
 import (
 	"fmt"
+	"strings"
 
 	"go.starlark.net/starlark"
 	"go.starlark.net/starlarkstruct"
@@ -54,7 +55,79 @@ func createLinkingContext(_ *starlark.Thread, fn *starlark.Builtin, args starlar
 	if inputs.Truth() && inputs.elementType != linkerInput.key {
 		return nil, fmt.Errorf("expected a depset of LinkerInput")
 	}
-	return record("LinkingContext", starlark.StringDict{"linker_inputs": inputs}), nil
+	return &linkingContext{inputs: inputs}, nil
+}
+
+// Retain the native graph when a Starlark rule forwards only the linking
+// context. Flattening back into archives loses object selection and flags.
+type linkingContext struct {
+	info   *ccInfo
+	inputs *fileSet
+}
+
+func (*linkingContext) Type() string          { return "LinkingContext" }
+func (*linkingContext) String() string        { return "<LinkingContext>" }
+func (*linkingContext) Freeze()               {}
+func (*linkingContext) Truth() starlark.Bool  { return true }
+func (*linkingContext) Hash() (uint32, error) { return 0, fmt.Errorf("unhashable: LinkingContext") }
+func (*linkingContext) AttrNames() []string   { return []string{"linker_inputs"} }
+func (c *linkingContext) Attr(name string) (starlark.Value, error) {
+	if name != "linker_inputs" {
+		return nil, nil
+	}
+	if c.info != nil {
+		return c.info.linkerInputs(), nil
+	}
+	return c.inputs, nil
+}
+
+// Build a shared link-order DAG only if a rule inspects linker_inputs.
+// The depset implementation stores topological children reversed.
+func (c *ccInfo) linkerInputs() *fileSet {
+	if c.linkInputs != nil {
+		return c.linkInputs
+	}
+	if c.forward != nil {
+		return c.forward.linkerInputs()
+	}
+	inputs := &fileSet{order: "topological", elementType: linkerInput.key}
+	for i := len(c.deps) - 1; i >= 0; i-- {
+		if child := c.deps[i].linkerInputs(); child.Truth() {
+			inputs.transitive = append(inputs.transitive, child)
+		}
+	}
+	if c.owner.name != "" {
+		libs := starlark.NewList(nil)
+		if c.archive != "" {
+			file := func(name string) *ruleFile {
+				rel, _ := relativeFile(name, "")
+				return &ruleFile{name: name, short: shortPath(rel), owner: c.owner}
+			}
+			fields := starlark.StringDict{
+				"alwayslink": starlark.Bool(c.alwayslink), "static_library": starlark.None,
+				"pic_static_library": starlark.None, "objects": emptyTags, "pic_objects": emptyTags,
+			}
+			prefix := ""
+			if len(c.objects) > 0 && strings.HasSuffix(c.objects[0], ".pic.o") {
+				prefix = "pic_"
+			}
+			objects := starlark.NewList(nil)
+			for _, obj := range c.objects {
+				objects.Append(file(obj))
+			}
+			fields[prefix+"objects"] = objects
+			fields[prefix+"static_library"] = file(c.archive)
+			libs.Append(starlarkstruct.FromStringDict(libraryToLink, fields))
+		}
+		input := starlarkstruct.FromStringDict(linkerInput, starlark.StringDict{
+			"owner": labelValue{c.owner}, "libraries": libs,
+			"user_link_flags": stringList(c.linkopts).list(), "additional_inputs": emptyTags,
+		})
+		input.Freeze()
+		inputs.direct = starlark.Tuple{input}
+	}
+	c.linkInputs = inputs
+	return inputs
 }
 
 // Keep native nodes intact across Starlark provider edges. In particular,
@@ -67,37 +140,51 @@ type ccProviderValue struct {
 func (*ccProviderValue) Type() string { return "CcInfo" }
 
 func nativeCcInfo(info *ccInfo) *ccProviderValue {
-	return &ccProviderValue{starlarkstruct.FromStringDict(ccInfoProvider, nil), info}
+	fields := starlark.StringDict{"linking_context": &linkingContext{info: info}}
+	if info.forward != nil || len(info.headers)+len(info.deps)+len(info.srcHeaders)+len(info.exportFlags) == 0 {
+		fields["compilation_context"] = gccCompilationContext
+	}
+	return &ccProviderValue{starlarkstruct.FromStringDict(ccInfoProvider, fields), info}
 }
 
 func newCcInfo(args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
-	var compile, link *starlarkstruct.Struct
+	var compile *starlarkstruct.Struct
+	var link *linkingContext
 	if err := starlark.UnpackArgs("CcInfo", args, kwargs, "compilation_context??", &compile, "linking_context??", &link); err != nil {
 		return nil, err
 	}
-	if compile != nil && compile != emptyCompilationContext {
+	if compile != nil && compile != emptyCompilationContext && compile != gccCompilationContext {
 		return nil, fmt.Errorf("unsupported compilation context")
 	}
-	result := &ccProviderValue{starlarkstruct.FromKeywords(ccInfoProvider, kwargs), &ccInfo{}}
 	if link == nil {
-		return result, nil
+		return nativeCcInfo(&ccInfo{}), nil
 	}
-	if link.Constructor() != starlark.String("LinkingContext") {
-		return nil, fmt.Errorf("expected a linking context")
+	if link.info != nil {
+		return nativeCcInfo(&ccInfo{forward: link.info}), nil
 	}
-	inputs, _ := link.Attr("linker_inputs")
-	for _, input := range inputs.(*fileSet).flatten() {
+	result := &ccInfo{linkInputs: link.inputs}
+	for _, input := range result.linkInputs.flatten() {
 		libraries, _ := input.(providerInstance).Attr("libraries")
+		if flags, _ := input.(providerInstance).Attr("user_link_flags"); flags != nil {
+			var opts stringList
+			if err := opts.Unpack(flags); err != nil {
+				return nil, err
+			}
+			result.linkopts = append(result.linkopts, opts...)
+		}
 		for lib := range libraries.(*starlark.List).Elements() {
 			fields := lib.(providerInstance)
 			file, _ := fields.Attr("static_library")
+			if file == starlark.None {
+				file, _ = fields.Attr("pic_static_library")
+			}
 			alwayslink, _ := fields.Attr("alwayslink")
-			result.info.deps = append(result.info.deps, &ccInfo{
+			result.deps = append(result.deps, &ccInfo{
 				archive: file.(*ruleFile).name, alwayslink: bool(alwayslink.Truth()),
 			})
 		}
 	}
-	return result, nil
+	return nativeCcInfo(result), nil
 }
 
 func mergeCcInfos(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {

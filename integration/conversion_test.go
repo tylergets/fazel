@@ -365,13 +365,23 @@ func TestCCFeatures(t *testing.T) {
 	s := setup(t)
 	files := map[string]string{
 		"WORKSPACE": "",
-		"BUILD": `load(":flags.bzl", "flags")
+		"BUILD": `load(":flags.bzl", "flags", "link_only")
 package(features=["-supports_start_end_lib", "-default_compile_flags"])
 flags(name="flags", features=["default_compile_flags", "treat_warnings_as_errors"])
-cc_library(name="init", srcs=["init.cc"], alwayslink=True, features=["default_compile_flags"])
-cc_binary(name="archive", srcs=["main.cc"], deps=[":init"])
-cc_binary(name="group", srcs=["main.cc"], deps=[":init"], features=["supports_start_end_lib"])`,
+cc_library(name="init", srcs=["init.cc"], alwayslink=True, features=["default_compile_flags"],
+           defines=["INIT_INTERNAL"], linkopts=["-lm"])
+link_only(name="forward", dep=":init")
+cc_binary(name="archive", srcs=["main.cc"], deps=[":forward"])
+cc_binary(name="group", srcs=["main.cc"], deps=[":forward"], features=["supports_start_end_lib"])`,
 		"flags.bzl": `CPP = Label("@bazel_tools//tools/cpp:toolchain_type")
+def _forward(ctx):
+    link = ctx.attr.dep[CcInfo].linking_context
+    (item,) = link.linker_inputs.to_list()
+    (lib,) = item.libraries
+    if item.owner != ctx.attr.dep.label or item.user_link_flags != ["-lm"] or not lib.alwayslink or lib.static_library.basename != "libinit.lo":
+        fail("incorrect native linker input: %s" % item)
+    return [CcInfo(linking_context=link)]
+link_only = rule(implementation=_forward, attrs={"dep": attr.label(providers=[CcInfo])})
 def _impl(ctx):
     tc = ctx.toolchains[CPP]
     cc = getattr(tc, "cc", tc)
@@ -405,7 +415,10 @@ cc_binary(name="local", srcs=["local.cc"])`,
 smoke = rule(implementation=_impl)`,
 		"tools/esp32/testdata/local.cc": "int main() { return 0; }",
 		"init.cc":                       `extern int value; struct Init { Init() { value = 42; } } init;`,
-		"main.cc":                       `int value; int main() { return value != 42; }`,
+		"main.cc": `#ifdef INIT_INTERNAL
+#error compilation flags leaked through link-only provider
+#endif
+int value; int main() { return value != 42; }`,
 	}
 	local := t.TempDir()
 	for _, flags := range [][]string{nil, {"--features=-supports_start_end_lib", "--features=-default_compile_flags"}} {

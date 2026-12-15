@@ -221,6 +221,9 @@ func (c *ccAttrs) params() []any {
 // Keep the dependency DAG rather than copying the full link closure into
 // every library. Consumers propagate only compilation inputs, not sources.
 type ccInfo struct {
+	owner                             label
+	forward                           *ccInfo // link-only edge, e.g. PyCcLinkParamsInfo
+	linkInputs                        *fileSet
 	alwayslink                        bool
 	features                          ccFeatures
 	archive                           string
@@ -273,6 +276,9 @@ func (c *ccInfo) linkOrder() []*ccInfo {
 		for i := len(dep.deps) - 1; i >= 0; i-- {
 			visit(dep.deps[i])
 		}
+		if dep.forward != nil {
+			visit(dep.forward)
+		}
 		order = append(order, dep)
 	}
 	visit(c)
@@ -289,7 +295,7 @@ func (a *analyzer) compile(l label, r *rule, srcs, hdrs, runtimeFiles []string, 
 	if features&stripDebugSymbols == 0 {
 		return target{}, fmt.Errorf("the GCC toolchain unconditionally implies feature %q", "strip_debug_symbols")
 	}
-	info := &ccInfo{headers: hdrs, linkopts: opts.linkopts, features: features, deps: deps}
+	info := &ccInfo{owner: l, headers: hdrs, linkopts: opts.linkopts, features: features, deps: deps}
 	info.alwayslink = opts.alwayslink != nil && bool(opts.alwayslink.Truth())
 	var links runfileLinks
 	repo, _ := splitRepository(l.pkg)
