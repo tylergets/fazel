@@ -1304,7 +1304,7 @@ func (p *loader) builtin(thread *starlark.Thread, fn *starlark.Builtin, args sta
 		files, ok := p.a.globResults[key]
 		if !ok {
 			var err error
-			files, err = p.a.glob(g)
+			files, err = p.a.loadGlob(g, key)
 			if err != nil {
 				return nil, err
 			}

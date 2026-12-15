@@ -7,6 +7,8 @@ import (
 	"path"
 	"slices"
 	"strings"
+
+	"fazel/internal/cache"
 )
 
 type globRecord struct {
@@ -117,6 +119,48 @@ func canDescend(pattern, dir string) bool {
 		}
 		pattern, dir = rest, tail
 	}
+}
+
+// On a graph miss, rules_go enumerates the SDK twice just to configure
+// the toolchain. A pinned archive's tree key includes patches, overlays
+// and REPO.bazel. Keep large recursive matches local to that tree.
+func (a *analyzer) loadGlob(g globRecord, patternKey string) ([]string, error) {
+	repo, _ := splitRepository(g.Pkg)
+	r := a.graph.Repositories[repo]
+	if r == nil || !r.Archive.pinned() || r.localRoot == "" ||
+		!slices.ContainsFunc(g.Include, func(p string) bool { return strings.Contains(p, "**") }) {
+		return a.glob(g)
+	}
+	key := cache.Key("archive-glob-v1", [2]string{path.Base(r.localRoot), patternKey})
+	local := cache.Store{Dir: a.store.Dir}
+	if data, ok := local.Get(key); ok && len(data) > 0 {
+		// Paths cannot contain NUL. Retain one backing string for the
+		// whole list instead of decoding a JSON string per SDK member.
+		names := strings.Split(string(data), "\x00")
+		// A match cannot cross a package boundary. Seed the same missing
+		// BUILD entries a walk would have found, once per parent.
+		var previous string
+		for _, name := range names {
+			i := strings.LastIndexByte(name, '/')
+			if i < 0 || name[:i] == previous {
+				continue
+			}
+			previous = name[:i]
+			for dir := previous; dir != "."; dir = path.Dir(dir) {
+				pkg := path.Join(g.Pkg, dir)
+				if a.base.files[pkg] != nil {
+					break
+				}
+				a.base.files[pkg] = &packageFile{}
+			}
+		}
+		return names, nil
+	}
+	names, err := a.glob(g)
+	if err == nil && len(names) >= 128 {
+		local.Put(key, []byte(strings.Join(names, "\x00")))
+	}
+	return names, err
 }
 
 func (a *analyzer) glob(g globRecord) ([]string, error) {

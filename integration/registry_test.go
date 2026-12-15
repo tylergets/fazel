@@ -63,6 +63,9 @@ func TestHTTPArchive(t *testing.T) {
 		"pkg/WORKSPACE":                          `workspace(name="assets")`,
 		"pkg/suite/recursive/subsuite/test.bats": "nested test\n",
 	}
+	for i := range 160 {
+		files[fmt.Sprintf("pkg/suite/linked/case%03d/input.bats", i)] = fmt.Sprintf("case %d\n", i)
+	}
 	// The rules_js 3.6.1 release includes this relative link.
 	link := [2]string{"pkg/e2e/bzlmod/.bazelversion", "../../.bazelversion"}
 	unused := [2]string{"pkg/e2e/smoke/tools/downloader.cfg", "../../../tools/downloader.cfg"}
@@ -109,6 +112,12 @@ http_archive(name="assets", urls=["https://example.invalid/%s"], strip_prefix="p
 	dir := checkout(sum)
 	s.build(t, dir, local, "//:read")
 	compareProducts(t, want, p.products(t, filepath.Join(dir, "fazel-bin")))
+	// Force a new graph without changing the archive.
+	editArchiveSource(t, filepath.Join(dir, "BUILD"), "genrule(", "# reload\ngenrule(")
+	if st := s.build(t, dir, local, "//:read"); st.Hit || st.Restored != 1 {
+		t.Fatalf("archive reanalysis: %+v", st)
+	}
+	compareProducts(t, want, p.products(t, filepath.Join(dir, "fazel-bin")))
 	// A damaged extraction must never become a new source of truth. An
 	// action hit needs no staged input, but a real miss must verify it.
 	versions, err := filepath.Glob(filepath.Join(local, "repositories/*/.bazelversion"))
@@ -131,6 +140,23 @@ http_archive(name="assets", urls=["https://example.invalid/%s"], strip_prefix="p
 	if log, err := cmd.CombinedOutput(); err == nil || !bytes.Contains(log, []byte(".bazelversion changed during the build")) {
 		t.Fatalf("expected staged archive verification failure: %v %s", err, log)
 	}
+
+	// The archive pin and recursive glob are identical, but a patch now
+	// introduces a package boundary that excludes one of the inputs.
+	patched := checkout(sum)
+	editArchiveSource(t, filepath.Join(patched, "WORKSPACE"), `"//:version.patch"`, `"//:version.patch", "//:boundary.patch"`)
+	writeWorkspace(t, patched, map[string]string{"boundary.patch": `diff --git suite/linked/case027/BUILD suite/linked/case027/BUILD
+new file mode 100644
+--- /dev/null
++++ suite/linked/case027/BUILD
+@@ -0,0 +1 @@
++exports_files(["input.bats"])
+`})
+	ref = s.bazel(t, patched, "--distdir="+dist, "//:read")
+	if st := s.build(t, patched, local, "//:read"); st.Hit || st.Executed != 1 {
+		t.Fatalf("new package boundary: %+v", st)
+	}
+	compareProducts(t, p.products(t, ref), p.products(t, filepath.Join(patched, "fazel-bin")))
 
 	// An intact tar end marker and a matching archive digest must not
 	// hide a corrupt gzip trailer, even when decompressing ahead of tar.
