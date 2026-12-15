@@ -196,7 +196,6 @@ type loader struct {
 	repoLabels  []string
 	dynamicRepo bool
 	loadAccess  map[string]*rule
-	modulePkgs  map[string]string
 	httpRules   starlark.StringDict
 	a           *analyzer
 	pkg         string
@@ -528,7 +527,7 @@ func (p *loader) loadVisibility(thread *starlark.Thread, _ *starlark.Builtin, ar
 	if err := starlark.UnpackArgs("visibility", args, kwargs, "value", &value); err != nil {
 		return nil, err
 	}
-	if _, ok := p.modulePkgs[thread.Name]; !ok || p.loadAccess[thread.Name] != nil {
+	if _, ok := p.a.modulePkgs[thread.Name]; !ok || p.loadAccess[thread.Name] != nil {
 		return nil, fmt.Errorf("visibility may only be declared once in a .bzl file")
 	}
 	var specs stringList
@@ -546,10 +545,10 @@ func (p *loader) loadVisibility(thread *starlark.Thread, _ *starlark.Builtin, ar
 
 func (p *loader) checkLoad(name, parent string) error {
 	access := p.loadAccess[name]
-	if access == nil || parent == p.modulePkgs[name] || slices.Contains(access.packages, "public") {
+	if access == nil || parent == p.a.modulePkgs[name] || slices.Contains(access.packages, "public") {
 		return nil
 	}
-	repo, _ := splitRepository(p.modulePkgs[name])
+	repo, _ := splitRepository(p.a.modulePkgs[name])
 	from, pkg := splitRepository(parent)
 	if repo != from || !access.matchesPackage(pkg) {
 		return fmt.Errorf("%s is not visible to //%s", name, parent)
@@ -604,10 +603,10 @@ func (p *loader) load(parent, text string) (starlark.StringDict, error) {
 		return nil, err
 	}
 	p.modules[name] = nil
-	if p.modulePkgs == nil {
-		p.modulePkgs = make(map[string]string)
+	if p.a.modulePkgs == nil {
+		p.a.modulePkgs = make(map[string]string)
 	}
-	p.modulePkgs[name] = l.pkg
+	p.a.modulePkgs[name] = l.pkg
 	globals, err := program.Init(p.thread(name, l.pkg), p.env)
 	if err != nil {
 		return nil, err

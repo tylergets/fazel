@@ -185,6 +185,13 @@ func TestModernCC(t *testing.T) {
 	if log, err := cmd.CombinedOutput(); err == nil || !bytes.Contains(log, []byte("public.h requires a file matching [.ld]")) {
 		t.Fatalf("expected invalid direct dependency: %v %s", err, log)
 	}
+	// The same public API checks its caller when given a private parameter.
+	editArchiveSource(t, filepath.Join(dir, "headers.bzl"), "headers = depset(ctx.files.public)", "dependent_cc_compilation_contexts = []")
+	cmd = exec.CommandContext(t.Context(), s.binary, "build", "--repository_disable_download", "--cache-dir="+local, "//:base")
+	cmd.Dir = dir
+	if log, err := cmd.CombinedOutput(); err == nil || !bytes.Contains(log, []byte("headers.bzl cannot use private API")) {
+		t.Fatalf("expected a private API error for the caller: %v %s", err, log)
+	}
 }
 
 // Like cc_library, each target asks for both runtime dependencies and

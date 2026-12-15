@@ -4,6 +4,7 @@ load("@rules_cc//cc:find_cc_toolchain.bzl", "find_cc_toolchain", "use_cc_toolcha
 load("@rules_cc//cc/common:cc_common.bzl", "cc_common")
 load("@rules_cc//cc/common:cc_helper.bzl", "cc_helper")
 load("@rules_cc//cc/common:semantics.bzl", "semantics")
+load(":headers.bzl", "describe_headers")
 
 def _impl(ctx):
     cc = find_cc_toolchain(ctx)
@@ -47,6 +48,8 @@ def _impl(ctx):
     lines.append(str(cc_helper.defines(ctx, substitutions)))
     lines.append(str(cc_helper.include_dirs(ctx, substitutions)))
     lines.append(ctx.attr._abi[config_common.FeatureFlagInfo].value)
+    if ctx.attr.exported:
+        lines.extend(describe_headers(ctx.attr.exported))
     for inputs in [cc_helper.get_srcs(ctx), cc_helper.get_private_hdrs(ctx), cc_helper.get_public_hdrs(ctx)]:
         lines.append(str([(f.path, str(label)) for f, label in inputs]))
     lines.append(str([f.path for f in ctx.files.hdrs]))
@@ -70,6 +73,7 @@ flags = rule(
         "_abi": attr.label(default = ":abi", providers = [config_common.FeatureFlagInfo]),
         "copts": attr.string_list(),
         "defines": attr.string_list(),
+        "exported": attr.label_list(),
         "includes": attr.string_list(),
         "srcs": attr.label_list(allow_files = True, flags = ["DIRECT_COMPILE_TIME_INPUT"]),
         "hdrs": attr.label_list(allow_files = True, flags = ["ORDER_INDEPENDENT", "DIRECT_COMPILE_TIME_INPUT"]),

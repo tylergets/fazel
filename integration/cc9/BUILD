@@ -1,4 +1,5 @@
 load(":flags.bzl", "flags", "variables")
+load(":headers.bzl", "header_library")
 
 variables(name = "tag")
 
@@ -7,8 +8,13 @@ config_setting(name = "host", flag_values = {":abi": "host"})
 
 filegroup(name = "headers", srcs = ["public.h", "api.h"])
 
+header_library(name = "base", public = ["internal.h"])
+header_library(name = "left", public = ["public.h", "api.h", "detail.inc"], private = ["internal.h"], deps = [":base"])
+header_library(name = "right", public = ["api.h"], private = ["public.h"], textual = ["detail.inc"], deps = [":base"])
+
 flags(
     name = "compiler",
+    exported = [":left", ":right"],
     copts = ["$(CC_FLAGS)", "-DTOOL=$(C_COMPILER) -DABI=$(ABI)", "-DNAME='two words'"],
     defines = select({
         ":host": ["ARCH=$(TARGET_CPU)", "MODE=$(COMPILATION_MODE)"],

@@ -194,6 +194,7 @@ type analysisState struct {
 	globResults       map[string]stringList
 	ignored           map[string]bool
 	modules           map[string]*starlark.Program
+	modulePkgs        map[string]string // defining packages, including for analysis-time calls
 	watched           map[string]string // root extension inputs, including absent files
 	downloadFailed    bool
 	producers         map[string]*action   // deferred outputs, including files passed through providers

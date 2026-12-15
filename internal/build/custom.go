@@ -166,7 +166,7 @@ func (v labelValue) relative(thread *starlark.Thread, fn *starlark.Builtin, args
 // Resolve its labels in the .bzl file containing the call.
 func (p *loader) definingPackage(thread *starlark.Thread) string {
 	if thread.CallStackDepth() > 1 {
-		if from, ok := p.modulePkgs[thread.CallFrame(1).Pos.Filename()]; ok {
+		if from, ok := p.a.modulePkgs[thread.CallFrame(1).Pos.Filename()]; ok {
 			return from
 		}
 	}

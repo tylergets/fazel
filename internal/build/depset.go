@@ -14,7 +14,7 @@ type fileSet struct {
 	transitive  []*fileSet
 	flat        starlark.Tuple
 	elementType string // empty for files; otherwise a builtin type or provider key
-	order       string // empty for default, compatible with either traversal
+	order       string // empty for default, compatible with any traversal
 }
 
 func (*fileSet) Type() string           { return "depset" }
@@ -44,7 +44,7 @@ func newFileSet(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kw
 	if order == "default" {
 		order = ""
 	}
-	if order != "" && order != "postorder" && order != "preorder" {
+	if order != "" && order != "postorder" && order != "preorder" && order != "topological" {
 		return nil, fmt.Errorf("unsupported depset order %q", order)
 	}
 	set := &fileSet{order: order}
@@ -94,6 +94,24 @@ func newFileSet(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kw
 			}
 		}
 	}
+	if order == "topological" {
+		// Bazel stores link-order nodes in reverse postorder. Deduplicate
+		// siblings before reversing so the first occurrence wins locally.
+		if len(set.direct) > 1 {
+			items := fileSet{direct: set.direct}
+			set.direct = items.flatten()
+			slices.Reverse(set.direct)
+		}
+		if len(set.transitive) > 1 {
+			seen := make(map[*fileSet]bool, len(set.transitive))
+			set.transitive = slices.DeleteFunc(set.transitive, func(child *fileSet) bool {
+				dup := seen[child]
+				seen[child] = true
+				return dup
+			})
+			slices.Reverse(set.transitive)
+		}
+	}
 	return set, nil
 }
 
@@ -119,8 +137,7 @@ func (s *fileSet) flatten() starlark.Tuple {
 			return
 		}
 		visited[node] = true
-		// A default-order parent can contain children with either order.
-		// Keep each child's traversal and deduplicate across the whole DAG.
+		// Default-order parents can mix children with different orders.
 		if node.order != "preorder" {
 			for _, child := range node.transitive {
 				visit(child)
@@ -155,6 +172,11 @@ func (s *fileSet) flatten() starlark.Tuple {
 		}
 	}
 	visit(s)
+	// Only the root controls the final reversal. A shared dependency now
+	// comes after every dependent, even through a diamond.
+	if s.order == "topological" {
+		slices.Reverse(s.flat)
+	}
 	return s.flat
 }
 

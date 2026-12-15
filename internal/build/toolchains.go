@@ -36,10 +36,12 @@ var ccCommon = record("cc_common", starlark.StringDict{
 	"merge_cc_infos":                                starlark.NewBuiltin("merge_cc_infos", mergeCcInfos),
 	"do_not_use_tools_cpp_compiler_present":         starlark.NewBuiltin("do_not_use_tools_cpp_compiler_present", unsupportedBuiltin),
 	"internal_DO_NOT_USE": constantBuiltin("internal_DO_NOT_USE", record("cc_internal", starlark.StringDict{
+		"check_private_api":                     starlark.NewBuiltin("check_private_api", ccCheckPrivateAPI),
 		"intern_string_sequence_variable_value": starlark.NewBuiltin("intern_string_sequence_variable_value", ccStringSequence),
 		"cc_toolchain_variables":                starlark.NewBuiltin("cc_toolchain_variables", ccVariableSet),
 		"combine_cc_toolchain_variables":        starlark.NewBuiltin("combine_cc_toolchain_variables", combineCCVariables),
-		"create_header_info":                    constantBuiltin("create_header_info", record("header_info", nil)),
+		"create_header_info":                    starlark.NewBuiltin("create_header_info", createHeaderInfo),
+		"create_header_info_with_deps":          starlark.NewBuiltin("create_header_info_with_deps", mergeHeaderInfo),
 		"freeze": starlark.NewBuiltin("freeze", func(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 			var v starlark.Value
 			if err := starlark.UnpackPositionalArgs(fn.Name(), args, kwargs, 1, &v); err != nil {

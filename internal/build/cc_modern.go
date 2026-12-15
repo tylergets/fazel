@@ -3,10 +3,48 @@ package build
 import (
 	"fmt"
 	"slices"
+	"strings"
 
 	"go.starlark.net/starlark"
 	"go.starlark.net/starlarkstruct"
 )
+
+// rules_cc wraps its private entry points in one or more Starlark
+// functions. Check the package of the caller beyond those wrappers, not
+// the package of the configured target or the wrapper itself.
+func ccCheckPrivateAPI(thread *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+	var allowlist *starlark.List
+	depth := 1
+	if err := starlark.UnpackArgs(fn.Name(), args, kwargs, "allowlist", &allowlist, "depth?", &depth); err != nil {
+		return nil, err
+	}
+	if depth < 0 || depth >= thread.CallStackDepth()-1 {
+		return nil, fmt.Errorf("missing caller for private C++ API")
+	}
+	a := thread.Local("analyzer").(*analyzer)
+	name := thread.CallFrame(depth + 1).Pos.Filename()
+	if from, ok := a.modulePkgs[name]; ok {
+		repo, pkg := splitRepository(from)
+		for item := range allowlist.Elements() {
+			pair, ok := item.(starlark.Tuple)
+			if !ok || len(pair) != 2 {
+				return nil, fmt.Errorf("expected (repository, package) in C++ allowlist")
+			}
+			module, okRepo := starlark.AsString(pair[0])
+			base, okPkg := starlark.AsString(pair[1])
+			if !okRepo || !okPkg {
+				return nil, fmt.Errorf("expected string repository and package in C++ allowlist")
+			}
+			if repo != module && (module == "" || a.repos == nil || repo != a.repos.moduleRepo(module)) {
+				continue
+			}
+			if base == "" || pkg == base || strings.HasPrefix(pkg, base+"/") {
+				return starlark.None, nil
+			}
+		}
+	}
+	return nil, fmt.Errorf("%s cannot use private API", name)
+}
 
 // On Bazel 9 rules_cc selects features and constructs variables in
 // Starlark. Supply the local C++ configuration and the primitives used by
