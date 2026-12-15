@@ -216,27 +216,28 @@ type analysisState struct {
 	base              *analyzer
 	none              *analyzer
 	exec              *analyzer
-	hostExec          *analyzer
-	configs           map[string]*analyzer
 	evaluations       int
 }
 
 type analyzer struct {
 	*analysisState
-	files    map[string]*packageFile
-	done     map[label]target
-	active   map[label]bool
-	aspects  map[aspectKey]*aspectResult
-	selected map[label]*resolvedToolchain
-	opts     Options
-	settings starlark.StringDict
-	platform map[label]label // constraint setting -> value; nil for the default host
-	vars     *starlark.Dict
-	config   starlark.Value
-	java     *javaToolchain
-	runner   *javaInfo
-	protobuf *protoToolchain
-	prefix   string
+	files      map[string]*packageFile
+	done       map[label]target
+	active     map[label]bool
+	aspects    map[aspectKey]*aspectResult
+	selected   map[label]*resolvedToolchain
+	opts       Options
+	settings   starlark.StringDict
+	platform   map[label]label // constraint setting -> value; nil for the default host
+	vars       *starlark.Dict
+	config     starlark.Value
+	java       *javaToolchain
+	runner     *javaInfo
+	protobuf   *protoToolchain
+	prefix     string
+	toolConfig bool
+	execTarget *analyzer
+	configs    map[string]*analyzer // variants indexed separately on base and exec
 }
 
 func newAnalyzer(state *analysisState, opts Options) *analyzer {
@@ -261,24 +262,15 @@ func (a *analyzer) execPrefix() (string, error) {
 }
 
 func (a *analyzer) isExec() bool {
-	return a == a.exec || a == a.hostExec
+	return a.toolConfig
 }
 
-// The exec transition is idempotent. Bazel 9 retains an explicit host
-// priority in the execution configuration's option fingerprint, even
-// when it selects exactly the same Linux execution platform.
+// An exec edge resets native target options (including a mode changed by
+// a tool's own transition), but carries Starlark settings to nested tools.
+// Memoize the result per incoming configuration, not per dependency.
 func (a *analyzer) execution() (*analyzer, error) {
-	if a.isExec() {
-		return a, nil
-	}
-	if extra := a.settings[extraPlatformsOption]; extra != nil && strings.HasPrefix(a.bazelVersion, "9.") {
-		if a.hostExec == nil {
-			cfg := newAnalyzer(a.analysisState, Options{Mode: "opt", Command: "build"})
-			cfg.settings = starlark.StringDict{extraPlatformsOption: extra}
-			cfg.prefix = executionBin(extraPlatformsOption, extra.(*starlark.List).Index(0).String())
-			a.hostExec = cfg
-		}
-		return a.hostExec, nil
+	if a.execTarget != nil {
+		return a.execTarget, nil
 	}
 	if a.exec == nil {
 		prefix, err := a.execPrefix()
@@ -287,8 +279,24 @@ func (a *analyzer) execution() (*analyzer, error) {
 		}
 		a.graph.ExecPrefix = prefix
 		a.exec = newAnalyzer(a.analysisState, Options{Mode: "opt", Command: "build"})
+		a.exec.toolConfig = true
+		a.exec.execTarget = a.exec
 	}
-	return a.exec, nil
+	var forwarded starlark.StringDict
+	for k, value := range a.settings {
+		// Bazel 9 retains an explicit host priority in the fingerprint.
+		keepHost := k == extraPlatformsOption && strings.HasPrefix(a.bazelVersion, "9.")
+		if !keepHost && strings.HasPrefix(k, "//command_line_option:") {
+			continue
+		}
+		if forwarded == nil {
+			forwarded = starlark.StringDict{}
+		}
+		forwarded[k] = value
+	}
+	var err error
+	a.execTarget, err = a.exec.configured(forwarded)
+	return a.execTarget, err
 }
 
 func (a *analyzer) lookup(pkg string) (*packageFile, error) {
@@ -544,7 +552,7 @@ func analyze(targets []string, store cache.Store, stats *Stats, opts Options) (g
 	if err != nil {
 		return graph{}, err
 	}
-	keyParts := []string{"graph-v98", runtime.GOOS, runtime.GOARCH, version, opts.Mode, opts.Command, os.Getenv("FAZEL_SCRIPT_SHELL"), ignoreDigest}
+	keyParts := []string{"graph-v99", runtime.GOOS, runtime.GOARCH, version, opts.Mode, opts.Command, os.Getenv("FAZEL_SCRIPT_SHELL"), ignoreDigest}
 	// Worktrees often build identical labels with different SDK versions.
 	// Keep their analysis records side by side rather than overwriting the
 	// last graph whenever a checkout changes the root module.

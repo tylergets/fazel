@@ -991,7 +991,7 @@ With this file in `docs/BUILD`, `fazel build //docs:manual` writes
 | Root and dependency `register_toolchains` labels, `:all` and recursive `...` patterns, toolchain type aliases, Linux x86-64 constraints, `ToolchainInfo`, `ctx.toolchains` and named `ctx.exec_groups` for rules and aspects | Cross-compilation and automatic execution groups |
 | `toolchains` with `TemplateVariableInfo` in genrules and C++ `copts`, `ctx.var` for `COMPILATION_MODE`, `TARGET_CPU`, `BINDIR` and `GENDIR` | Full Make variable expansion |
 | Computed private label and label-list defaults, `values` constraints for strings and integers, forward references in `select` | Configurable attributes as inputs to rule transitions |
-| Starlark rule and attribute transitions, `config.none()`, named splits, `ctx.split_attr`, `ctx.build_setting_value`, `flag_values`, native `cpu`, `compilation_mode`, `platform_suffix`, `platforms` and `test_arg`, host settings and local host execution priority | Arbitrary execution platforms, command-line overrides for Starlark settings and user-defined transitions inside exec configurations |
+| Starlark rule and attribute transitions, `config.none()`, named splits, `ctx.split_attr`, `ctx.build_setting_value`, `flag_values`, native `cpu`, `compilation_mode`, `platform_suffix`, `platforms` and `test_arg`, host settings and local host execution priority | Arbitrary execution platforms, command-line overrides for Starlark settings and changing native options other than `compilation_mode` inside exec configurations |
 | Custom `rule` implementations with label, label-keyed dictionary, output, string, string list, boolean and integer attributes, `allow_files` extension lists, `provider` fields and initializers, `DefaultInfo`, named output groups and transitive file, string or provider depsets (default, preorder, postorder and topological) | Arbitrary depset elements |
 | Aspects with `attr_aspects`, configured `ctx.rule.attr` and `ctx.rule.files`, private attributes, toolchains, actions, Make and location expansion, `required_providers`, `provides`, `requires`, `required_aspect_providers` and dynamic `toolchains_aspects` on genrules; `config_common.FeatureFlagInfo` in `flag_values` | Public aspect parameters, `apply_to_generating_rules` and complete native rule attribute inspection |
 | Starlark `executable` and `test` rules, `ctx.outputs.executable`, `args`, `DefaultInfo`, `ctx.runfiles`, `merge`, `merge_all` and `ctx.expand_location` with predeclared outputs, `srcs`, `deps`, `implementation_deps`, `tools`, aliases and explicit targets | Runfiles symlink maps and full test attributes |
@@ -1028,10 +1028,12 @@ literal `workspace(name = "...")` declarations in legacy projects.
 In a binary or test’s `args`, `$(location …)` expands to a runfiles path.
 Fazel splits quoted arguments and passes them before any arguments after `--`.
 
-`genrule.tools` and Starlark labels with `cfg = "exec"` build under
-`fazel-out/k8-opt-exec-ST-…/bin/`. Their dependencies use `opt` and omit
-target `--cxxopt` flags. Changing the target mode can reuse these cached
-tools. Each configuration has its own `fazel-out/<configuration>/bin/`.
+`genrule.tools` and Starlark labels with `cfg = "exec"` default to `opt`
+and omit target `--cxxopt` flags. Changing the target mode can reuse
+these cached tools. A tool's own transition can change Starlark settings
+and compilation mode. Its nested tools inherit the settings and start in
+`opt` again. `TestNestedExecTransitions` compares the resulting output
+paths with Bazel 7 and 9. Each configuration has its own `fazel-out/<configuration>/bin/`.
 After a successful build, `fazel-bin` points to the requested configuration.
 Switching modes keeps the other modes' outputs available for reuse.
 `TestGoPlatformToolchains` compares toolchain

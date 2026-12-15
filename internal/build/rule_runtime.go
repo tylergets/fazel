@@ -123,7 +123,7 @@ func (c *ruleContext) Attr(name string) (starlark.Value, error) {
 			}
 		}
 		if c.fragments.platform {
-			var target starlark.Value = labelValue{hostPlatform}
+			var target starlark.Value = a.defaultPlatform()
 			if platforms, ok := a.settings[platformsOption].(*starlark.List); ok && platforms.Len() != 0 {
 				target = platforms.Index(0)
 			}

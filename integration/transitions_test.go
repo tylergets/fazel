@@ -466,6 +466,71 @@ variants = rule(implementation = _variants, attrs = {"dep": attr.label(cfg = spl
 	}
 }
 
+// A target's settings cross an execution edge, but native options reset.
+// A tool can transition again, including when its own tool is configured.
+func TestNestedExecTransitions(t *testing.T) {
+	s := setup(t)
+	files := map[string]string{
+		"BUILD": `load(":defs.bzl", "variant", "tool", "report")
+variant(name = "variant", build_setting_default = "base")
+tool(name = "compiler", own = ":variant", nested = ":variant")
+report(name = "report", dep = ":compiler", plain = ":variant")`,
+		"defs.bzl": `Info = provider(fields = ["value"])
+def _variant(ctx):
+    return [Info(value = ctx.build_setting_value + "@" + ctx.var["BINDIR"])]
+variant = rule(implementation = _variant, build_setting = config.string())
+_mode = "//command_line_option:compilation_mode"
+_suffix = "//command_line_option:platform_suffix"
+_keys = [_mode, _suffix, "//command_line_option:platforms", "//:variant"]
+_allow = attr.label(default = "@bazel_tools//tools/allowlists/function_transition_allowlist")
+def _select(settings, attr):
+    if settings[_suffix] != "exec":
+        fail(settings)
+    return settings | {_mode: "dbg", "//:variant": "tool"}
+_cfg = transition(implementation = _select, inputs = _keys, outputs = _keys)
+def _tool(ctx):
+    return [Info(value = ctx.attr.own[Info].value + " nested=" + ctx.attr.nested[Info].value)]
+tool = rule(implementation = _tool, cfg = _cfg, attrs = {
+    "_allowlist_function_transition": _allow,
+    "own": attr.label(),
+    "nested": attr.label(cfg = "exec"),
+})
+def _before(settings, attr):
+    return {_mode: "dbg", _suffix: "custom", "//:variant": "target"}
+_target = transition(implementation = _before, inputs = [], outputs = [_mode, _suffix, "//:variant"])
+def _report(ctx):
+    out = ctx.actions.declare_file("report.txt")
+    ctx.actions.write(out, ctx.attr.plain[Info].value + " " + ctx.attr.dep[Info].value)
+    return [DefaultInfo(files = depset([out]))]
+report = rule(implementation = _report, cfg = _target, attrs = {
+    "_allowlist_function_transition": _allow,
+    "dep": attr.label(cfg = "exec"),
+    "plain": attr.label(cfg = "exec"),
+})`,
+	}
+	for _, version := range []string{"", "9.3.3"} {
+		t.Setenv("USE_BAZEL_VERSION", version)
+		if version == "" {
+			files["WORKSPACE"] = `workspace(name = "demo")`
+		} else {
+			delete(files, "WORKSPACE")
+			files["MODULE.bazel"] = `module(name = "demo")
+bazel_dep(name = "platforms", version = "1.1.0")`
+		}
+		ref, dir := t.TempDir(), t.TempDir()
+		writeWorkspace(t, ref, files)
+		writeWorkspace(t, dir, files)
+		if version == "" {
+			s.bazel(t, ref, "//:report")
+		} else {
+			run(t, ref, os.Getenv("BAZEL_9"), bazel9Args(t.TempDir(), "build", "//:report")...)
+		}
+		s.build(t, dir, t.TempDir(), "--repository_disable_download", "//:report")
+		p := project{name: "nested execution settings", count: 1}
+		compareProducts(t, p.products(t, filepath.Join(ref, "bazel-bin")), p.products(t, filepath.Join(dir, "fazel-bin")))
+	}
+}
+
 // Many targets share a transitioned runtime. The inputs of its transition
 // belong to the runtime's declaration, not to the consuming target.
 func BenchmarkIncomingAnalysis(b *testing.B) {

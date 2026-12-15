@@ -192,18 +192,34 @@ func (a *analyzer) targetCPU() string {
 	return a.cpu()
 }
 
+func (a *analyzer) defaultPlatform() labelValue {
+	if !a.isExec() {
+		return labelValue{hostPlatform}
+	}
+	if a.graph.ExecPrefix == legacyExec {
+		return labelValue{label{"external/internal_platforms_do_not_use/host", "host"}}
+	}
+	return labelValue{label{"external/platforms/host", "host"}}
+}
+
 func (a *analyzer) settingDefault(key string) (starlark.Value, error) {
 	switch key {
 	case cpuOption, hostCPUOption:
 		return starlark.String("k8"), nil
 	case modeOption:
+		if a.isExec() {
+			return starlark.String("opt"), nil
+		}
 		return starlark.String(a.base.opts.Mode), nil
 	case hostPlatformOption:
 		return labelValue{hostPlatform}, nil
 	case suffixOption:
+		if a.isExec() {
+			return starlark.String("exec"), nil
+		}
 		return starlark.None, nil
 	case platformsOption:
-		return starlark.NewList([]starlark.Value{labelValue{hostPlatform}}), nil
+		return starlark.NewList([]starlark.Value{a.defaultPlatform()}), nil
 	case testArgOption, extraPlatformsOption, extraToolsOption:
 		return starlark.NewList(nil), nil
 	case runfileLinksOption:
@@ -310,9 +326,6 @@ type branch struct {
 }
 
 func (a *analyzer) transition(t *transition, attrs starlark.StringDict, incoming bool) ([]branch, error) {
-	if a.isExec() {
-		return nil, fmt.Errorf("custom transitions in the exec configuration are unsupported")
-	}
 	settings := starlark.NewDict(len(t.inputs))
 	for _, text := range t.inputs {
 		key, err := a.transitionKey(t, text)
@@ -415,8 +428,15 @@ func (a *analyzer) transition(t *transition, attrs starlark.StringDict, incoming
 					return nil, fmt.Errorf("%s: expected %s, got %s", key, settingKind(def), value)
 				}
 			}
+			if current := a.settings[key]; current != nil {
+				if equal, _ := starlark.Equal(value, current); equal {
+					continue
+				}
+			}
 			if equal, _ := starlark.Equal(value, def); equal {
 				delete(next, key)
+			} else if a.isExec() && strings.HasPrefix(key, "//command_line_option:") && key != modeOption {
+				return nil, fmt.Errorf("changing %s in the execution configuration is unsupported", key)
 			} else {
 				value.Freeze()
 				next[key] = value
@@ -482,13 +502,27 @@ func (p *loader) matchSetting(v starlark.Value, want string) (bool, error) {
 // OutputPathMnemonicComputer fingerprints sorted, length-prefixed changes
 // from the baseline. CPU, mode and platform suffix are already in the name.
 func (a *analyzer) configured(settings starlark.StringDict) (*analyzer, error) {
-	if a.configs == nil {
-		a.configs = map[string]*analyzer{a.binPrefix(): a}
-	}
-	opts := a.base.opts
+	base := a.base
 	cpu, suffix := "k8", ""
+	if a.isExec() {
+		base, suffix = a.exec, "exec"
+	}
+	if len(settings) == 0 {
+		return base, nil
+	}
+	if base.configs == nil {
+		base.configs = map[string]*analyzer{base.binPrefix(): base}
+	}
+	opts := base.opts
+	keys := settings.Keys()
+	// Bazel 7 fingerprints the execution platform alongside user flags.
+	// Bazel 9 already includes the host platform in its exec baseline.
+	if a.isExec() && !strings.HasPrefix(a.bazelVersion, "9.") {
+		keys = append(keys, platformsOption)
+		slices.Sort(keys)
+	}
 	var encoded []byte
-	for _, key := range settings.Keys() {
+	for _, key := range keys {
 		switch key {
 		case cpuOption:
 			cpu = settingText(settings[key])
@@ -502,14 +536,20 @@ func (a *analyzer) configured(settings starlark.StringDict) (*analyzer, error) {
 		}
 		// Native test_arg uses Java's unquoted List.toString(), whereas
 		// config.string_list retains Starlark's quoted list representation.
-		value := settingText(settings[key])
-		if key == testArgOption {
+		var value string
+		switch key {
+		case testArgOption:
 			var args stringList
 			args.Unpack(settings[key])
 			value = "[" + strings.Join(args, ", ") + "]"
-		} else if key == platformsOption || key == extraPlatformsOption {
-			platform := settings[key].(*starlark.List).Index(0).(labelValue)
+		case platformsOption, extraPlatformsOption:
+			platform := a.defaultPlatform()
+			if list, ok := settings[key].(*starlark.List); ok {
+				platform = list.Index(0).(labelValue)
+			}
 			value = "[" + settingText(platform) + "]"
+		default:
+			value = settingText(settings[key])
 		}
 		option := key + "=" + value
 		encoded = binary.AppendUvarint(encoded, uint64(len(option)))
@@ -523,10 +563,11 @@ func (a *analyzer) configured(settings starlark.StringDict) (*analyzer, error) {
 		dir += "-ST-" + cache.Digest(encoded)[:12]
 	}
 	prefix := dir + "/bin/"
-	if cfg := a.configs[prefix]; cfg != nil {
+	if cfg := base.configs[prefix]; cfg != nil {
 		return cfg, nil
 	}
 	cfg := newAnalyzer(a.analysisState, opts)
+	cfg.toolConfig = a.isExec()
 	cfg.settings, cfg.prefix = settings, prefix
 	if value := settings[platformsOption]; value != nil {
 		l := value.(*starlark.List).Index(0).(labelValue)
@@ -536,6 +577,6 @@ func (a *analyzer) configured(settings starlark.StringDict) (*analyzer, error) {
 			return nil, err
 		}
 	}
-	a.configs[prefix] = cfg
+	base.configs[prefix] = cfg
 	return cfg, nil
 }
