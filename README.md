@@ -442,7 +442,8 @@ report `F821` for an undefined name.
 
 `TestShellCheckAspect` applies `aspect_rules_lint` 2.9.1's ShellCheck and
 Ruff aspects to a `rules_shell` library and a tagged Python filegroup.
-It compares both tool links, human and machine diagnostics, exit codes
+The [lint benchmark](benchmarks/LINT_BENCHMARKS.md) compares both tool
+links, human and machine diagnostics, exit codes
 and SARIF reports. Disabling SC2086 in `.shellcheckrc` or fixing F821 in
 `worker.py` reruns only the affected linter's three actions.
 
@@ -1530,6 +1531,7 @@ nix develop -c go test -count=1 -v ./...          # Run tests with verbose outpu
 ./scripts/benchmark.sh --providers 3              # Provider examples and 2,048 libraries
 ./scripts/benchmark.sh --venv 3                   # rules_venv Python source indexing and lint aspect
 ./scripts/benchmark.sh --ruff 3                   # rules_venv Ruff aspect and Python source edits
+./scripts/benchmark.sh --lint 3                   # ShellCheck and Ruff aspects, SARIF and Python edits
 ./scripts/benchmark.sh --runtime 3                # Executables, tests, generators and Skylib wrappers
 ./scripts/benchmark.sh --extensions 3             # Tagged module extensions and Python tools
 nix develop -c go test -run '^$' -bench '^BenchmarkMemory$' -benchtime=5x ./integration

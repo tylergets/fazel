@@ -109,7 +109,7 @@ func (p project) usesPython() bool {
 }
 
 func (p project) compareExec() bool {
-	return p.usesPython() || p.name == pyToolProject.name || p.src == goGenerator.src || p.src == descriptorProject.src || p.src == flatbuffersProject.src || p.src == variablesProject.src || p.src == filtersProject.src || p.src == "EXEC_FIXTURE" || p.src == "SHELLCHECK_SRC" || p.name == javaToolProject.name || p.src == starlarkProject.src
+	return p.usesPython() || p.name == pyToolProject.name || p.src == goGenerator.src || p.src == descriptorProject.src || p.src == flatbuffersProject.src || p.src == variablesProject.src || p.src == filtersProject.src || p.src == "EXEC_FIXTURE" || p.src == lintProject.src || p.name == javaToolProject.name || p.src == starlarkProject.src
 }
 
 func (p project) usesJava() bool {
@@ -143,7 +143,7 @@ func (p project) actions() int {
 	if p.src == goGenerator.src {
 		return 9 // bootstrap, package list, two tool links, stdlib, two compiles, link, generator
 	}
-	if p.src == "SHELLCHECK_SRC" {
+	if p.src == lintProject.src {
 		return 8 // tool, two lint invocations and SARIF for each linter
 	}
 	if p.src == vitestProject.src || p.src == vitestSDKProject.src {
@@ -187,7 +187,7 @@ func (p project) buildArgs() []string {
 	if p.src == modernConversionProject.src {
 		return append([]string{"--jobs=8", "--repository_disable_download", "--features=-supports_start_end_lib"}, p.targets...)
 	}
-	if p.src == ccAPIProject.src || p.src == descriptorProject.src || p.src == pyProtoProject.src || p.src == goGenerator.src || p.src == imageProject.src || p.usesVenv() {
+	if p.src == ccAPIProject.src || p.src == descriptorProject.src || p.src == pyProtoProject.src || p.src == goGenerator.src || p.src == imageProject.src || p.src == lintProject.src || p.usesVenv() {
 		return append([]string{"--jobs=8", "--repository_disable_download"}, p.targets...)
 	}
 	if p.src == conversionProject.src {
@@ -1594,7 +1594,7 @@ func benchmarkProjects(b *testing.B, projects []project, scope string) {
 	images := projects[0].src == imageProject.src
 	imageIndex := projects[0].name == imageIndexProject.name
 	modernCC := projects[0].src == modernConversionProject.src
-	modern := descriptors || pyProto || goTool || images || modernCC || projects[0].src == vitestProject.src || projects[0].src == npmProject.src || projects[0].name == tarProject.name || projects[0].usesVenv()
+	modern := descriptors || pyProto || goTool || images || modernCC || projects[0].src == vitestProject.src || projects[0].src == npmProject.src || projects[0].name == tarProject.name || projects[0].usesVenv() || projects[0].src == lintProject.src
 	if modern {
 		bazel, version = os.Getenv("BAZEL_9"), "9.3.3"
 	}
@@ -1659,6 +1659,8 @@ func benchmarkProjects(b *testing.B, projects []project, scope string) {
 			cacheableActions, rerun = 2, 1 // Bazel's FileWrite is internal.
 		case ruffProject.src:
 			editSource, cacheableActions, rerun = editRuff, 1, 1
+		case lintProject.src:
+			editSource, changedProduct, cacheableActions = editLint, "python.AspectRulesLintRuff.out.exit_code", 6
 		}
 	}
 	var bazelRemote, fazelRemote *httptest.Server
@@ -1692,7 +1694,7 @@ func benchmarkProjects(b *testing.B, projects []project, scope string) {
 			count := p.actions()
 			if modernCC || descriptors || p.name == goGenerator.name || pyTool {
 				count += 4 // Bazel also counts internal actions for the executable.
-			} else if pyExec {
+			} else if pyExec || p.src == lintProject.src {
 				count += 8 // Two launchers, each with four internal runfiles actions.
 			}
 			same = fmt.Sprintf("%d action cache hit", count)
@@ -1713,7 +1715,7 @@ func benchmarkProjects(b *testing.B, projects []project, scope string) {
 		run(b, bz, bazel, remoteArgs(p)...)
 		seed = p.products(b, filepath.Join(bz, "bazel-bin"))
 		s.build(b, fz, local, p.buildArgs()...)
-		compareProducts(b, seed, p.products(b, filepath.Join(fz, "fazel-bin")))
+		compareProducts(b, seed, p.productsWithCache(b, filepath.Join(fz, "fazel-bin"), local))
 		if checkArchive != nil {
 			checkArchive(b, filepath.Join(bz, "bazel-bin"))
 			checkArchive(b, filepath.Join(fz, "fazel-bin"))
@@ -1779,9 +1781,13 @@ func benchmarkProjects(b *testing.B, projects []project, scope string) {
 						state.edit(b, dir)
 					}
 					program := s.binary
-					args := []string{"build", "--stats", "--cache-dir=" + fazelCache}
+					local := fazelCache
 					if state.http {
-						args = []string{"build", "--stats", "--cache-dir=" + b.TempDir(), "--remote-cache=" + fazelRemote.URL}
+						local = b.TempDir()
+					}
+					args := []string{"build", "--stats", "--cache-dir=" + local}
+					if state.http {
+						args = append(args, "--remote-cache="+fazelRemote.URL)
 					}
 					args = append(args, p.buildArgs()...)
 					if tool == "bazel" {
@@ -1838,7 +1844,7 @@ func benchmarkProjects(b *testing.B, projects []project, scope string) {
 						row.inputs = append(row.inputs, time.Duration(st.Inputs)*time.Microsecond)
 						row.execution = append(row.execution, time.Duration(st.Execution)*time.Microsecond)
 					}
-					got := p.products(b, filepath.Join(dir, tool+"-bin"))
+					got := p.productsWithCache(b, filepath.Join(dir, tool+"-bin"), local)
 					if state.changed && changedProduct != "" && got[changedProduct] == seed[changedProduct] {
 						b.Fatalf("source edit did not change %s", changedProduct)
 					}
@@ -1939,6 +1945,10 @@ func benchmarkProjects(b *testing.B, projects []project, scope string) {
 		workspace = "generates Python modules and type stubs and runs a MathOpt consumer"
 	} else if projects[0].src == ruffProject.src {
 		workspace = "checks the same Python library"
+	} else if projects[0].src == lintProject.src {
+		title = "ShellCheck and Ruff lint aspects with Bazel 9"
+		inputs = "Both tools run the same aspects and upstream SARIF converter."
+		workspace = "generates diagnostics for shell and Python sources"
 	} else if editSource != nil {
 		workspace = "builds the same Python source index"
 	}
@@ -1961,7 +1971,7 @@ executable bits and any symlink targets after every build.
 			row := results[i][tier]
 			faz, baz := medianSeconds(row.faz), medianSeconds(row.baz)
 			precision := 3
-			if p.src == ccAPIProject.src || p.usesVenv() {
+			if p.src == ccAPIProject.src || p.usesVenv() || p.src == lintProject.src {
 				precision = 6 // A warm build takes only a few milliseconds.
 			}
 			fmt.Fprintf(&report, "| %s | %d | %s | %.*f | %.*f | %.2f× |\n", p.name, p.count, cacheName.name, precision, faz, precision, baz, baz/faz)

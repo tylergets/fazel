@@ -265,9 +265,10 @@ const formatterLock = `{"gofumpt":{"binaries":[
   {"kind":"archive","os":"linux","cpu":"x86_64","url":"https://github.com/astral-sh/ruff/releases/download/0.17.6/ruff-x86_64-unknown-linux-musl.tar.gz","sha256":"3c8d5a4264558df8b1587ce32409b658069b6a1ef5bfe4d279431eb1db62a183","file":"ruff-x86_64-unknown-linux-musl/ruff"}
 ]}}`
 
-func TestShellCheckAspect(t *testing.T) {
-	s := setup(t)
-	t.Setenv("USE_BAZEL_VERSION", "9.3.3")
+var lintProject = project{"ShellCheck 0.11.0 and Ruff 0.17.6", "LINT_SRC", []string{"//:lint"}, 12}
+
+func lintWorkspace(t testing.TB) {
+	t.Helper()
 	t.Setenv("DO_NOT_TRACK", "1")
 	src := vitestProject.checkout(t)
 	module, err := os.ReadFile(filepath.Join(src, "MODULE.bazel"))
@@ -315,8 +316,38 @@ reports(name = "lint", sh = ":scripts", py = ":python")`,
 		"script.sh":     "#!/bin/bash\necho $1\n",
 		".shellcheckrc": "shell=bash\n",
 	})
-	p := project{"ShellCheck 0.11.0 and Ruff 0.17.6", "SHELLCHECK_SRC", []string{"--repository_disable_download", "//:lint"}, 12}
-	t.Setenv(p.src, src)
+	t.Setenv(lintProject.src, src)
+}
+
+func editLint(t testing.TB, dir string) {
+	writeWorkspace(t, dir, map[string]string{"worker.py": "print(42)\n"})
+}
+
+func BenchmarkLint(b *testing.B) {
+	lintWorkspace(b)
+	benchmarkProjects(b, []project{lintProject}, `- Reproduce with `+"`./scripts/benchmark.sh --lint 3`"+`. The [fixture](../integration/registry_test.go)
+  applies the upstream aspect_rules_lint 2.9.1 aspects to a shell library
+  and a tagged Python filegroup. Two rules_multitool hubs select the tools.
+  The Ruff patcher also resolves diff.bzl's private diffutils toolchain.
+- Compare the two tool symlinks and the human diagnostics, machine reports,
+  exit codes and SARIF for each language. Bazel creates the links internally
+  and caches six processes. Fazel caches all eight actions.
+- Fixing F821 in worker.py reruns two Ruff invocations and SARIF conversion.
+  The shell source still triggers SC2086.
+- Eight jobs, local execution, offline inputs, alternating tool order and
+  a pre-extracted Bazel 9.3.3 in batch mode. The same checkout and edit
+  reuse the cold build's caches. The fresh checkout shares disk caches;
+  the fresh worker starts with empty disk caches and a primed HTTP server.
+  Setup, cache seeding and product checks are untimed.
+`)
+}
+
+func TestShellCheckAspect(t *testing.T) {
+	s := setup(t)
+	t.Setenv("USE_BAZEL_VERSION", "9.3.3")
+	lintWorkspace(t)
+	p := lintProject
+	p.targets = p.buildArgs()
 	ref, root := p.checkout(t), t.TempDir()
 	build := func() map[string]fingerprint {
 		t.Helper()
@@ -338,7 +369,7 @@ reports(name = "lint", sh = ":scripts", py = ":python")`,
 	}
 	compareProducts(t, changed, p.productsWithCache(t, filepath.Join(dir, "fazel-bin"), local))
 	for _, path := range []string{ref, dir} {
-		writeWorkspace(t, path, map[string]string{"worker.py": "print(42)\n"})
+		editLint(t, path)
 	}
 	if st := s.build(t, dir, local, p.targets...); !st.Hit || st.Executed != 3 || st.Restored != p.actions()-3 {
 		t.Fatalf("Ruff source edit: %+v", st)
