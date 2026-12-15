@@ -326,8 +326,13 @@ gRPC, grpc-gateway and Protobuf. Gazelle recognizes grpc-gateway's existing
 BUILD file and grants sibling OpenTelemetry modules access to internal
 packages through their own repository mappings.
 
-All 920 products matched sandboxed Bazel 9.3.3. A fresh HTTP worker
-restored 182 actions without the SDK archive or any BUILD evaluations.
+All 920 products matched sandboxed Bazel 9.3.3 across
+[six benchmark states](benchmarks/OTEL_BENCHMARKS.md). The first warm build
+took 199 ms to verify and reuse the Go outputs. The next took 72 ms.
+Bazel in batch mode took 6.970 s and 6.198 s, respectively.
+
+A fresh HTTP worker restored 182 actions without the SDK archive or any
+BUILD evaluations.
 Renaming the consumer's exported variable reran one compilation.
 The same worker then linked the exporter and built an OCI image with
 `rules_img`. All 955 products matched, including the 22 module metadata

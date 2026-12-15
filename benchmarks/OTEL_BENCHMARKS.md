@@ -1,0 +1,55 @@
+# OpenTelemetry Go exporter with Bazel 9
+
+2026-12-15 20:53 UTC. Fazel `1b35c3f` and Bazel 9.3.3, median seconds over
+three runs per tool and cache state. All 36 timed builds matched on 920
+products by relative path, type, SHA-256, executable bits and symlink target.
+Both tools built the [same observability library](../integration/otel_test.go)
+and upstream OTLP/HTTP exporter using Gazelle, rules_go 0.65.0 and Go 1.27.4.
+
+| Package | Products | Cache | Fazel (s) | Bazel (s) | Bazel / Fazel |
+| --- | ---: | --- | ---: | ---: | ---: |
+| OpenTelemetry Go 1.48.0 | 920 | Cold | 52.353 | 66.997 | 1.28× |
+| OpenTelemetry Go 1.48.0 | 920 | Same checkout | 0.199 | 6.970 | 34.98× |
+| OpenTelemetry Go 1.48.0 | 920 | Same checkout, repeat | 0.072 | 6.198 | 85.81× |
+| OpenTelemetry Go 1.48.0 | 920 | Fresh checkout, disk | 0.408 | 7.469 | 18.30× |
+| OpenTelemetry Go 1.48.0 | 920 | Fresh worker, HTTP | 0.907 | 18.024 | 19.86× |
+| OpenTelemetry Go 1.48.0 | 920 | Source edit | 0.421 | 6.911 | 16.42× |
+
+## Stage medians (ms)
+
+Fazel reports analysis (including repositories), source inputs and execution
+(including cache restore and publication). Bazel's profile groups loading,
+analysis and execution together. Its first interval starts at command
+initialization and ends when combined analysis and execution begin.
+Separate medians exclude some process overhead and need not sum to wall time.
+
+| Package | Cache | Fazel analysis | Inputs | Execution | Bazel init + patterns | Bazel load + build |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| OpenTelemetry Go 1.48.0 | Cold | 10171.595 | 2.315 | 44012.685 | 2235.982 | 63055.281 |
+| OpenTelemetry Go 1.48.0 | Same checkout | 33.365 | 3.334 | 145.411 | 2354.460 | 3222.597 |
+| OpenTelemetry Go 1.48.0 | Same checkout, repeat | 28.634 | 2.966 | 28.702 | 1897.979 | 3067.262 |
+| OpenTelemetry Go 1.48.0 | Fresh checkout, disk | 31.645 | 2.947 | 358.744 | 1702.237 | 4641.436 |
+| OpenTelemetry Go 1.48.0 | Fresh worker, HTTP | 55.785 | 3.206 | 833.744 | 2263.209 | 14354.303 |
+| OpenTelemetry Go 1.48.0 | Source edit | 29.651 | 3.077 | 378.524 | 2061.192 | 3456.218 |
+
+## Targets
+
+- OpenTelemetry Go 1.48.0: `//lib/observability:observability`
+
+## Scope and method
+
+- Run `./scripts/benchmark.sh --otel 3` at `1b35c3f`. Gazelle 0.55.0
+  resolves an explicit module list with fast_imprecise and generates BUILD
+  files for the OTLP/HTTP exporter, gRPC, Protobuf and their dependencies.
+  The file proxy is pinned by Nix. Both tools use primed Go module and
+  compiler caches for Gazelle's own bootstrap.
+- Eight jobs, alternating tool order, Bazel batch mode with processwrapper
+  sandboxing and a pre-extracted installation. Checkout and verification
+  are untimed. HTTP workers start with empty build caches.
+- Other builds ran on the host during these trials. For a direct comparison
+  of the graph size change, see the [seven alternating HTTP pairs](FRESH_WORKER_BENCHMARKS.md#opentelemetry-go-exporter).
+- The first same-checkout build verifies previously published Go archives,
+  export data and import lists. The repeat can reuse local verification
+  stamps for unchanged groups of intermediate files.
+- Renaming the consumer's exported variable changes its Go export data and
+  reruns one compilation. The 176 imported libraries stay cached.
