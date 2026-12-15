@@ -212,18 +212,29 @@ go_library(name="goidc", srcs=select({"@rules_go//go/platform:linux_amd64": ["go
 import "github.com/google/uuid"
 var ID = uuid.Nil.String()
 `,
+			// The local rule declares @rules_go, but the upstream helper
+			// indexes ctx.toolchains by its own @io_bazel_rules_go name.
+			"ionic/api/ionclient/BUILD.bazel": `load(":sdk.bzl", "sdk")
+sdk(name="ion_sdk_gen", visibility=["//ionic/api:__pkg__"])`,
+			"ionic/api/ionclient/sdk.bzl": `load("@rules_go//go:def.bzl", "go_context")
+def _sdk(ctx):
+    go = go_context(ctx)
+    out = ctx.actions.declare_file("sdk.go")
+    ctx.actions.write(out, 'package api\nconst platform = "%s/%s"\n' % (go.env["GOOS"], go.env["GOARCH"]))
+    return [DefaultInfo(files=depset([out]))]
+sdk = rule(implementation=_sdk, toolchains=["@rules_go//go:toolchain"])`,
 			// Loading a library for the generator also declares its sibling
 			// tests. Those tests must not add actions to the Vitest graph.
 			"ionic/api/BUILD.bazel": `load("@rules_go//go:def.bzl", "go_library", "go_test")
-go_library(name="api", srcs=["api.go"], importpath="example.org/demo/api",
+go_library(name="api", srcs=["api.go", "//ionic/api/ionclient:ion_sdk_gen"], importpath="example.org/demo/api",
     deps=["//lib/goidc:goidc"], visibility=["//visibility:public"])
 go_test(name="api_test", srcs=["api_test.go"], embed=[":api"], shard_count=4)`,
 			"ionic/api/api_test.go": "package api\n",
 			"ionic/api/api.go": `package api
 import "example.org/demo/lib/goidc"
-var Version = "3.1.0-" + goidc.ID
+var Version = "3.1.0-" + goidc.ID + "-" + platform
 `,
-			"case0.test.js": `test("generated OpenAPI schema", () => expect(require("./schema.json")).toEqual({openapi:"3.1.0-00000000-0000-0000-0000-000000000000"}));`,
+			"case0.test.js": `test("generated OpenAPI schema", () => expect(require("./schema.json")).toEqual({openapi:"3.1.0-00000000-0000-0000-0000-000000000000-linux/amd64"}));`,
 		})
 		return dir
 	}
@@ -235,7 +246,7 @@ var Version = "3.1.0-" + goidc.ID
 	flags = append(flags, gazelleRepoFlags...)
 	run(t, ref, os.Getenv("BAZEL_9"), bazel9Args(t.TempDir(), "build", append(flags, p.targets...)...)...)
 	p.src = goGenerator.src
-	p.count += 401 // pure-Go generator, schema and two additional libraries
+	p.count += 402 // generated SDK source, pure-Go generator, schema and two additional libraries
 	products := func(dir, tool string) map[string]fingerprint {
 		t.Helper()
 		files := p.products(t, filepath.Join(dir, tool+"-bin"))
@@ -270,7 +281,7 @@ var Version = "3.1.0-" + goidc.ID
 		if version != "" {
 			compareProducts(t, want, products(dir, "fazel"))
 			// Prime the separate build graph with the test's action results.
-			if st := s.build(t, dir, local, targets...); st.Executed != 0 || st.Restored != 161 {
+			if st := s.build(t, dir, local, targets...); st.Executed != 0 || st.Restored != 162 {
 				t.Fatalf("build after test: %+v", st)
 			}
 			t.Run("fresh worker without Go SDK", func(t *testing.T) {
@@ -279,7 +290,7 @@ var Version = "3.1.0-" + goidc.ID
 				omitDistFiles(t, "go1.27.4.linux-amd64.tar.gz", "")
 				fresh := checkout(true)
 				st := s.build(t, fresh, t.TempDir(), append([]string{"--remote-cache=" + remote.URL}, targets...)...)
-				if !st.Hit || st.Evaluations != 0 || st.Executed != 0 || st.Restored != 161 {
+				if !st.Hit || st.Evaluations != 0 || st.Executed != 0 || st.Restored != 162 {
 					t.Fatalf("fresh worker: %+v", st)
 				}
 				compareProducts(t, want, products(fresh, "fazel"))
