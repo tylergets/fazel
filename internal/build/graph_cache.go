@@ -15,23 +15,54 @@ import (
 	"fazel/internal/cache"
 )
 
-// When an extension reads a lockfile, two worktrees can have identical
-// MODULE and BUILD files but need different graphs. Publish the observed
-// paths as a small JSON array at the normal lookup key. Graphs without
-// such inputs remain a single cache hit (a JSON object).
+// Worktrees with identical MODULE and BUILD files can still need different
+// graphs. A leading zero distinguishes the lookup index from a JSON graph.
+type graphIndex struct {
+	Paths      []string
+	LockDigest string            `json:",omitempty"`
+	Facts      map[string]string `json:",omitempty"`
+}
+
 func (a *analyzer) saveGraph(store cache.Store, key string, data []byte) {
-	if len(a.watched) == 0 {
+	if len(a.watched) == 0 && len(a.graph.ExtensionFacts) == 0 {
 		store.Put(key, data)
 		return
 	}
-	paths := make([]string, 0, len(a.watched))
-	for name := range a.watched {
-		paths = append(paths, name)
+	index := graphIndex{Facts: a.graph.ExtensionFacts}
+	if len(index.Facts) != 0 {
+		index.LockDigest = a.repos.lockDigest
 	}
-	slices.Sort(paths)
-	index, _ := json.Marshal(paths)
-	store.Put(cache.Key("watched-graph", []any{key, a.watched}), data)
-	store.Put(key, index)
+	for name := range a.watched {
+		index.Paths = append(index.Paths, name)
+	}
+	slices.Sort(index.Paths)
+	raw, _ := json.Marshal(index)
+	store.Put(cache.Key("watched-graph", []any{key, a.watched, index.Facts}), data)
+	store.Put(key, append([]byte{0}, raw...))
+}
+
+// Hash an unchanged lock once. If Bazel rewrote it, compare just the facts
+// seen by the extensions. An explicit ctx.read of the same file is still
+// validated in full via Paths.
+func (index *graphIndex) refreshFacts() bool {
+	if len(index.Facts) == 0 {
+		return true
+	}
+	data, digest, err := readModuleLock()
+	if err != nil {
+		return false
+	}
+	if digest != index.LockDigest {
+		facts, err := parseLockFacts(data)
+		if err != nil {
+			return false
+		}
+		for name := range index.Facts {
+			index.Facts[name] = cache.Digest(facts[name])
+		}
+		index.LockDigest = digest
+	}
+	return true
 }
 
 func (a *analyzer) cachedGraph(store cache.Store, key string) (graph, bool) {
@@ -43,13 +74,19 @@ func (a *analyzer) cachedGraph(store cache.Store, key string) (graph, bool) {
 		return graph{}, false
 	}
 	var observed map[string]string
-	if data[0] == '[' {
-		var paths []string
-		if json.Unmarshal(data, &paths) != nil {
+	var index graphIndex
+	if data[0] == 0 {
+		if json.Unmarshal(data[1:], &index) != nil || !index.refreshFacts() {
 			return graph{}, false
 		}
-		observed = make(map[string]string, len(paths))
-		for _, name := range paths {
+		if len(index.Paths) != 0 {
+			observed = make(map[string]string, len(index.Paths))
+		}
+		for _, name := range index.Paths {
+			if name == moduleLock && len(index.Facts) != 0 {
+				observed[name] = index.LockDigest
+				continue
+			}
 			if !validTargetName(name) || strings.HasPrefix(name, "external/") {
 				return graph{}, false
 			}
@@ -63,7 +100,7 @@ func (a *analyzer) cachedGraph(store cache.Store, key string) (graph, bool) {
 				return graph{}, false
 			}
 		}
-		data, ok = store.Get(cache.Key("watched-graph", []any{key, observed}))
+		data, ok = store.Get(cache.Key("watched-graph", []any{key, observed, index.Facts}))
 		if !ok {
 			return graph{}, false
 		}
@@ -71,7 +108,7 @@ func (a *analyzer) cachedGraph(store cache.Store, key string) (graph, bool) {
 	// A previous graph may have watched different paths. The index is
 	// only a lookup hint; validate every dependency of the selected graph.
 	g, ok := decodeGraph(data)
-	return g, ok && a.matches(g, observed)
+	return g, ok && maps.Equal(g.ExtensionFacts, index.Facts) && a.matches(g, observed)
 }
 
 // Store each shared header set once. Compiler and linker command lines

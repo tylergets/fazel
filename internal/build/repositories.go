@@ -539,6 +539,7 @@ type resolver struct {
 	single     map[string]versionOverride
 	extensions map[string]bool
 	facts      map[string]json.RawMessage
+	lockDigest string
 	versions   map[string]string
 	archives   map[string]*archiveSource
 	goCaches   map[string]string // generated repository root -> writable cache for this analysis
@@ -1110,28 +1111,46 @@ func (c *moduleContext) Attr(name string) (starlark.Value, error) {
 	return c.Struct.Attr(name)
 }
 
-// Only decode the facts for the extension being evaluated. The lockfile can
-// also contain large repository specifications for unrelated languages.
-func (w *repoWork) extensionFacts(thread *starlark.Thread, l label, symbol string) (starlark.Value, error) {
-	const file = "MODULE.bazel.lock"
-	if w.facts == nil {
-		w.facts = map[string]json.RawMessage{}
-		data, err := os.ReadFile(file)
-		switch {
-		case os.IsNotExist(err):
-			w.trackSource(file, "")
-		case err != nil:
-			return nil, err
-		default:
-			var lock struct{ Facts map[string]json.RawMessage }
-			if err := json.Unmarshal(data, &lock); err != nil {
-				return nil, fmt.Errorf("%s: %w", file, err)
-			}
-			if lock.Facts != nil {
-				w.facts = lock.Facts
-			}
-			w.trackSource(file, cache.Digest(data))
+const moduleLock = "MODULE.bazel.lock"
+
+func readModuleLock() ([]byte, string, error) {
+	data, err := os.ReadFile(moduleLock)
+	if os.IsNotExist(err) {
+		return nil, "", nil
+	}
+	if err != nil {
+		return nil, "", err
+	}
+	return data, cache.Digest(data), nil
+}
+
+func parseLockFacts(data []byte) (map[string]json.RawMessage, error) {
+	var lock struct{ Facts map[string]json.RawMessage }
+	if data != nil {
+		if err := json.Unmarshal(data, &lock); err != nil {
+			return nil, fmt.Errorf("%s: %w", moduleLock, err)
 		}
+	}
+	if lock.Facts == nil {
+		lock.Facts = map[string]json.RawMessage{}
+	}
+	return lock.Facts, nil
+}
+
+// The lockfile can also contain large repository specifications and facts
+// for unrelated languages. Track only the dictionary exposed to this usage.
+func (w *repoWork) extensionFacts(thread *starlark.Thread, l label, symbol string) (starlark.Value, error) {
+	if w.facts == nil {
+		data, digest, err := readModuleLock()
+		if err != nil {
+			return nil, err
+		}
+		w.facts, err = parseLockFacts(data)
+		if err != nil {
+			return nil, err
+		}
+		w.lockDigest = digest
+		w.a.graph.ExtensionFacts = make(map[string]string)
 	}
 	repo, pkg := splitRepository(l.pkg)
 	key := label{pkg, l.name}.String() + "%" + symbol
@@ -1139,12 +1158,13 @@ func (w *repoWork) extensionFacts(thread *starlark.Thread, l label, symbol strin
 		// Bazel introduced facts after switching canonical names to '+'.
 		key = "@@" + strings.ReplaceAll(repo, "~", "+") + key
 	}
+	w.a.graph.ExtensionFacts[key] = cache.Digest(w.facts[key])
 	var facts starlark.Value = starlark.NewDict(0)
 	if raw := w.facts[key]; raw != nil {
 		var err error
 		facts, err = starlark.Call(thread, starlarkjson.Module.Members["decode"], starlark.Tuple{starlark.String(raw)}, nil)
 		if err != nil {
-			return nil, fmt.Errorf("%s: %s: %w", file, key, err)
+			return nil, fmt.Errorf("%s: %s: %w", moduleLock, key, err)
 		}
 	}
 	facts.Freeze()

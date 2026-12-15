@@ -106,6 +106,7 @@ type graph struct {
 	Registry          map[string]string   `json:",omitempty"`
 	ToolchainPackages map[string][]string `json:",omitempty"`
 	Metadata          map[string]string   `json:",omitempty"`
+	ExtensionFacts    map[string]string   `json:",omitempty"` // extension ID -> digest of its lockfile facts
 	Packages          map[string]string   // empty digest means a checked non-package directory
 	Modules           map[string]string
 	Globs             []globRecord
@@ -562,7 +563,7 @@ func analyze(targets []string, store cache.Store, stats *Stats, opts Options) (g
 	if err != nil {
 		return graph{}, err
 	}
-	keyParts := []string{"graph-v123", runtime.GOOS, runtime.GOARCH, version, opts.Mode, opts.Command, os.Getenv("FAZEL_SCRIPT_SHELL"), ignoreDigest}
+	keyParts := []string{"graph-v124", runtime.GOOS, runtime.GOARCH, version, opts.Mode, opts.Command, os.Getenv("FAZEL_SCRIPT_SHELL"), ignoreDigest}
 	// Worktrees often build identical labels with different SDK versions.
 	// Keep their analysis records side by side rather than overwriting the
 	// last graph whenever a checkout changes the root module.

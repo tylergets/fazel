@@ -1834,6 +1834,52 @@ tools = module_extension(implementation=_impl)`, tc.deps, tc.dev)})
 	}
 }
 
+func TestExtensionFactsCache(t *testing.T) {
+	s := setup(t)
+	t.Setenv("USE_BAZEL_VERSION", "9.3.3")
+	remote := httptest.NewServer(cache.Store{Dir: t.TempDir()}.Handler())
+	defer remote.Close()
+	dir := t.TempDir()
+	writeWorkspace(t, dir, map[string]string{
+		"MODULE.bazel": `module(name="demo")
+tools = use_extension("//:ext.bzl", "tools")
+use_repo(tools, "data")`,
+		"BUILD": `genrule(name="result", srcs=["@data//:value"], outs=["copy"], cmd="cat $(SRCS) > $@")`,
+		"ext.bzl": `def _repo(ctx):
+    ctx.file("BUILD", 'exports_files(["value"])')
+    ctx.file("value", ctx.attr.value)
+repo = repository_rule(implementation=_repo, attrs={"value":attr.string()})
+def _impl(ctx):
+    value = ctx.facts.get("version", "empty")
+    if value == "read":
+        value = ctx.read(Label("//:MODULE.bazel.lock"))
+    repo(name="data", value=value)
+tools = module_extension(implementation=_impl)`,
+	})
+	// Each worker can only reuse graphs and results from the HTTP cache.
+	build := func(lock, want string, hit bool) {
+		t.Helper()
+		if lock != "" {
+			writeWorkspace(t, dir, map[string]string{"MODULE.bazel.lock": lock})
+		}
+		st := s.build(t, dir, t.TempDir(), "--remote-cache="+remote.URL, "--remote-upload", "//:result")
+		got, err := os.ReadFile(filepath.Join(dir, "fazel-bin/copy"))
+		if err != nil || string(got) != want || st.Hit != hit || hit && (st.Evaluations != 0 || st.Restored != 1) {
+			t.Fatalf("want %q, hit=%v; got %q: %+v %v", want, hit, got, st, err)
+		}
+	}
+	build("", "empty", false)
+	build(`{"facts":{"//:other.bzl%tools":{"version":"unused"}}}`, "empty", true)
+	const locked = `{"facts":{"//:ext.bzl%tools":{"version":"locked"}}}`
+	build(locked, "locked", false)
+	build(`{"facts":{}}`, "empty", true)
+	build(locked, "locked", true)
+	for _, n := range []int{1, 2} {
+		lock := fmt.Sprintf(`{"facts":{"//:ext.bzl%%tools":{"version":"read"}},"other":%d}`, n)
+		build(lock, lock, false)
+	}
+}
+
 // A remote graph hit must reconstruct the generated sources for hashing.
 // Both transitive module tags and the generator are analysis inputs.
 func TestExtensionCache(t *testing.T) {
