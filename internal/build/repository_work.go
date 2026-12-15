@@ -180,7 +180,7 @@ func (w *repoWork) downloadAndExtract(_ *starlark.Thread, fn *starlark.Builtin, 
 		w.files = nil
 		w.archive = src
 	} else {
-		if output == "" || len(w.archive.Files) != 0 {
+		if output == "" || len(w.archive.Files) != 0 || len(w.archive.Deleted) != 0 {
 			return nil, fmt.Errorf("additional archives require a new output directory before file writes")
 		}
 		w.archive.Additional = append(w.archive.Additional, src)

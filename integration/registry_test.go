@@ -901,6 +901,12 @@ def _unpack(ctx):
     if not src.exists or ctx.read(src) != "from archive\n":
         fail("missing primary archive")
     ctx.download_and_extract(url="https://example.invalid/sample.tar", output="sdk/extra", sha256=ctx.attr.digest)
+    ctx.file("sdk/extra/scratch", "temporary")
+    if not ctx.delete(ctx.path("sdk/extra")) or ctx.delete("sdk/extra"):
+        fail("incorrect delete result")
+    ctx.file("sdk/extra/data", "replaced\n", executable=False)
+    if ctx.path("sdk/extra/scratch").exists or ctx.path("sdk/extra/alias").exists:
+        fail("stale files after delete")
     ctx.symlink(src, "bin/nested/data")
     ctx.file("BUILD", 'exports_files(["bin/nested/data", "sdk/extra/data", "receipt", "sdk/lib/generated", "mirror/tool"])')
     ctx.template("receipt", ctx.path(Label("//:receipt.in")), {

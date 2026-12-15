@@ -20,7 +20,7 @@ import (
 	"fazel/internal/cache"
 )
 
-// Preserve only public npm tarball, Node.js and GitHub release URLs in recipes. Never send
+// Preserve only public npm tarball, SDK and GitHub release URLs in recipes. Never send
 // repository headers, credentials or private registry URLs to another worker.
 var npmTarball = regexp.MustCompile(`^https://registry\.npmjs\.org/(@[a-zA-Z0-9._~-]+/)?[a-zA-Z0-9._~-]+/-/[a-zA-Z0-9._+~-]+\.tgz$`)
 
@@ -37,11 +37,19 @@ const nodeDist = `^https://nodejs\.org/dist/(v[0-9]+\.[0-9]+\.[0-9]+)/`
 
 var nodeArchive = regexp.MustCompile(nodeDist + `node-(v[0-9]+\.[0-9]+\.[0-9]+)-[a-z0-9-]+\.(tar\.xz|tar\.gz|zip)$`)
 
+// rules_go supplies the archive name and SHA-256 from extension facts or
+// the Go release index. Only SDK archives on the official distribution host
+// can be fetched directly, including on a worker restoring a cached recipe.
+var goArchive = regexp.MustCompile(`^https://dl\.google\.com/go/go[0-9]+\.[0-9]+(\.[0-9]+|(beta|rc)[0-9]+)?\.[a-z0-9]+-[a-z0-9]+\.(tar\.gz|zip)$`)
+
 func releaseURL(raw string) string {
 	if githubAsset.MatchString(raw) && validPath(strings.TrimPrefix(raw, "https://github.com/")) {
 		return raw
 	}
 	if m := nodeArchive.FindStringSubmatch(raw); m != nil && m[1] == m[2] {
+		return raw
+	}
+	if goArchive.MatchString(raw) {
 		return raw
 	}
 	return ""
@@ -180,6 +188,8 @@ func (c repositoryCache) downloadPath(pin *downloadedFile) (string, error) {
 	kind := "github-release"
 	if strings.HasPrefix(pin.Release, "https://nodejs.org/") {
 		kind = "node-release"
+	} else if strings.HasPrefix(pin.Release, "https://dl.google.com/go/") {
+		kind = "go-release"
 	}
 	key := cache.Key(kind, []string{algorithm.String(), expected})
 	source, err := c.fetch(&registryClient, "releases", key, pin.File, pin.Release, algorithm, want)

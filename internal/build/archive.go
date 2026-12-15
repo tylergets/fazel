@@ -37,6 +37,7 @@ type archiveSource struct {
 	Overlay              map[string][]byte   `json:",omitempty"`
 	Output               string              `json:",omitempty"`
 	Additional           []*archiveSource    `json:",omitempty"`
+	Deleted              []string            `json:",omitempty"`
 	Files                map[string]repoFile `json:",omitempty"`
 	Override             *overridePatches    `json:",omitempty"`
 }
@@ -338,7 +339,7 @@ func (r *repository) populate(temp string, c repositoryCache) error {
 		}
 	}
 	// Bazel's http_archive downloads the registry overlays before patching.
-	if len(src.Overlay) != 0 || len(src.Files) != 0 {
+	if len(src.Overlay) != 0 || len(src.Files) != 0 || len(src.Deleted) != 0 {
 		root, err := os.OpenRoot(temp)
 		if err != nil {
 			return err
@@ -349,6 +350,16 @@ func (r *repository) populate(temp string, c repositoryCache) error {
 				return err
 			}
 			if err := root.WriteFile(name, data, 0644); err != nil {
+				return err
+			}
+		}
+		// Deletes apply to the extracted tree. Writes made before a delete
+		// have already been removed from Files; later writes recreate it.
+		for _, name := range src.Deleted {
+			if !validPath(name) {
+				return fmt.Errorf("invalid repository deletion %q", name)
+			}
+			if err := root.RemoveAll(name); err != nil {
 				return err
 			}
 		}
@@ -419,9 +430,9 @@ func (r *repository) populate(temp string, c repositoryCache) error {
 // recipe is still self-contained for a worker without that snapshot.
 func (r *repository) unpackPrimary(dest string, c repositoryCache) (err error) {
 	src := r.Archive
-	if (len(src.Files) != 0 || len(src.Additional) != 0) && len(src.Patches) == 0 && src.Override == nil && len(src.Overlay) == 0 {
+	if (len(src.Files) != 0 || len(src.Additional) != 0 || len(src.Deleted) != 0) && len(src.Patches) == 0 && src.Override == nil && len(src.Overlay) == 0 {
 		base := *src
-		base.Files, base.Additional = nil, nil
+		base.Files, base.Additional, base.Deleted = nil, nil, nil
 		snapshot := repository{Archive: &base}
 		if snapshot.archiveReady(c.store.Dir) {
 			if c.progress != nil {

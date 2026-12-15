@@ -1047,7 +1047,8 @@ label needs them.
 Fazel checks the read-only distdir and shared local cache first. It downloads
 missing pinned module archives from the HTTPS URLs in the local registry's
 `source.json` files, public npm tarballs from `https://registry.npmjs.org`,
-versioned Node.js distributions from `https://nodejs.org/dist/` and pinned
+versioned Node.js distributions from `https://nodejs.org/dist/`,
+Go SDK archives from `https://dl.google.com/go/` and pinned
 GitHub release assets used by `http_file`, `http_jar`, `http_archive`,
 `repository_ctx.download` or `repository_ctx.download_and_extract`.
 Two releases can share a filename such as `copy_directory-linux_amd64`.
