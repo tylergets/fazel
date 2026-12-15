@@ -120,8 +120,9 @@ func (repos repositories) restore(c repositoryCache) error {
 	for _, repo := range repos {
 		if src := repo.Archive; src != nil {
 			if repo.archiveReady(c.store.Dir) {
-				// Revalidate the actual file on an existing worker.
-				repo.Deferred = nil
+				// The pin, not the worker's extracted copy, determines the
+				// action key. Keep deferred digests here too: stageSource
+				// verifies the actual bytes on the first action miss.
 				continue
 			}
 			if repo.Deferred != nil {

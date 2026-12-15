@@ -78,7 +78,8 @@ load("@bazel_tools//tools/build_defs/repo:http.bzl", "http_archive")
 http_archive(name="assets", urls=["https://example.invalid/%s"], strip_prefix="pkg", sha256="%x",
     patches=["//:version.patch"])`, archive, digest),
 			"version.patch": "--- .bazelversion\n+++ .bazelversion\n@@ -1 +1 @@\n-7.7.1\n+7.7.2\n",
-			"BUILD":         `genrule(name="read",srcs=["@assets//:files"],outs=["result"],cmd="cat $(SRCS) > $@")`,
+			"suffix":        "",
+			"BUILD":         `genrule(name="read",srcs=["@assets//:files","suffix"],outs=["result"],cmd="cat $(SRCS) > $@")`,
 		})
 		return dir
 	}
@@ -108,6 +109,28 @@ http_archive(name="assets", urls=["https://example.invalid/%s"], strip_prefix="p
 	dir := checkout(sum)
 	s.build(t, dir, local, "//:read")
 	compareProducts(t, want, p.products(t, filepath.Join(dir, "fazel-bin")))
+	// A damaged extraction must never become a new source of truth. An
+	// action hit needs no staged input, but a real miss must verify it.
+	versions, err := filepath.Glob(filepath.Join(local, "repositories/*/.bazelversion"))
+	if err != nil || len(versions) != 1 {
+		t.Fatalf("expected one published archive: %v %v", versions, err)
+	}
+	if err := os.Chmod(versions[0], 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(versions[0], []byte("changed\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if st := s.build(t, dir, local, "//:read"); !st.Hit || st.Restored != 1 {
+		t.Fatalf("pinned action no longer reusable: %+v", st)
+	}
+	compareProducts(t, want, p.products(t, filepath.Join(dir, "fazel-bin")))
+	writeWorkspace(t, dir, map[string]string{"suffix": "edited\n"})
+	cmd := exec.CommandContext(t.Context(), s.binary, "build", "--cache-dir="+local, "//:read")
+	cmd.Dir = dir
+	if log, err := cmd.CombinedOutput(); err == nil || !bytes.Contains(log, []byte(".bazelversion changed during the build")) {
+		t.Fatalf("expected staged archive verification failure: %v %s", err, log)
+	}
 
 	// An intact tar end marker and a matching archive digest must not
 	// hide a corrupt gzip trailer, even when decompressing ahead of tar.
