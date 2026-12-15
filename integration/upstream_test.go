@@ -142,6 +142,9 @@ func (p project) actions() int {
 }
 
 func (p project) buildArgs() []string {
+	if p.src == conversionProject.src {
+		return append([]string{"--features=-supports_start_end_lib"}, p.targets...)
+	}
 	if p.name == tarProject.name {
 		return append([]string{"--repository_disable_download"}, p.targets...)
 	}
@@ -420,7 +423,7 @@ func TestUpstream(t *testing.T) {
 	s := setup(t)
 	t.Setenv("USE_BAZEL_VERSION", "7.6.0")
 	t.Setenv("MY_SHELL_BIN_PATH", os.Getenv("BAZEL_SH"))
-	projects := append(slices.Clone(upstreamProjects), registryProject, generatorProject, providersProject, loggingProject, runtimeProject, variablesProject, filtersProject, wrappersProject, sqliteProject, transitionsProject, jsProject, javaProject, starlarkProject, protoProject, glopProject, cpsatProject)
+	projects := append(slices.Clone(upstreamProjects), conversionProject, registryProject, generatorProject, providersProject, loggingProject, runtimeProject, variablesProject, filtersProject, wrappersProject, sqliteProject, transitionsProject, jsProject, javaProject, starlarkProject, protoProject, glopProject, cpsatProject)
 	for _, p := range append(projects, extensionProjects...) {
 		t.Run(p.name, func(t *testing.T) {
 			oracle := p.checkout(t)
@@ -439,6 +442,10 @@ func TestUpstream(t *testing.T) {
 					continue
 				}
 				switch p.src {
+				case conversionProject.src:
+					checkConversion(t, ref)
+					checkConversion(t, filepath.Join(dir, "fazel-bin"))
+					s.checkConversionCache(t, cacheDir, want)
 				case jsProject.src:
 					var want []byte
 					for i, name := range []string{"checks", "empty"} {

@@ -4,6 +4,7 @@
   inputs.re2 = { url = "github:google/re2/2022-06-01"; flake = false; };
   inputs.re2Modules = { url = "github:google/re2/2023-09-01"; flake = false; };
   inputs.brotli = { url = "github:google/brotli/v1.1.0"; flake = false; };
+  inputs.doubleConversion = { url = "github:google/double-conversion/v3.3.0"; flake = false; };
   inputs.flatbuffers = { url = "github:google/flatbuffers/v1.11.0"; flake = false; };
   inputs.ortools = { url = "github:google/or-tools/v9.11"; flake = false; };
   inputs.skylib = { url = "github:bazelbuild/bazel-skylib/1.4.2"; flake = false; };
@@ -13,7 +14,7 @@
   inputs.generators = { url = "github:bazelbuild/examples/b3cd1925b9623075a53a45cb82fc4df045d64275"; flake = false; };
   inputs.registry = { url = "github:bazelbuild/bazel-central-registry/52258e339a068ee1afc4e65d6ef4a8303c8a55d9"; flake = false; };
 
-  outputs = { nixpkgs, re2, re2Modules, brotli, flatbuffers, ortools, skylib, bazelSrc, rulesNode, examples, generators, registry, ... }:
+  outputs = { nixpkgs, re2, re2Modules, brotli, doubleConversion, flatbuffers, ortools, skylib, bazelSrc, rulesNode, examples, generators, registry, ... }:
     let
       system = "x86_64-linux";
       pkgs = import nixpkgs { inherit system; };
@@ -252,6 +253,7 @@
           done
         '';
         BROTLI_SRC = "${brotli}";
+        DOUBLE_CONVERSION_SRC = "${doubleConversion}";
         FLATBUFFERS_SRC = packageTree "flatbuffers-generator" flatbuffers [ "BUILD" "build_defs.bzl" "include" "src" "tests" "grpc" ];
         SKYLIB_SRC = packageTree "skylib-rules" skylib [ "lib" "rules" "tests" ];
         BAZEL_SRC = packageTree "bazel-runfiles" bazelSrc [ "tools/cpp/runfiles" ];

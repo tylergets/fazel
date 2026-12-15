@@ -188,6 +188,7 @@ type configCondition struct {
 type flagMatch struct{ key, value string }
 
 type loader struct {
+	disabled    ccFeatures
 	configured  bool // may resolve providers referenced by config_setting
 	ruleNames   map[*starlark.Builtin]string
 	repoCode    string
@@ -374,6 +375,7 @@ func (a *analyzer) evaluate(pkg, filename string, data []byte) (map[string]*rule
 			return nil, nil, fmt.Errorf("%s: %w in %s", filename, errForwardCondition, pending[0].fn.Name())
 		}
 	}
+	a.files[pkg].disabled = p.disabled
 	return p.rules, p.conditions, nil
 }
 
@@ -838,8 +840,12 @@ func (p *loader) unpackNative(r *rule, kwargs []starlark.Tuple) error {
 			return err
 		}
 	}
-	if err := checkFeatures(features, r.cc); err != nil {
+	enabled, disabled, err := parseFeatures(features)
+	if err != nil {
 		return err
+	}
+	if r.cc != nil {
+		r.cc.enabled, r.cc.disabled = enabled, disabled
 	}
 	if linkshared != nil && linkshared.Truth() {
 		r.selectErr = fmt.Errorf("linkshared is unsupported")
@@ -859,23 +865,6 @@ func (p *loader) unpackNative(r *rule, kwargs []starlark.Tuple) error {
 		}
 		if len(r.outs) == 0 || r.cmd == "" || (r.executable && len(r.outs) != 1) {
 			return fmt.Errorf("invalid genrule %s: check cmd and outs", r.name)
-		}
-	}
-	return nil
-}
-
-func checkFeatures(features []string, cc *ccAttrs) error {
-	for _, feature := range features {
-		if cc != nil && feature == "-default_link_libs" {
-			cc.noDefaultLibs = true
-			continue
-		}
-		// Bazel's local GCC toolchain does not enable Clang header modules
-		// or layering checks, even when a package requests them.
-		switch strings.TrimPrefix(feature, "-") {
-		case "layering_check", "parse_headers", "header_modules":
-		default:
-			return fmt.Errorf("unsupported feature %q", feature)
 		}
 	}
 	return nil
@@ -1020,7 +1009,9 @@ func (p *loader) builtin(thread *starlark.Thread, fn *starlark.Builtin, args sta
 		if err := unpack("default_visibility?", &p.visibility, "default_testonly?", &testonly, "default_applicable_licenses?", &licenses, "features?", &features); err != nil {
 			return nil, err
 		}
-		return starlark.None, checkFeatures(features, nil)
+		_, disabled, err := parseFeatures(features)
+		p.disabled = disabled
+		return starlark.None, err
 	case "package_name":
 		_, pkg := splitRepository(p.pkg)
 		return starlark.String(pkg), unpack()

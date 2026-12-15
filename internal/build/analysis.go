@@ -115,6 +115,7 @@ type graph struct {
 }
 
 type packageFile struct {
+	disabled     ccFeatures
 	conditions   map[string]configCondition
 	loading      bool
 	name, digest string
@@ -143,13 +144,6 @@ func (t target) manifest() runfileManifest {
 // Starlark rules can define separate actions for default and optional
 // outputs. Walk only the requested producers, once per action.
 func (a *analyzer) materialize(t target) []string {
-	if t.cc != nil {
-		if len(a.producers) != 0 {
-			a.materializeFiles(t.cc.objects)
-		}
-		a.graph.Actions = append(a.graph.Actions, t.cc.outputs...)
-		t.cc.outputs = nil
-	}
 	if t.defaults != nil {
 		t.files = t.defaults.appendNames(nil)
 	}
@@ -541,6 +535,9 @@ func analyze(targets []string, store cache.Store, stats *Stats, opts Options) (g
 	}
 	if len(opts.Cxxopts) > 0 {
 		keyParts = append(keyParts, cache.Key("cxxopt", opts.Cxxopts))
+	}
+	if opts.disabled != 0 {
+		keyParts = append(keyParts, cache.Key("disabled-cc-features", opts.disabled))
 	}
 	for _, l := range roots {
 		f, err := a.lookup(l.pkg)
@@ -1106,6 +1103,10 @@ func (a *analyzer) genruleAction(act action, deferred bool) error {
 		a.graph.Actions = append(a.graph.Actions, act)
 		return nil
 	}
+	return a.deferAction(act)
+}
+
+func (a *analyzer) deferAction(act action) error {
 	if a.producers == nil {
 		a.producers = make(map[string]*action)
 	}

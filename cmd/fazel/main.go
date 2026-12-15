@@ -76,6 +76,7 @@ func run(args []string) error {
 	flags.IntVar(&opts.Jobs, "j", runtime.GOMAXPROCS(0), "maximum concurrent actions")
 	flags.StringVar(&opts.Mode, "compilation_mode", "fastbuild", "fastbuild, opt or dbg")
 	flags.StringVar(&opts.Mode, "c", "fastbuild", "fastbuild, opt or dbg")
+	flags.Func("features", "Request or disable a toolchain `FEATURE` (repeatable)", opts.AddFeature)
 	flags.Func("cxxopt", "Pass an `OPTION` to C++ compilations (repeatable)", func(value string) error {
 		opts.Cxxopts = append(opts.Cxxopts, value)
 		return nil

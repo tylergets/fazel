@@ -557,7 +557,7 @@ func (p *loader) defineRule(thread *starlark.Thread, _ *starlark.Builtin, args s
 		}
 		if len(environments) > 0 || !compatible(execConstraints) || !compatible(r.execConstraints) || !p.a.targetCompatible(p.pkg, r.targetConstraints) {
 			r.selectErr = fmt.Errorf("incompatible rule constraints")
-		} else if err := checkFeatures(features, nil); err != nil {
+		} else if _, _, err := parseFeatures(features); err != nil {
 			r.selectErr = err
 		}
 		// Target-scoped settings start from their declaration defaults in

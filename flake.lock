@@ -34,6 +34,23 @@
         "type": "github"
       }
     },
+    "doubleConversion": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1684412437,
+        "narHash": "sha256-DkMoHHoHwV4p40IINEqEPzKsCa0LHrJAFw2Yftw7zHo=",
+        "owner": "google",
+        "repo": "double-conversion",
+        "rev": "4f7a25d8ced8c7cf6eee6fd09d6788eaa23c9afe",
+        "type": "github"
+      },
+      "original": {
+        "owner": "google",
+        "ref": "v3.3.0",
+        "repo": "double-conversion",
+        "type": "github"
+      }
+    },
     "examples": {
       "flake": false,
       "locked": {
@@ -173,6 +190,7 @@
       "inputs": {
         "bazelSrc": "bazelSrc",
         "brotli": "brotli",
+        "doubleConversion": "doubleConversion",
         "examples": "examples",
         "flatbuffers": "flatbuffers",
         "generators": "generators",

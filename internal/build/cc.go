@@ -68,8 +68,50 @@ func sortCompiles(compiles []compileTask, jobs int) {
 	}
 }
 
+// These features are enabled by default on the pinned Linux GCC toolchain.
+type ccFeatures uint8
+
+const (
+	defaultCompileFlags ccFeatures = 1 << iota
+	defaultLinkLibs
+	supportsStartEndLib
+)
+
+func parseFeatures(features []string) (enabled, disabled ccFeatures, err error) {
+	for _, feature := range features {
+		name, off := strings.CutPrefix(feature, "-")
+		var bit ccFeatures
+		switch name {
+		case "default_compile_flags":
+			bit = defaultCompileFlags
+		case "default_link_libs":
+			bit = defaultLinkLibs
+		case "supports_start_end_lib":
+			bit = supportsStartEndLib
+		case "layering_check", "parse_headers", "header_modules":
+			continue // unavailable on the local GCC toolchain
+		default:
+			return 0, 0, fmt.Errorf("unsupported feature %q", feature)
+		}
+		if off {
+			disabled |= bit
+		} else {
+			enabled |= bit
+		}
+	}
+	return enabled, disabled, nil
+}
+
+// AddFeature applies one --features argument. Command-line exclusions
+// take precedence even over an explicit request on the target.
+func (o *Options) AddFeature(feature string) error {
+	_, disabled, err := parseFeatures([]string{feature})
+	o.disabled |= disabled
+	return err
+}
+
 type ccAttrs struct {
-	noDefaultLibs                                                bool
+	enabled, disabled                                            ccFeatures
 	textual                                                      stringList
 	alwayslink                                                   starlark.Value
 	hdrs, deps, copts, linkopts, includes, defines, localDefines stringList
@@ -87,12 +129,13 @@ func (c *ccAttrs) params() []any {
 // Keep the dependency DAG rather than copying the full link closure into
 // every library. Consumers propagate only compilation inputs, not sources.
 type ccInfo struct {
-	alwayslink, noDefaultLibs         bool
+	alwayslink                        bool
+	disabled                          ccFeatures
+	archive                           string
 	virtual                           map[string]string
 	headers, flags, objects, linkopts []string
 	srcHeaders, exportFlags           []string
 	deps                              []*ccInfo
-	outputs                           []action
 }
 
 // Keep direct inputs on each library, even if it compiles its own sources.
@@ -148,7 +191,8 @@ func (c *ccInfo) linkOrder() []*ccInfo {
 func (a *analyzer) compile(l label, r *rule, srcs, hdrs, runtimeFiles []string, deps []*ccInfo) (target, error) {
 	binPrefix := a.binPrefix()
 	opts := r.cc
-	info := &ccInfo{headers: hdrs, linkopts: opts.linkopts, noDefaultLibs: opts.noDefaultLibs, deps: deps}
+	disabled := a.files[l.pkg].disabled&^opts.enabled | opts.disabled | a.opts.disabled
+	info := &ccInfo{headers: hdrs, linkopts: opts.linkopts, disabled: disabled, deps: deps}
 	info.alwayslink = opts.alwayslink != nil && bool(opts.alwayslink.Truth())
 	var roots rootLinks
 	repo, _ := splitRepository(l.pkg)
@@ -214,15 +258,18 @@ func (a *analyzer) compile(l label, r *rule, srcs, hdrs, runtimeFiles []string, 
 			stem += ".pic"
 		}
 		obj := binPrefix + path.Join(l.pkg, "_objs", l.name, stem+".o")
-		args := []string{"gcc", "-U_FORTIFY_SOURCE", "-fstack-protector", "-Wall", "-Wunused-but-set-parameter", "-Wno-free-nonheap-object", "-fno-omit-frame-pointer"}
-		switch a.opts.Mode {
-		case "opt":
-			args = append(args, "-g0", "-O2", "-D_FORTIFY_SOURCE=1", "-DNDEBUG", "-ffunction-sections", "-fdata-sections")
-		case "dbg":
-			args = append(args, "-g")
-		}
-		if ext := path.Ext(src); ext != ".c" && ext != ".s" && ext != ".S" {
-			args = append(args, "-std=c++14")
+		args := []string{"gcc"}
+		if disabled&defaultCompileFlags == 0 {
+			args = append(args, "-U_FORTIFY_SOURCE", "-fstack-protector", "-Wall", "-Wunused-but-set-parameter", "-Wno-free-nonheap-object", "-fno-omit-frame-pointer")
+			switch a.opts.Mode {
+			case "opt":
+				args = append(args, "-g0", "-O2", "-D_FORTIFY_SOURCE=1", "-DNDEBUG", "-ffunction-sections", "-fdata-sections")
+			case "dbg":
+				args = append(args, "-g")
+			}
+			if ext := path.Ext(src); ext != ".c" && ext != ".s" && ext != ".S" {
+				args = append(args, "-std=c++14")
+			}
 		}
 		args = append(args, "-frandom-seed="+obj)
 		if pic {
@@ -270,16 +317,19 @@ func (a *analyzer) compile(l label, r *rule, srcs, hdrs, runtimeFiles []string, 
 		t := target{cc: info, runfiles: unique(runtimeFiles), roots: roots}
 		if len(info.objects) > 0 {
 			base := binPrefix + path.Join(l.pkg, "lib"+l.name)
-			archive := func(name string, objects []string) {
+			archive := func(name string, objects []string) error {
 				t.files = append(t.files, name)
 				args := append([]string{"ar", "rcsD", name}, objects...)
-				info.outputs = append(info.outputs, action{Inputs: objects, Outputs: []string{name}, Args: args})
+				return a.deferAction(action{Inputs: objects, Outputs: []string{name}, Args: args})
 			}
 			suffix := ".a"
 			if info.alwayslink {
 				suffix = ".lo"
 			}
-			archive(base+suffix, info.objects)
+			info.archive = base + suffix
+			if err := archive(info.archive, info.objects); err != nil {
+				return target{}, err
+			}
 			// Optimized executables use non-PIC objects. Only compile a
 			// second variant if the standalone library is requested.
 			pic := *info
@@ -287,15 +337,21 @@ func (a *analyzer) compile(l label, r *rule, srcs, hdrs, runtimeFiles []string, 
 				pic.objects = nil
 				for i, src := range sources {
 					build := compileObject(i, src, true)
-					info.outputs = append(info.outputs, build)
+					if err := a.deferAction(build); err != nil {
+						return target{}, err
+					}
 					pic.objects = append(pic.objects, build.Outputs[0])
 				}
-				archive(base+".pic"+suffix, pic.objects)
+				if err := archive(base+".pic"+suffix, pic.objects); err != nil {
+					return target{}, err
+				}
 			}
 			if opts.linkstatic == nil || !opts.linkstatic.Truth() {
 				shared := base + ".so"
 				t.files = append(t.files, shared)
-				info.outputs = append(info.outputs, a.link(shared, &pic, true))
+				if err := a.deferAction(a.link(shared, &pic, true)); err != nil {
+					return target{}, err
+				}
 			}
 		}
 		return t, nil
@@ -332,6 +388,17 @@ func (a *analyzer) link(bin string, info *ccInfo, shared bool) action {
 		if len(dep.objects) == 0 {
 			continue
 		}
+		// The consuming link selects archives or object groups, irrespective
+		// of the feature requests on the libraries themselves.
+		if info.disabled&supportsStartEndLib != 0 {
+			objects = append(objects, dep.archive)
+			if dep.alwayslink {
+				args = append(args, "-Wl,-whole-archive", dep.archive, "-Wl,-no-whole-archive")
+			} else {
+				args = append(args, dep.archive)
+			}
+			continue
+		}
 		objects = append(objects, dep.objects...)
 		if dep.alwayslink {
 			args = append(args, dep.objects...)
@@ -345,7 +412,7 @@ func (a *analyzer) link(bin string, info *ccInfo, shared bool) action {
 	for _, dep := range order {
 		args = append(args, dep.linkopts...)
 	}
-	if !info.noDefaultLibs {
+	if info.disabled&defaultLinkLibs == 0 {
 		args = append(args, "-Wl,--push-state,-as-needed", "-lstdc++", "-Wl,--pop-state", "-Wl,--push-state,-as-needed", "-lm", "-Wl,--pop-state")
 	}
 	return action{Inputs: objects, Outputs: []string{bin}, Args: args}
