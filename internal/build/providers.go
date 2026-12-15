@@ -820,6 +820,7 @@ func (a *analyzer) aspectProviders(l label, child target, scope aspectScope) (*a
 		return nil, err
 	}
 	actions := ruleActions{analyzer: a, owner: l}
+	thread := a.thread(l.String())
 	ctx := &ruleContext{
 		rule: underlying, actions: &actions,
 		fragments: def.fragments,
@@ -834,12 +835,12 @@ func (a *analyzer) aspectProviders(l label, child target, scope aspectScope) (*a
 			defPkg: def.defPkg, toolchains: def.toolchains, groups: def.groups, deferred: def.defaults,
 			values: starlark.StringDict{}, inputs: map[string]inputAttr{},
 		}}
-		if _, err := a.configureContext(l, params, ctx); err != nil {
+		if _, err := a.configureContext(thread, l, params, ctx); err != nil {
 			return nil, err
 		}
 		value.attrs, value.configuredFiles = params.custom.values, ctx.configuredFiles
 	}
-	result, err := starlark.Call(a.thread(l.String()), def.impl, starlark.Tuple{dep, ctx}, nil)
+	result, err := starlark.Call(thread, def.impl, starlark.Tuple{dep, ctx}, nil)
 	if err != nil {
 		return nil, err
 	}

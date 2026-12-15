@@ -1233,7 +1233,7 @@ func (in *inputAttr) configuredDict(branches []branch, deps []starlark.Value, sp
 
 // Rules and aspects resolve their own attribute edges in the same way.
 // Return the data labels used for location expansion in executable args.
-func (a *analyzer) configureContext(l label, r *rule, ctx *ruleContext) ([]label, error) {
+func (a *analyzer) configureContext(thread *starlark.Thread, l label, r *rule, ctx *ruleContext) ([]label, error) {
 	c := r.custom
 	if len(c.deferred) != 0 {
 		pkg := a.files[l.pkg]
@@ -1438,12 +1438,12 @@ func (a *analyzer) configureContext(l label, r *rule, ctx *ruleContext) ([]label
 		}
 	}
 	c.values.Freeze()
-	toolchains, err := a.resolveToolchains(c.defPkg, c.toolchains, actions)
+	toolchains, err := a.resolveToolchains(thread, c.defPkg, c.toolchains, actions)
 	if err != nil {
 		return nil, err
 	}
 	ctx.files, ctx.toolchains = filesByAttr, toolchains
-	if err := a.resolveExecGroups(c.defPkg, c.groups, actions); err != nil {
+	if err := a.resolveExecGroups(thread, c.defPkg, c.groups, actions); err != nil {
 		return nil, err
 	}
 	ctx.attr, ctx.file, ctx.executable = record("attr", c.values), record("file", inputs), record("executable", executables)
@@ -1478,7 +1478,8 @@ func (a *analyzer) resolveCustom(l label, r *rule) (target, error) {
 		fragments: c.fragments, features: a.featureRequests(l.pkg, c.features),
 		actions: &ruleActions{analyzer: a, owner: l},
 	}
-	dataLabels, err := a.configureContext(l, r, ctx)
+	thread := a.thread(l.String())
+	dataLabels, err := a.configureContext(thread, l, r, ctx)
 	if err != nil {
 		return target{}, err
 	}
@@ -1486,7 +1487,7 @@ func (a *analyzer) resolveCustom(l label, r *rule) (target, error) {
 	for _, name := range r.outs {
 		t.files = append(t.files, a.binPrefix()+path.Join(l.pkg, name))
 	}
-	result, err := starlark.Call(a.thread(l.String()), c.impl, starlark.Tuple{ctx}, nil)
+	result, err := starlark.Call(thread, c.impl, starlark.Tuple{ctx}, nil)
 	if err != nil {
 		return target{}, err
 	}

@@ -225,7 +225,7 @@ func hasExecGroup(groups *starlark.Dict, name string) bool {
 	return ok
 }
 
-func (a *analyzer) resolveExecGroups(pkg string, groups execGroups, actions *ruleActions) error {
+func (a *analyzer) resolveExecGroups(thread *starlark.Thread, pkg string, groups execGroups, actions *ruleActions) error {
 	if groups.declared == nil {
 		return nil
 	}
@@ -235,7 +235,7 @@ func (a *analyzer) resolveExecGroups(pkg string, groups execGroups, actions *rul
 		if !compatible(group.constraints) {
 			return fmt.Errorf("execution group %s has incompatible rule constraints", name)
 		}
-		tools, err := a.resolveToolchains(pkg, group.types, actions)
+		tools, err := a.resolveToolchains(thread, pkg, group.types, actions)
 		if err != nil {
 			return fmt.Errorf("execution group %s: %w", name, err)
 		}
@@ -285,9 +285,10 @@ var emptyDict = func() *starlark.Dict {
 // (for example, a native launcher when the rule selected a shell script).
 // Defer loading its toolchain repositories until the rule indexes the map.
 type toolchainContext struct {
-	a     *analyzer
-	pkg   string
-	types *starlark.Dict
+	a      *analyzer
+	thread *starlark.Thread
+	pkg    string
+	types  *starlark.Dict
 }
 
 func (*toolchainContext) String() string       { return "<toolchain_context>" }
@@ -298,16 +299,22 @@ func (*toolchainContext) Hash() (uint32, error) {
 	return 0, fmt.Errorf("unhashable: toolchain_context")
 }
 func (c *toolchainContext) Get(key starlark.Value) (starlark.Value, bool, error) {
-	v, ok, err := c.types.Get(key)
-	// A rule can declare a Label but index ctx.toolchains by the apparent
-	// string spelling in its own repository (e.g. rules_js package stores).
-	if text, isString := starlark.AsString(key); !ok && err == nil && isString {
-		l, parseErr := c.a.parseLabelMode(c.pkg, text, true)
-		if parseErr != nil {
-			return nil, false, parseErr
+	// A helper such as rules_go's go_context indexes the map using its
+	// own apparent names, which may differ from the rule's declarations.
+	if text, isString := starlark.AsString(key); isString {
+		pkg := c.pkg
+		if c.thread.CallStackDepth() > 0 {
+			if from, ok := c.a.modulePkgs[c.thread.CallFrame(0).Pos.Filename()]; ok {
+				pkg = from
+			}
 		}
-		v, ok, err = c.types.Get(labelValue{l})
+		l, err := c.a.parseLabelMode(pkg, text, true)
+		if err != nil {
+			return nil, false, err
+		}
+		key = labelValue{l}
 	}
+	v, ok, err := c.types.Get(key)
 	if !ok || err != nil {
 		return nil, ok, err
 	}
@@ -318,7 +325,7 @@ func (c *toolchainContext) Get(key starlark.Value) (starlark.Value, bool, error)
 	return t.info, true, err
 }
 
-func (a *analyzer) resolveToolchains(pkg string, types toolchainRequirements, actions *ruleActions) (starlark.Value, error) {
+func (a *analyzer) resolveToolchains(thread *starlark.Thread, pkg string, types toolchainRequirements, actions *ruleActions) (starlark.Value, error) {
 	if len(types) == 0 {
 		return emptyDict, nil
 	}
@@ -361,15 +368,12 @@ func (a *analyzer) resolveToolchains(pkg string, types toolchainRequirements, ac
 				return nil, err
 			}
 		}
-		if err := result.SetKey(req.name, value); err != nil {
-			return nil, err
-		}
-		if err := result.SetKey(labelValue{want}, value); err != nil {
+		if err := result.SetKey(value, value); err != nil {
 			return nil, err
 		}
 	}
 	result.Freeze()
-	return &toolchainContext{a, pkg, result}, nil
+	return &toolchainContext{a, thread, pkg, result}, nil
 }
 
 // A compatibility alias can be declared by one module while another
