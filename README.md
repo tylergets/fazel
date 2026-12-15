@@ -840,6 +840,13 @@ files matched Bazel after each build.
 To reproduce at `8ef65fc`, set `FAZEL_BENCHMARK_BASELINE` to the absolute
 path of a binary from `fe71e74` and run `BenchmarkMemory` below.
 
+The same benchmark now measures a second unchanged build and an edit to
+the final command. In 13 alternating rounds against `21f613c` on Linux
+with Btrfs, the first warm build still took 37 ms to verify all 256 MiB.
+Reusing those digests cut the next build from 32.95 to 6.70 ms. The edit
+restored 128 intermediates and reran one action in 84.00 ms, down from
+97.40 ms. All 129 products matched Bazel on each of the 130 timed builds.
+
 With 256 MiB of **source inputs** instead, parallel hashing and bounded
 buffering reduced median cold time from 519 ms to 265 ms and unchanged
 rebuild time from 276 ms to 29 ms. Warm peak RSS fell from 266 MiB to
@@ -1101,9 +1108,15 @@ threshold. For large single-file downloads, the client verifies the cache
 record and writes the output in one pass. This reduced median
 [fresh-worker latency](benchmarks/FRESH_WORKER_BENCHMARKS.md) for
 double-conversion from 84.51 to 64.60 ms. An existing file can stay
-in place if its mode, size and checksum match. The HTTP server accepts
-records up to 4 GiB including the checksum, verifies uploads as they arrive
-and publishes them atomically. Cache format `v3` hashes the payload first
+in place if its mode, size and checksum match. For files of at least
+1 MiB, Linux workers remember the verified digest locally. Reuse requires
+the same action checksum and matching device, inode, size, mtime and
+ctime for both the output and the cache record. A downstream action
+can stage a private copy with a reflink when the filesystem supports it.
+
+The HTTP server accepts records up to 4 GiB including the checksum,
+verifies uploads as they arrive and publishes them atomically. Cache
+format `v3` hashes the payload first
 and appends the lookup key to the same hash state. Upgrade the server and
 clients together. Older entries remain on disk but won't hit.
 

@@ -62,7 +62,7 @@ func (w *repoWork) archiveEntry(name string, entry fs.DirEntry) (string, error) 
 	if !info.Mode().IsRegular() {
 		return "", fmt.Errorf("unsupported archive entry %q", name)
 	}
-	if stamp := archiveDigestKey(name, info); stamp != "" {
+	if stamp := cache.FileIdentity(name, info); stamp != "" {
 		return stamp, nil
 	}
 	digest, err := streamDigest(path.Join(w.root.Name(), name), nil)

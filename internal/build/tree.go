@@ -77,7 +77,7 @@ func (e *executor) restoreMixed(a *action, files [][]byte, key string, store cac
 		if !ok || e.files[name].digest != string(files[i]) {
 			for _, pending := range trees[:next] {
 				out := e.files[pending.name]
-				out.digest, out.treeKey, out.data = "", "", nil
+				out.digest, out.restoreKey, out.data = "", "", nil
 			}
 			return false, nil
 		}
@@ -300,7 +300,7 @@ func (e *executor) treeStamp(dir, key string) string {
 	if err != nil || !record.Mode().IsRegular() || record.Size() < cache.StreamThreshold {
 		return ""
 	}
-	id := archiveDigestKey(key, record)
+	id := cache.FileIdentity(key, record)
 	if id == "" {
 		return ""
 	}
@@ -322,7 +322,7 @@ func (e *executor) treeStamp(dir, key string) string {
 		if info.Mode() != 0555 && info.Mode() != os.ModeDir|0755 {
 			return fs.ErrInvalid
 		}
-		ids = append(ids, archiveDigestKey(name, info))
+		ids = append(ids, cache.FileIdentity(name, info))
 		return nil
 	})
 	if err != nil {
@@ -341,7 +341,7 @@ func (e *executor) reuseTree(name, key string) bool {
 		return false
 	}
 	out := e.files[name]
-	out.mode, out.digest, out.treeKey = os.ModeDir|0555, string(digest), key
+	out.mode, out.digest, out.restoreKey = os.ModeDir|0555, string(digest), key
 	return true
 }
 
@@ -370,7 +370,7 @@ func (e *executor) restoreTree(t *pendingTree, key string, store cache.Store) (b
 	}
 	out.mode = os.ModeDir | 0555
 	if data == nil {
-		out.treeKey, t.key = key, key
+		out.restoreKey, t.key = key, key
 		return true, nil
 	}
 	if len(out.producer.children) > 0 {

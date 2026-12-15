@@ -144,7 +144,7 @@ func (e *executor) execute(ctx context.Context, a *action, stageJobs int) (bool,
 		if e.local && !a.Directory && len(a.Outputs) == 1 {
 			name := a.Outputs[0]
 			out := e.files[name]
-			dest = &cache.Output{Path: e.outputPath(name), Mode: out.mode}
+			dest = &cache.Output{Path: e.outputPath(name), Mode: out.mode, Memo: &e.outputMemo}
 			if len(out.producer.children) != 0 {
 				dest.Digest = &out.digest
 			}
@@ -159,6 +159,9 @@ func (e *executor) execute(ctx context.Context, a *action, stageJobs int) (bool,
 			}
 		} else if data, ok := store.GetOutput(key, dest); ok {
 			if data == nil {
+				if dest != nil {
+					e.files[a.Outputs[0]].restoreKey = dest.Identity
+				}
 				return true, nil // streamed directly to the output path
 			}
 			if files := decodeOutputs(data, len(a.Outputs)); files != nil {
@@ -431,12 +434,12 @@ func (e *executor) stageInput(dir, name string, seen map[string]bool) error {
 			if err := os.Mkdir(p, 0755); err != nil {
 				return err
 			}
-			if in.treeKey != "" {
+			if in.restoreKey != "" {
 				// Only a downstream miss needs a private staged copy. Verify
 				// the actual payload rather than trusting a writable checkout.
 				var digest string
 				dest := cache.Output{Digest: &digest, Unpack: func(src io.Reader) error { return unpackTree(p, src) }}
-				data, ok := (cache.Store{Dir: e.store.Dir}).GetOutput(in.treeKey, &dest)
+				data, ok := (cache.Store{Dir: e.store.Dir}).GetOutput(in.restoreKey, &dest)
 				if !ok || digest != in.digest {
 					return fmt.Errorf("%s changed during the build", name)
 				}

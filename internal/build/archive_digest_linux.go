@@ -2,36 +2,32 @@ package build
 
 import (
 	"os"
-	"syscall"
 
 	"fazel/internal/cache"
 	"golang.org/x/sys/unix"
 )
 
-func archiveDigestKey(name string, info os.FileInfo) string {
-	stat, ok := info.Sys().(*syscall.Stat_t)
-	if !ok {
-		return ""
-	}
-	return cache.Key("archive-member", []any{name, stat.Dev, stat.Ino, stat.Size, stat.Mtim, stat.Ctim})
-}
-
-// Clone only a locally verified archive member. FICLONE snapshots the
+// Clone only locally verified inputs or outputs. FICLONE snapshots the
 // open file atomically; checking that same descriptor on both sides ties
 // the private copy to the digest used in the action key. Unlike a hard
-// link, a tool writing its input cannot change the shared repository.
-func cloneArchiveMember(f, out *os.File, memoDir string) (string, error) {
+// link, a tool writing its input cannot change the original file.
+func cloneVerified(f, out *os.File, memoDir string, in *artifact) (string, error) {
 	before, err := f.Stat()
 	if err != nil || !before.Mode().IsRegular() {
 		return "", err
 	}
-	key, digest := archiveMemo(f.Name(), before, memoDir)
+	var key, digest string
+	if memoDir != "" {
+		key, digest = archiveMemo(f.Name(), before, memoDir)
+	} else if cache.FileIdentity(f.Name(), before) == in.restoreKey {
+		key, digest = in.restoreKey, in.digest
+	}
 	if digest == "" {
 		return "", nil
 	}
 	if unix.IoctlFileClone(int(out.Fd()), int(f.Fd())) == nil {
 		after, err := f.Stat()
-		if err == nil && archiveDigestKey(f.Name(), after) == key {
+		if err == nil && cache.FileIdentity(f.Name(), after) == key {
 			return digest, nil
 		}
 	}

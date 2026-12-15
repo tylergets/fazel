@@ -48,13 +48,13 @@ type Stats struct {
 }
 
 type artifact struct {
-	data     []byte
-	treeKey  string
-	mode     os.FileMode
-	digest   string
-	producer *task
-	stage    sync.Once
-	stageErr error
+	data       []byte
+	restoreKey string // tree cache record or verified regular-file identity
+	mode       os.FileMode
+	digest     string
+	producer   *task
+	stage      sync.Once
+	stageErr   error
 }
 
 type task struct {
@@ -68,6 +68,7 @@ type executor struct {
 	repos       repositories
 	repoLinks   map[string]string
 	store       cache.Store
+	outputMemo  cache.OutputMemo
 	progress    Progress
 	messages    map[string]string
 	files       map[string]*artifact
@@ -156,6 +157,7 @@ func Run(targets []string, store cache.Store, opts Options) (Stats, error) {
 	if err := e.schedule(g.Actions, opts.Jobs, &stats); err != nil {
 		return stats, err
 	}
+	e.outputMemo.Save(store.Dir)
 	for dest, src := range g.Mirrors {
 		in := e.files[src]
 		rel, ok := relativeFile(dest, e.binPrefix)

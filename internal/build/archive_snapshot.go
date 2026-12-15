@@ -170,7 +170,7 @@ func (p *tarPrefetch) start(root *os.Root, name string) {
 	}
 	final := path.Join(p.final, name)
 	if info, err := f.Stat(); err == nil {
-		p.key = archiveDigestKey(final, info)
+		p.key = cache.FileIdentity(final, info)
 	}
 	if p.key == "" {
 		f.Close()
@@ -181,7 +181,7 @@ func (p *tarPrefetch) start(root *os.Root, name string) {
 		defer close(p.done)
 		defer f.Close()
 		digest, err := copyDigest(f, nil)
-		if after, statErr := f.Stat(); err == nil && statErr == nil && archiveDigestKey(final, after) == p.key {
+		if after, statErr := f.Stat(); err == nil && statErr == nil && cache.FileIdentity(final, after) == p.key {
 			p.digest = digest
 		}
 	}()

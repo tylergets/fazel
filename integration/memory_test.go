@@ -46,9 +46,24 @@ genrule(name="check", srcs=[":data"], outs=["digest"], cmd="sha256sum $< > $@")`
 	}
 	compareProducts(t, want, p.products(t, filepath.Join(dir, "fazel-bin")))
 	reader.Close()
-	// Size, mode and path still match. Check the bytes before reusing a
-	// previously published file, including when the consumer is a hit.
+	// Verify the existing output, then consume it again on a downstream
+	// action miss. The private staged copy must be independent of the output.
+	if st := s.build(t, dir, local, "//:check"); !st.Hit || st.Restored != 2 {
+		t.Fatalf("warm checkout: %+v", st)
+	}
+	writeWorkspace(t, dir, map[string]string{"BUILD": `genrule(name="data", outs=["blob"], cmd="head -c 68157440 /dev/zero > $@; echo end >> $@")
+genrule(name="check", srcs=[":data"], outs=["digest"], cmd="sha256sum $< > $@; chmod u+w $<; echo changed > $<")`})
+	if st := s.build(t, dir, local, "//:check"); st.Restored != 1 || st.Executed != 1 {
+		t.Fatalf("consumer edit: %+v", st)
+	}
+	compareProducts(t, want, p.products(t, filepath.Join(dir, "fazel-bin")))
+	// Keep size, mode and mtime unchanged. The consumer is a cache hit,
+	// but the published intermediate must still be repaired.
 	blob := filepath.Join(dir, "fazel-bin/blob")
+	before, err := os.Stat(blob)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := os.Chmod(blob, 0755); err != nil {
 		t.Fatal(err)
 	}
@@ -61,6 +76,9 @@ genrule(name="check", srcs=[":data"], outs=["digest"], cmd="sha256sum $< > $@")`
 		t.Fatal(err, closeErr)
 	}
 	if err := os.Chmod(blob, 0555); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(blob, before.ModTime(), before.ModTime()); err != nil {
 		t.Fatal(err)
 	}
 	st = s.build(t, dir, local, "//:check")
@@ -128,11 +146,20 @@ func benchmarkBuild(b *testing.B, p project, populate func(string)) {
 		b.Helper()
 		dir, disk := b.TempDir(), b.TempDir()
 		populate(dir)
-		for _, tier := range []string{"cold", "warm", "fresh"} {
+		tiers := []string{"cold", "warm", "fresh"}
+		if p.name == "BenchmarkMemory" {
+			tiers = []string{"cold", "warm", "repeat", "edit", "fresh"}
+		}
+		for _, tier := range tiers {
 			workspace := dir
 			if tier == "fresh" {
 				workspace = b.TempDir()
 				populate(workspace)
+			}
+			if tier == "edit" {
+				// Force the final action to consume all 256 MiB again, without
+				// changing the expected contents of the index.
+				editArchiveSource(b, filepath.Join(dir, "BUILD"), "wc -c $(SRCS)", "LC_ALL=C wc -c $(SRCS)")
 			}
 			args := append([]string{"build", "--stats", "--cache-dir=" + disk, "--jobs=8"}, p.buildArgs()...)
 			cmd := exec.CommandContext(b.Context(), tool.binary, args...)
@@ -142,7 +169,11 @@ func benchmarkBuild(b *testing.B, p project, populate func(string)) {
 			elapsed := time.Since(start)
 			var st stats
 			warm := tier != "cold"
-			if err != nil || json.Unmarshal(log, &st) != nil || st.Hit != warm || st.Restored != p.expectedHits(warm) || st.Executed+st.Restored != p.actions() {
+			hits := p.expectedHits(warm)
+			if tier == "edit" {
+				hits--
+			}
+			if err != nil || json.Unmarshal(log, &st) != nil || st.Hit != (warm && tier != "edit") || st.Restored != hits || st.Executed+st.Restored != p.actions() {
 				b.Fatalf("%s: %v: %s", tier, err, log)
 			}
 			tier = tool.prefix + tier

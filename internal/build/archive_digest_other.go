@@ -4,6 +4,4 @@ package build
 
 import "os"
 
-func archiveDigestKey(string, os.FileInfo) string { return "" }
-
-func cloneArchiveMember(*os.File, *os.File, string) (string, error) { return "", nil }
+func cloneVerified(*os.File, *os.File, string, *artifact) (string, error) { return "", nil }

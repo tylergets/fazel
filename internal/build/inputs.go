@@ -205,7 +205,7 @@ func repositoryDirectory(src, dest, memoDir string) (string, error) {
 			if info.Size() > smallSource {
 				memo = memoDir
 			}
-			item.Digest, err = stageFile(source, filepath.Join(dest, name), item.Mode, memo)
+			item.Digest, err = stageFile(source, filepath.Join(dest, name), item.Mode, memo, nil)
 		}
 		entries = append(entries, item)
 		return err
@@ -223,7 +223,7 @@ func archiveMemo(name string, info os.FileInfo, memoDir string) (key, digest str
 	if memoDir == "" || info.Size() <= smallSource {
 		return "", ""
 	}
-	key = archiveDigestKey(name, info)
+	key = cache.FileIdentity(name, info)
 	if key != "" {
 		if data, ok := (cache.Store{Dir: memoDir}).Get(key); ok && len(data) == 2*sha256.Size {
 			digest = string(data)
@@ -239,7 +239,7 @@ func fileDigest(name string, info os.FileInfo, memoDir string) (string, error) {
 	}
 	digest, err := streamDigest(name, nil)
 	if err == nil && key != "" {
-		if after, statErr := os.Stat(name); statErr == nil && archiveDigestKey(name, after) == key {
+		if after, statErr := os.Stat(name); statErr == nil && cache.FileIdentity(name, after) == key {
 			cache.Store{Dir: memoDir}.Put(key, []byte(digest))
 		}
 	}
@@ -250,7 +250,7 @@ func fileDigest(name string, info os.FileInfo, memoDir string) (string, error) {
 // Check the bytes actually staged, so a concurrent edit cannot poison the
 // action cache under the digest computed during the input phase.
 func (in *artifact) stageVerified(src, dest, memoDir string) error {
-	digest, err := stageFile(src, dest, in.mode, memoDir)
+	digest, err := stageFile(src, dest, in.mode, memoDir, in)
 	if err != nil {
 		return err
 	}
@@ -260,7 +260,7 @@ func (in *artifact) stageVerified(src, dest, memoDir string) error {
 	return nil
 }
 
-func stageFile(src, dest string, mode os.FileMode, memoDir string) (string, error) {
+func stageFile(src, dest string, mode os.FileMode, memoDir string, in *artifact) (string, error) {
 	f, err := os.Open(src)
 	if err != nil {
 		return "", err
@@ -271,8 +271,8 @@ func stageFile(src, dest string, mode os.FileMode, memoDir string) (string, erro
 		return "", err
 	}
 	var digest string
-	if memoDir != "" {
-		digest, err = cloneArchiveMember(f, out, memoDir)
+	if memoDir != "" || in != nil && in.restoreKey != "" {
+		digest, err = cloneVerified(f, out, memoDir, in)
 	}
 	if digest == "" && err == nil {
 		digest, err = copyDigest(f, out)

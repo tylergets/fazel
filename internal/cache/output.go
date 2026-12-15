@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"hash"
 	"io"
 	"os"
@@ -19,6 +20,52 @@ type Output struct {
 	Mode   os.FileMode
 	Digest *string
 	Unpack func(io.Reader) error
+	Memo   *OutputMemo
+	// Set only for an existing file verified in place. A downstream miss
+	// can clone that file if the same identity still holds.
+	Identity string
+}
+
+// OutputMemo batches a build's local verification stamps in one record.
+// A concurrent build may replace this hint: a missing entry just rehashes
+// the artifact. Only keep stamps used in the last build that changed it.
+type OutputMemo struct {
+	mu          sync.Mutex
+	key         string
+	known, next map[string]string
+}
+
+func (m *OutputMemo) lookup(local Store, stamp string) string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.next == nil {
+		m.next = make(map[string]string)
+		if cwd, err := os.Getwd(); err == nil {
+			m.key = Key("published-files", cwd)
+			if data, ok := local.Get(m.key); ok {
+				_ = json.Unmarshal(data, &m.known)
+			}
+		}
+	}
+	if digest := m.known[stamp]; len(digest) == 2*sha256.Size {
+		m.next[stamp] = digest
+		return digest
+	}
+	return ""
+}
+
+// Save is called after all output workers have finished.
+func (m *OutputMemo) Save(dir string) {
+	if m.key == "" {
+		return
+	}
+	for stamp, digest := range m.next {
+		if m.known[stamp] != digest {
+			data, _ := json.Marshal(m.next)
+			Store{Dir: dir}.Put(m.key, data)
+			return
+		}
+	}
 }
 
 func (s Store) local(key string, dest *Output) ([]byte, bool) {
@@ -34,7 +81,7 @@ func (s Store) local(key string, dest *Output) ([]byte, bool) {
 	// Even medium-sized objects benefit from computing the intermediate
 	// digest and record checksum together when restoring a local build.
 	if dest != nil && dest.Path != "" && info.Size()-sha256.Size >= 64<<10 {
-		return nil, dest.restore(f, key, info.Size()-sha256.Size)
+		return nil, dest.restore(f, key, info, Store{Dir: s.Dir})
 	}
 	if dest != nil && dest.Unpack != nil && info.Size()-sha256.Size >= StreamThreshold {
 		var want [sha256.Size]byte
@@ -82,7 +129,8 @@ func transfer(src *os.File, dst io.Writer, key string, digest *string) ([]byte, 
 	return bindKey(h, key, digest), nil
 }
 
-func (out Output) restore(f *os.File, key string, size int64) bool {
+func (out *Output) restore(f *os.File, key string, record os.FileInfo, local Store) bool {
+	size := record.Size() - sha256.Size
 	var want [sha256.Size]byte
 	if _, err := io.ReadFull(f, want[:]); err != nil {
 		return false
@@ -90,10 +138,39 @@ func (out Output) restore(f *os.File, key string, size int64) bool {
 	// The existing output can supply the payload itself. Check its bytes
 	// against the key-bound digest instead of reading two copies into RAM.
 	if info, err := os.Lstat(out.Path); err == nil && info.Mode() == out.Mode && info.Size() == size {
+		var id, stamp string
+		if out.Memo != nil && size >= StreamThreshold {
+			id = FileIdentity(out.Path, info)
+			if id != "" {
+				// Invalidate the memo if either the output or the action
+				// record changed. Never read these identities from HTTP.
+				stamp = Key("published-file", []string{id, FileIdentity(key, record), hex.EncodeToString(want[:])})
+				if digest := out.Memo.lookup(local, stamp); digest != "" {
+					if out.Digest != nil {
+						*out.Digest = digest
+					}
+					out.Identity = id
+					return true
+				}
+			}
+		}
 		if previous, err := os.Open(out.Path); err == nil {
-			sum, err := transfer(previous, nil, key, out.Digest)
-			previous.Close()
+			defer previous.Close()
+			var digest string
+			sum, err := transfer(previous, nil, key, &digest)
 			if err == nil && bytes.Equal(sum, want[:]) {
+				if out.Digest != nil {
+					*out.Digest = digest
+				}
+				if stamp != "" {
+					// Stat the open file, not a concurrent publisher's replacement.
+					if after, err := previous.Stat(); err == nil && FileIdentity(out.Path, after) == id {
+						out.Memo.mu.Lock()
+						out.Memo.next[stamp] = digest
+						out.Memo.mu.Unlock()
+						out.Identity = id
+					}
+				}
 				return true
 			}
 		}
