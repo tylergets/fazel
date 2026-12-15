@@ -549,7 +549,7 @@ type resolver struct {
 // Bazel 9 uses '+' for module and extension repositories. The platforms
 // module keeps its unversioned name so it can be referenced by builtins.
 func (r *resolver) moduleRepo(name string) string {
-	if r.separator == "+" && name == "platforms" {
+	if name == "platforms" {
 		return name
 	}
 	return name + r.separator
@@ -828,6 +828,11 @@ func (r *resolver) resolveName(from, alias string, lazy bool) (string, error) {
 		return alias, nil
 	}
 	imp, ok := r.imports[from][alias]
+	// Bazel 7's legacy workspace makes @platforms visible to the root
+	// even without a direct bazel_dep. Bazel 9 requires an explicit import.
+	if !ok && from == "" && alias == "platforms" && r.separator == "~" {
+		imp, ok = repoImport{name: "platforms"}, true
+	}
 	if !ok {
 		return "", fmt.Errorf("unknown repository @%s", alias)
 	}

@@ -130,14 +130,24 @@ func (a *analyzer) platformConstraints(l label, seen map[label]bool) (map[label]
 }
 
 func (a *analyzer) targetMatches(pkg, text string) bool {
-	if a.platform == nil {
+	if a.platform == nil && strings.HasPrefix(text, "@platforms//") {
 		return platformMatches(text)
 	}
 	l, err := a.parseLabelMode(pkg, text, true)
-	if err != nil {
-		return false
-	}
+	return err == nil && a.targetHas(l)
+}
+
+func hostHas(l label) bool {
+	return l == (label{cpuConstraint.pkg, "x86_64"}) || l == (label{osConstraint.pkg, "linux"})
+}
+
+// After following an alias, the canonical label may not have an apparent
+// name in the consumer's repository. Compare it without mapping it again.
+func (a *analyzer) targetHas(l label) bool {
 	l = constraintLabel(l)
+	if a.platform == nil {
+		return hostHas(l)
+	}
 	for _, value := range a.platform {
 		if value == l {
 			return true

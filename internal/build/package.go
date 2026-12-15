@@ -1076,12 +1076,15 @@ func (p *loader) condition(l label) (bool, error) {
 // Resolve them in the declaring package, only when the condition is used.
 func (p *loader) matchConstraints(values []string) (bool, error) {
 	for _, text := range values {
-		if p.a.targetMatches(p.pkg, text) {
+		if p.a.platform == nil && platformMatches(text) {
 			continue
 		}
 		l, err := p.a.parseLabelMode(p.pkg, text, true)
 		if err != nil {
 			return false, err
+		}
+		if p.a.targetHas(l) {
+			continue
 		}
 		if match, err := p.matchCondition(l, true); err != nil || !match {
 			return false, err
@@ -1093,8 +1096,8 @@ func (p *loader) matchConstraints(values []string) (bool, error) {
 func (p *loader) matchCondition(l label, constraintOnly bool) (bool, error) {
 	var seen map[label]bool
 	for {
-		if repo, pkg := splitRepository(l.pkg); repo == "platforms" || repo == "platforms~" || repo == "platforms+" {
-			return p.a.targetMatches(p.pkg, "@platforms//"+pkg+":"+l.name), nil
+		if strings.HasPrefix(constraintLabel(l).pkg, "external/platforms/") {
+			return p.a.targetHas(l), nil
 		}
 		conditions, rules := p.conditions, p.rules
 		if l.pkg != p.pkg {

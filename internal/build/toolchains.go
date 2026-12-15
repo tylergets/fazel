@@ -570,14 +570,11 @@ candidate:
 			if err != nil {
 				return nil, err
 			}
-			if strings.HasPrefix(constraintLabel(dep).pkg, "external/platforms/") {
-				continue candidate
-			}
 			dep, err = a.followAliases(dep)
 			if err != nil {
 				return nil, err
 			}
-			if !platformMatches(labelValue{dep}.String()) {
+			if !hostHas(constraintLabel(dep)) {
 				continue candidate
 			}
 		}

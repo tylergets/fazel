@@ -197,7 +197,7 @@ func TestGoPlatformToolchains(t *testing.T) {
 		}
 		writeWorkspace(t, dir, map[string]string{
 			"MODULE.bazel": string(module) + `
-bazel_dep(name = "platforms", version = "1.1.0")
+bazel_dep(name = "platforms", version = "1.1.0", repo_name = "host_constraints")
 bazel_dep(name = "rules_go", version = "0.65.0", repo_name = "io_bazel_rules_go")
 bazel_dep(name = "rules_cc", version = "0.2.30")
 bazel_dep(name = "rules_shell", version = "0.10.0")
@@ -219,9 +219,9 @@ impl(name = "cross_arm")
 impl(name = "cross_intel")
 toolchain(name = "local", toolchain_type = ":kind", toolchain = ":host", use_target_platform_constraints = True)
 toolchain(name = "arm", toolchain_type = ":kind", toolchain = ":cross_arm",
-          exec_compatible_with = ["@platforms//cpu:x86_64"], target_compatible_with = ["@platforms//cpu:aarch64"])
+          exec_compatible_with = ["@host_constraints//cpu:x86_64"], target_compatible_with = ["@host_constraints//cpu:aarch64"])
 toolchain(name = "intel", toolchain_type = ":kind", toolchain = ":cross_intel",
-          exec_compatible_with = ["@platforms//cpu:x86_64"], target_compatible_with = ["@platforms//cpu:x86_64"])
+          exec_compatible_with = ["@host_constraints//cpu:x86_64"], target_compatible_with = ["@host_constraints//cpu:x86_64"])
 report(name = "generate", target_compatible_with = [":selected_cpu"], goarch = select({
     "@io_bazel_rules_go//go/platform:linux_amd64": "amd64",
     "@io_bazel_rules_go//go/platform:linux_arm64": "arm64",
@@ -231,14 +231,14 @@ platform_transition_filegroup(name = "amd64", target_platform = "@io_bazel_rules
 platform_transition_filegroup(name = "arm64", target_platform = "@io_bazel_rules_go//go/toolchain:linux_arm64", srcs = [":generate"])
 genrule(name = "compare", srcs = [":amd64", ":arm64", ":generate"], outs = ["combined"], cmd = "cat $(SRCS) > $@",
         target_compatible_with = [":selected_cpu"])
-alias(name = "only_arm", actual = "@platforms//cpu:aarch64")
+alias(name = "only_arm", actual = "@host_constraints//cpu:aarch64")
 report(name = "incompatible", target_compatible_with = [":only_arm"])
 config_setting(name = "fast", values = {"compilation_mode": "fastbuild"})
 alias(name = "flag_alias", actual = ":fast")
 filegroup(name = "invalid", target_compatible_with = [":flag_alias"])`,
 			"constraints/BUILD": `alias(name = "cpu", visibility = ["//visibility:public"], actual = select({
-    "@platforms//cpu:aarch64": "@platforms//cpu:aarch64",
-    "//conditions:default": "@platforms//cpu:x86_64",
+    "@host_constraints//cpu:aarch64": "@host_constraints//cpu:aarch64",
+    "//conditions:default": "@host_constraints//cpu:x86_64",
 }))`,
 		})
 		return dir
