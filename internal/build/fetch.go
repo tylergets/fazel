@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -148,9 +149,46 @@ func (c repositoryCache) registryArchive(src *archiveSource, refresh bool) (stri
 	return c.fetch(&registryClient, "registry", key, src.File, meta.URL, algorithm, want)
 }
 
+func (c repositoryCache) downloadPath(pin *downloadedFile) (string, error) {
+	if len(pin.Mirrors) == 0 {
+		return c.downloadOne(pin)
+	}
+	// A later origin can have a different local cache key (e.g. a Go
+	// SDK mirrored on GitHub). Try all local keys before any network I/O.
+	if !c.offline {
+		local := c
+		local.offline = true
+		if file, err := local.tryOrigins(pin); err == nil {
+			return file, nil
+		}
+	}
+	return c.tryOrigins(pin)
+}
+
+func (c repositoryCache) tryOrigins(pin *downloadedFile) (string, error) {
+	file, failures := c.downloadOne(pin)
+	if failures == nil {
+		return file, nil
+	}
+	for _, raw := range pin.Mirrors {
+		// Recipes can come from another worker. Recheck every URL here.
+		candidate := *pin
+		candidate.Release, candidate.NPM = releaseURL(raw), npmURL(raw)
+		if candidate.Release == "" && candidate.NPM == "" {
+			return "", fmt.Errorf("invalid download mirror for %s", pin.File)
+		}
+		file, err := c.downloadOne(&candidate)
+		if err == nil {
+			return file, nil
+		}
+		failures = errors.Join(failures, err)
+	}
+	return "", failures
+}
+
 // Different releases of a tool often have identical basenames. Treat a
 // distdir collision as a miss, never as permission to use the wrong bytes.
-func (c repositoryCache) downloadPath(pin *downloadedFile) (string, error) {
+func (c repositoryCache) downloadOne(pin *downloadedFile) (string, error) {
 	if pin.Release == "" {
 		return c.pinnedPath(pin.File, pin.NPM, pin.SHA256, pin.Integrity)
 	}

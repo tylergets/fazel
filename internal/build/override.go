@@ -53,15 +53,15 @@ func (r *resolver) pinModule(kind string, args starlark.Tuple, kwargs []starlark
 		return fmt.Errorf("multiple overrides for module %q", name)
 	}
 	if urls != nil {
-		raw, err := firstURL(urls)
+		sources, err := downloadURLs(urls)
 		if err != nil {
 			return err
 		}
-		o.archive, err = pinnedArchive(raw, digest, integrity, prefix, format)
+		o.archive, err = pinnedArchive(sources[0], digest, integrity, prefix, format)
 		if err != nil {
 			return fmt.Errorf("archive_override for %s: %w", name, err)
 		}
-		o.archive.Release = releaseURL(raw)
+		o.archive.NPM, o.archive.Release, o.archive.Mirrors = publicOrigins(o.archive.File, sources)
 	}
 	if o.registry != "" {
 		root, ok := strings.CutPrefix(o.registry, "file://")

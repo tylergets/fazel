@@ -249,7 +249,10 @@ use_repo(fmt, "google-java-format")
 jar = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_jar")
 jar(name = "custom", downloaded_file_name = "formatter.jar",
     integrity = "sha256-MwaLu9zhCZmC7BFx9eICiY6zXykZz0hhQeQ5/G46QgM=",
-    urls = ["https://example.invalid/google-java-format-1.17.0-all-deps.jar"])
+    urls = [
+        "https://example.invalid/google-java-format-1.17.0-all-deps.jar",
+        "https://github.com/google/google-java-format/releases/download/v1.17.0/google-java-format-1.17.0-all-deps.jar",
+    ])
 `,
 			"BUILD": `genrule(name = "formatters", srcs = ["@google-java-format//jar:file", "@custom//jar:file", "input"],
     outs = ["jars.txt"], cmd = "sha256sum $(SRCS) > $@")`,
@@ -292,7 +295,14 @@ jar(name = "custom", downloaded_file_name = "formatter.jar",
 			}
 		})
 		run(t, ref, os.Getenv("BAZEL_9"), args...)
-		if st := s.build(t, dir, worker, "--repository_disable_download", target); !st.Hit || st.Executed != 1 {
+		flags := []string{"--repository_disable_download", target}
+		if os.Getenv("FAZEL_TEST_NETWORK") == "1" {
+			// The fresh worker has only the remote graph. It must retain
+			// the public mirror to stage the custom JAR on an action miss.
+			omitDistFiles(t, "google-java-format-1.17.0-all-deps.jar", "")
+			flags = []string{target}
+		}
+		if st := s.build(t, dir, worker, flags...); !st.Hit || st.Executed != 1 {
 			t.Fatalf("first successful JAR use: %+v", st)
 		}
 		compareProducts(t, p.products(t, filepath.Join(ref, "bazel-bin")), p.products(t, filepath.Join(dir, "fazel-bin")))
@@ -1715,7 +1725,10 @@ archive_override(
     module_name="rules_fuzzing",
     integrity="sha256-CCdEIsQ4NBbfX5gpQ+QNWBQfdJwJAIu3gEQO7OaxE+Q=",
     strip_prefix="rules_fuzzing-0.5.3",
-    urls=["https://github.com/bazelbuild/rules_fuzzing/archive/v0.5.3.tar.gz"],
+    urls=[
+        "https://mirror.example.invalid/rules_fuzzing/v0.5.3.tar.gz",
+        "https://github.com/bazelbuild/rules_fuzzing/archive/v0.5.3.tar.gz",
+    ],
 )
 `
 	checkout := func(mod string) string {

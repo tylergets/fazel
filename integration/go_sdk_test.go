@@ -611,7 +611,7 @@ func TestGoSDKDownload(t *testing.T) {
 	if err := gz.Close(); err != nil {
 		t.Fatal(err)
 	}
-	var indexes, requests atomic.Int32
+	var indexes, mirrors, requests atomic.Int32
 	origin := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.Host + r.URL.RequestURI() {
 		case "go.dev/dl/?mode=json&include=all":
@@ -622,7 +622,13 @@ func TestGoSDKDownload(t *testing.T) {
 				return
 			}
 			fmt.Fprintf(w, `[{"version":"go1.27.4","files":[{"kind":"archive","os":"linux","arch":"amd64","filename":%q,"sha256":"%x"}]}]`, archive, sha256.Sum256(data.Bytes()))
+		case "github.com/example/sdk/releases/download/v1/" + archive:
+			mirrors.Add(1)
+			http.Error(w, "mirror unavailable", http.StatusServiceUnavailable)
 		case "dl.google.com/go/" + archive:
+			if mirrors.Load() != requests.Load()+1 {
+				t.Error("expected the SDK mirror before the official distribution")
+			}
 			if requests.Add(1) == 1 {
 				w.Write([]byte("corrupt"))
 				return
@@ -635,8 +641,12 @@ func TestGoSDKDownload(t *testing.T) {
 	}))
 	useGoOrigin(t, origin)
 
+	module := strings.Replace(goSDKModule, `version="1.27.4")`, `version="1.27.4", urls=[
+    "https://github.com/example/sdk/releases/download/v1/{}",
+    "https://dl.google.com/go/{}",
+])`, 1)
 	writeWorkspace(t, dir, map[string]string{
-		"MODULE.bazel": "module(name=\"demo\")\n" + goSDKModule + `bazel_dep(name="bazel_skylib", version="1.9.2")
+		"MODULE.bazel": "module(name=\"demo\")\n" + module + `bazel_dep(name="bazel_skylib", version="1.9.2")
 bazel_dep(name="supply-chain-go", version="0.0.7")`,
 		"runtime.bzl": `WASM = Label("@go_sdk//:lib/wasm/wasm_exec.js")`,
 		"BUILD": `load(":runtime.bzl", "WASM")
@@ -672,9 +682,19 @@ genrule(name="version", srcs=[WASM], outs=["version.txt"],
 		if err := run(); err != nil {
 			t.Fatal(err)
 		}
-		if got, err := os.ReadFile("fazel-bin/version.txt"); err != nil || string(got) != "1.27.4\nglobalThis.Go = class {};\n" || requests.Load() != 2 || indexes.Load() != 2 {
-			t.Fatalf("version=%q: %q (%v), %d index and %d SDK requests", version, got, err, indexes.Load(), requests.Load())
+		if got, err := os.ReadFile("fazel-bin/version.txt"); err != nil || string(got) != "1.27.4\nglobalThis.Go = class {};\n" || requests.Load() != 2 || indexes.Load() != 2 || mirrors.Load() != 2 {
+			t.Fatalf("version=%q: %q (%v), %d index, %d mirror and %d SDK requests", version, got, err, indexes.Load(), mirrors.Load(), requests.Load())
 		}
+	}
+	// An online worker should also find the cached fallback before
+	// contacting the unavailable mirror during a fresh analysis.
+	opts.DisableDownloads = false
+	if err := os.RemoveAll(filepath.Join(store.Dir, "repositories")); err != nil {
+		t.Fatal(err)
+	}
+	editArchiveSource(t, "BUILD", "genrule(", "# reload\ngenrule(")
+	if err := run(); err != nil || mirrors.Load() != 2 || requests.Load() != 2 {
+		t.Fatalf("cached fallback: %v, %d mirror and %d SDK requests", err, mirrors.Load(), requests.Load())
 	}
 }
 

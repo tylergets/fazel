@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"path"
+	"slices"
 	"strings"
 
 	"go.starlark.net/starlark"
@@ -19,8 +20,9 @@ import (
 
 type downloadedFile struct {
 	File, SHA256   string
-	NPM, Integrity string `json:",omitempty"`
-	Release        string `json:",omitempty"`
+	NPM, Integrity string   `json:",omitempty"`
+	Release        string   `json:",omitempty"`
+	Mirrors        []string `json:",omitempty"`
 }
 
 func offlineAuth(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
@@ -69,15 +71,32 @@ func downloadResult(digest, integrity string) starlark.Value {
 	return record("download_result", fields)
 }
 
-func firstURL(v starlark.Value) (string, error) {
+func downloadURLs(v starlark.Value) ([]string, error) {
 	if raw, ok := starlark.AsString(v); ok {
-		return raw, nil
+		return []string{raw}, nil
 	}
 	var urls stringList
 	if err := urls.Unpack(v); err != nil || len(urls) == 0 {
-		return "", fmt.Errorf("expected a URL or a nonempty list of URLs")
+		return nil, fmt.Errorf("expected a URL or a nonempty list of URLs")
 	}
-	return urls[0], nil
+	return urls, nil
+}
+
+// Bazel uses the first URL's basename for the distdir and archive format.
+// Promote the first supported URL to the primary origin. A private mirror
+// followed by a GitHub release then shares the direct release's cache keys.
+func publicOrigins(file string, urls []string) (npm, release string, mirrors []string) {
+	for _, raw := range urls {
+		if path.Base(raw) != file || raw == npm || raw == release {
+			continue
+		}
+		if npm == "" && release == "" {
+			npm, release = npmURL(raw), releaseURL(raw)
+		} else if (releaseURL(raw) != "" || npmURL(raw) != "") && !slices.Contains(mirrors, raw) {
+			mirrors = append(mirrors, raw)
+		}
+	}
+	return npm, release, mirrors
 }
 
 // rules_nodejs passes {url: {}} even when no credentials are configured.
@@ -97,7 +116,8 @@ func publicDownload(auth, headers *starlark.Dict) bool {
 
 // Resolve only pinned files. npm uses SHA-512 SRI;
 // also record a SHA-256 digest for local reconstruction and action keys.
-func (w *repoWork) pinnedDownload(raw, output, digest, integrity string, executable, public, block bool) (func() (starlark.Value, error), error) {
+func (w *repoWork) pinnedDownload(urls []string, output, digest, integrity string, executable, public, block bool) (func() (starlark.Value, error), error) {
+	raw := urls[0]
 	u, err := url.Parse(raw)
 	if err != nil {
 		return nil, fmt.Errorf("invalid download URL for %s", output)
@@ -114,9 +134,11 @@ func (w *repoWork) pinnedDownload(raw, output, digest, integrity string, executa
 			return nil, err
 		}
 	}
-	pin := &downloadedFile{File: filename, SHA256: digest, NPM: npmURL(raw)}
+	pin := &downloadedFile{File: filename, SHA256: digest}
 	if public {
-		pin.Release = releaseURL(raw)
+		pin.NPM, pin.Release, pin.Mirrors = publicOrigins(filename, urls)
+	} else {
+		pin.NPM = npmURL(raw)
 	}
 	if pin.NPM != "" || pin.Release != "" {
 		pin.Integrity = integrity

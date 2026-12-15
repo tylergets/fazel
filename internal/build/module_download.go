@@ -245,10 +245,11 @@ func (w *repoWork) download(_ *starlark.Thread, fn *starlark.Builtin, args starl
 		"auth?", &auth, "integrity?", &integrity, "headers?", &headers, "block?", &block); err != nil {
 		return nil, err
 	}
-	raw, err := firstURL(urls)
+	sources, err := downloadURLs(urls)
 	if err != nil {
 		return nil, err
 	}
+	raw := sources[0]
 	output, err := w.relativePath(target)
 	if err != nil {
 		return nil, err
@@ -259,7 +260,7 @@ func (w *repoWork) download(_ *starlark.Thread, fn *starlark.Builtin, args starl
 	// those pins for the same URLs. Share the URL cache across both calls.
 	mod := w.module && public && !executable && integrity == "" && goModURL(raw)
 	if !mod && (digest != "" || integrity != "") {
-		complete, err = w.pinnedDownload(raw, output, digest, integrity, executable, public, block)
+		complete, err = w.pinnedDownload(sources, output, digest, integrity, executable, public, block)
 		if err != nil {
 			return nil, err
 		}

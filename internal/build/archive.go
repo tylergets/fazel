@@ -29,12 +29,13 @@ import (
 
 type archiveSource struct {
 	File, SHA256, Prefix string
-	Integrity            string `json:",omitempty"`
-	NPM                  string `json:",omitempty"`
-	Release              string `json:",omitempty"`
-	RegistrySource       string `json:",omitempty"`
-	CanonicalID          string `json:",omitempty"`
-	Format               string `json:",omitempty"`
+	Integrity            string   `json:",omitempty"`
+	NPM                  string   `json:",omitempty"`
+	Release              string   `json:",omitempty"`
+	Mirrors              []string `json:",omitempty"`
+	RegistrySource       string   `json:",omitempty"`
+	CanonicalID          string   `json:",omitempty"`
+	Format               string   `json:",omitempty"`
 	PatchStrip           int
 	Patches              [][]byte            `json:",omitempty"`
 	Overlay              map[string][]byte   `json:",omitempty"`
@@ -112,15 +113,18 @@ func (r *resolver) httpArchive(namespace string) builtinFunc {
 		if _, exists := r.imports("")[name]; namespace == "" && exists {
 			return nil, fmt.Errorf("duplicate repository @%s", name)
 		}
-		if raw == "" && len(urls) > 0 {
-			raw = urls[0]
+		if raw != "" {
+			urls = append([]string{raw}, urls...)
 		}
-		source, err := pinnedArchive(raw, digest, integrity, prefix, format)
+		if len(urls) == 0 {
+			return nil, fmt.Errorf("http_archive @%s requires a URL", name)
+		}
+		source, err := pinnedArchive(urls[0], digest, integrity, prefix, format)
 		if err != nil {
 			return nil, err
 		}
 		source.CanonicalID = canonical
-		source.Release = releaseURL(raw)
+		source.NPM, source.Release, source.Mirrors = publicOrigins(source.File, urls)
 		full := namespace + name
 		if r.pending[full] != nil || r.a.graph.Repositories[full] != nil {
 			return nil, fmt.Errorf("duplicate repository @%s", name)
@@ -510,7 +514,7 @@ func (src *archiveSource) unpackAdditional(dir string, c repositoryCache) error 
 
 func (src *archiveSource) unpack(dest string, c repositoryCache, prefetch *tarPrefetch) error {
 	if src.RegistrySource == "" || src.NPM != "" {
-		file, err := c.downloadPath(&downloadedFile{File: src.File, Release: src.Release, NPM: src.NPM, SHA256: src.SHA256, Integrity: src.Integrity})
+		file, err := c.downloadPath(&downloadedFile{File: src.File, Release: src.Release, NPM: src.NPM, Mirrors: src.Mirrors, SHA256: src.SHA256, Integrity: src.Integrity})
 		if err != nil {
 			return err
 		}

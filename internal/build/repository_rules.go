@@ -88,10 +88,10 @@ filegroup(name="file", srcs=[%q])`, filename, filename)
 			r.imports("")[name] = repoImport{name: name}
 			r.scopes[name] = r.scopes[""]
 		}
-		npm, release := npmURL(urls[0]), releaseURL(urls[0])
+		npm, release, mirrors := publicOrigins(path.Base(u.Path), urls)
 		if pkg == "jar" || executable || filename != "downloaded" || npm != "" || release != "" {
 			// Keep unselected platforms lazy and never chmod the distdir.
-			file := repoFile{Download: &downloadedFile{File: path.Base(u.Path), SHA256: digest, NPM: npm, Release: release}}
+			file := repoFile{Download: &downloadedFile{File: path.Base(u.Path), SHA256: digest, NPM: npm, Release: release, Mirrors: mirrors}}
 			if executable {
 				file.Exec = 0111
 			}

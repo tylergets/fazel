@@ -1250,6 +1250,9 @@ Go SDK archives from `https://dl.google.com/go/` and pinned
 GitHub release assets and source archives (`.tar.gz` or `.zip`) used by
 `archive_override`, `http_file`, `http_jar`, `http_archive`,
 `repository_ctx.download` or `repository_ctx.download_and_extract`.
+For a list of pinned URLs, the first filename determines the distdir
+lookup. Fazel tries supported public URLs with that filename in order,
+including when the list starts with a private mirror.
 Two releases can share a filename such as `copy_directory-linux_amd64`.
 If the distdir has a different version, Fazel looks up the requested release
 by checksum and fetches it if needed. It verifies downloads before publishing
@@ -1293,8 +1296,8 @@ an edit. Bazel 9 mode also accepts includes in modules supplied by local
 paths or archive overrides and skips their `dev_dependency = True` includes.
 
 Only the root module's overrides apply. A pinned `archive_override`
-supplies the module for every direct and transitive request. Fazel uses
-the first URL, verifies the archive, applies `strip_prefix`, root patches
+supplies the module for every direct and transitive request. Fazel
+verifies the archive, applies `strip_prefix`, root patches
 and `patch_cmds`, then reads the resulting `MODULE.bazel` for dependencies.
 The [archive override test](integration/registry_test.go) uses upstream
 `rules_fuzzing` 0.5.3 to generate a template, `rules_shell` 0.10.0 to

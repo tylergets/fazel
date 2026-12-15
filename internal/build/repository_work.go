@@ -210,17 +210,17 @@ func (w *repoWork) downloadAndExtract(_ *starlark.Thread, fn *starlark.Builtin, 
 	if output != "" && !validPath(output) {
 		return nil, fmt.Errorf("invalid extraction path %q", output)
 	}
-	raw, err := firstURL(url)
+	urls, err := downloadURLs(url)
 	if err != nil {
 		return nil, err
 	}
-	src, err := pinnedArchive(raw, digest, integrity, prefix, format)
+	src, err := pinnedArchive(urls[0], digest, integrity, prefix, format)
 	if err != nil {
 		return nil, err
 	}
 	src.Output = output
 	if publicDownload(auth, headers) {
-		src.Release = releaseURL(raw)
+		src.NPM, src.Release, src.Mirrors = publicOrigins(src.File, urls)
 	}
 	// Separate extracted trees even when the basename and checksum match.
 	src.CanonicalID = canonical
