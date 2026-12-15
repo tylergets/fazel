@@ -133,7 +133,11 @@ func collect(t testing.TB, root string) map[string]artifact {
 func compare(t *testing.T, oracle, dir, pkg string) {
 	t.Helper()
 	want := collect(t, filepath.Join(oracle, pkg))
-	got := collect(t, filepath.Join(dir, "fazel-bin"))
+	bin, err := filepath.EvalSymlinks(filepath.Join(dir, "fazel-bin"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := collect(t, bin)
 	if len(want) == 0 {
 		t.Fatal("Bazel produced no artifacts")
 	}

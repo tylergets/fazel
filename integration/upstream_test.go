@@ -404,15 +404,17 @@ genrule(name="paths", outs=["paths.txt"], cmd="echo $(BINDIR) $(@D) $@ > $@")`,
 		"math.cc": `int square(int n) { return n*n; }`,
 		"main.cc": `int square(int); int main() { return square(3) != 9; }`,
 	}
-	for _, mode := range []string{"dbg", "opt"} {
+	dir := t.TempDir()
+	writeWorkspace(t, dir, files)
+	// The second build must not expose opt's separate non-PIC objects.
+	for _, mode := range []string{"opt", "dbg"} {
 		t.Run(mode, func(t *testing.T) {
 			p := project{name: mode, count: 6}
 			if mode == "opt" {
 				p.count += 2 // separate PIC object and archive
 			}
-			ref, dir := t.TempDir(), t.TempDir()
+			ref := t.TempDir()
 			writeWorkspace(t, ref, files)
-			writeWorkspace(t, dir, files)
 			root := s.bazel(t, ref, "--dynamic_mode=off", "-c", mode, "//:all")
 			s.build(t, dir, cache, "-c", mode, "//:all")
 			compareProducts(t, p.products(t, root), p.products(t, filepath.Join(dir, "fazel-bin")))

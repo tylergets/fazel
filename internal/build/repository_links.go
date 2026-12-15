@@ -20,6 +20,47 @@ func linkedRepository(output, target string) string {
 	return repo
 }
 
+// Migrate checkouts created before the mode-specific output directories.
+// Preserve unrelated outputs, including legacy repository-root links.
+func adoptBin() error {
+	const old = "fazel-bin"
+	const dst = "fazel-out/k8-fastbuild/bin"
+	const layout = "fazel-out/.layout/execroot/_main/bazel-out/main/bin"
+	info, err := os.Lstat(old)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		link, err := os.Readlink(old)
+		if err != nil {
+			return err
+		}
+		switch link {
+		case dst, "fazel-out/k8-dbg/bin", "fazel-out/k8-opt/bin":
+			return nil
+		case layout:
+			return exposeBin(dst, layout)
+		default:
+			return fmt.Errorf("unexpected output directory link %s -> %s", old, link)
+		}
+	}
+	if !info.IsDir() {
+		return fmt.Errorf("expected output directory at %s", old)
+	}
+	lock, err := os.Open(old)
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
+		return err
+	}
+	return exposeBin(old, dst)
+}
+
 // Only configurations with repository-root links need Bazel's physical
 // directory depth. Keep the conventional checkout paths as convenience
 // links, and keep the actual repository bytes in the shared local cache.
@@ -51,8 +92,8 @@ func (e *executor) prepareRepoLinks() error {
 			return err
 		}
 		public := filepath.Join("fazel-out", cfg, "bin")
-		if strings.HasPrefix(output, e.binPrefix) {
-			public, cfg = "fazel-bin", "main"
+		if cfg == "k8-fastbuild" {
+			cfg = "main" // preserve existing .layout trees
 		}
 		physical := filepath.Join(base, "execroot/_main/bazel-out", cfg, "bin")
 		if err := exposeBin(public, physical); err != nil {

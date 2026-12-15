@@ -127,7 +127,7 @@ func (g *graph) runPrograms(e *executor, opts Options) error {
 	}
 	if len(g.Programs) == 1 {
 		if opts.Progress != nil {
-			opts.Progress.Running(e.outputPath(g.Programs[0]))
+			opts.Progress.Running(e.displayPath(g.Programs[0]))
 		}
 		return run(g.Programs[0], os.Stdout, os.Stderr)
 	}
@@ -159,7 +159,7 @@ func (g *graph) runPrograms(e *executor, opts Options) error {
 		}
 		defer stderr.Close()
 		if opts.Progress != nil {
-			opts.Progress.Started(e.outputPath(g.Programs[i]))
+			opts.Progress.Started(e.displayPath(g.Programs[i]))
 		}
 		results[i] = run(g.Programs[i], stdout, stderr)
 		if opts.Progress != nil {
@@ -167,7 +167,7 @@ func (g *graph) runPrograms(e *executor, opts Options) error {
 			if results[i] != nil {
 				status = "Failed"
 			}
-			opts.Progress.Completed(e.outputPath(g.Programs[i]), status)
+			opts.Progress.Completed(e.displayPath(g.Programs[i]), status)
 		}
 		return nil
 	})

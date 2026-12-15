@@ -61,7 +61,7 @@ func (e *executor) prepareExecution() {
 		tools = os.Getenv("PATH")
 	}
 	e.pathEnv = "PATH=" + tools
-	_, err := os.Stat("fazel-bin")
+	_, err := os.Stat(e.outputPath(e.binPrefix))
 	e.existing = err == nil
 }
 

@@ -110,6 +110,9 @@ func Run(targets []string, store cache.Store, opts Options) (Stats, error) {
 	start = time.Now()
 	e := executor{store: store, local: opts.Strategy == "local", binPrefix: opts.binPrefix(), files: make(map[string]*artifact, len(g.Sources)+len(g.Actions))}
 	e.prepareExecution()
+	if err := adoptBin(); err != nil {
+		return stats, err
+	}
 	e.repos = g.Repositories
 	e.repoLinks = g.RepoLinks
 	if len(e.repoLinks) != 0 {
@@ -162,6 +165,15 @@ func Run(targets []string, store cache.Store, opts Options) (Stats, error) {
 			return stats, err
 		}
 	}
+	// Never publish through the convenience link: a concurrent build can
+	// select a different mode while we are restoring or staging outputs.
+	bin := e.outputPath(e.binPrefix)
+	if err := os.MkdirAll(bin, 0755); err != nil {
+		return stats, err
+	}
+	if err := publishSymlink(bin, "fazel-bin"); err != nil {
+		return stats, err
+	}
 	stats.ExecutionUS = time.Since(start).Microseconds()
 	stats.StagedInputs = e.staged.Load()
 	if opts.Command != "build" {
@@ -173,13 +185,15 @@ func Run(targets []string, store cache.Store, opts Options) (Stats, error) {
 	return stats, nil
 }
 
-// Only the requested configuration owns fazel-bin. A transition can build
-// the very same label in a second compilation mode during this request.
 func (e *executor) outputPath(name string) string {
+	return filepath.Join("fazel-out", strings.TrimPrefix(name, "bazel-out/"))
+}
+
+func (e *executor) displayPath(name string) string {
 	if rel, ok := strings.CutPrefix(name, e.binPrefix); ok {
 		return filepath.Join("fazel-bin", rel)
 	}
-	return filepath.Join("fazel-out", strings.TrimPrefix(name, "bazel-out/"))
+	return e.outputPath(name)
 }
 
 // Build edges in topological order. Only runnable actions occupy worker
@@ -326,7 +340,7 @@ func (e *executor) schedule(actions []action, jobs int, stats *Stats) error {
 				}
 				var output string
 				if progress != nil {
-					output = e.outputPath(t.a.Outputs[0])
+					output = e.displayPath(t.a.Outputs[0])
 					progress.Started(output)
 				}
 				hit, err := e.execute(ctx, t.a, slots)

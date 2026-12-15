@@ -866,9 +866,10 @@ Fazel splits quoted arguments and passes them before any arguments after `--`.
 `genrule.tools` and Starlark labels with `cfg = "exec"` build under
 `fazel-out/k8-opt-exec-ST-…/bin/`. Their dependencies use `opt` and omit
 target `--cxxopt` flags. Changing the target mode can reuse these cached
-tools. The default configuration goes under `fazel-bin/`. Transitioned
-outputs use `fazel-out/<configuration>/bin/` so different variants of the
-same library can coexist. `TestGoPlatformToolchains` compares toolchain
+tools. Each configuration has its own `fazel-out/<configuration>/bin/`.
+After a successful build, `fazel-bin` points to the requested configuration.
+Switching modes keeps the other modes' outputs available for reuse.
+`TestGoPlatformToolchains` compares toolchain
 selection, `BINDIR` and `TARGET_CPU` for the host and the `rules_go`
 `linux_amd64` and `linux_arm64` platforms against Bazel 9. The C++ toolchain
 only targets Linux x86-64.
