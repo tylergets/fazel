@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 
 	"go.starlark.net/starlark"
 	"go.starlark.net/starlarkstruct"
@@ -65,45 +66,66 @@ func (t target) hasProviders(required *starlark.List) (bool, error) {
 	return true, nil
 }
 
+type aspect struct {
+	key                string
+	impl               starlark.Callable
+	attrs, fragments   stringList
+	required, provides *starlark.List
+	tools              starlark.Callable
+	unsupported        string
+}
+
+func (d *aspect) String() string      { return "<aspect " + d.impl.Name() + ">" }
+func (*aspect) Type() string          { return "aspect" }
+func (*aspect) Truth() starlark.Bool  { return true }
+func (*aspect) Hash() (uint32, error) { return 0, fmt.Errorf("unhashable: aspect") }
+func (d *aspect) Freeze() {
+	d.impl.Freeze()
+	if d.tools != nil {
+		d.tools.Freeze()
+	}
+	if d.required != nil {
+		d.required.Freeze()
+	}
+	if d.provides != nil {
+		d.provides.Freeze()
+	}
+}
+
 func defineAspect(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
-	var impl starlark.Callable
-	var attrs, fragments stringList
+	def := &aspect{}
 	var propagated starlark.Value
 	var fields *starlark.Dict
-	var required, requiredAspects, requires, provides *starlark.List
+	var requiredAspects, requires *starlark.List
 	var toolchains toolchainRequirements
 	var doc string
-	if err := starlark.UnpackArgs("aspect", args, kwargs, "implementation", &impl, "attr_aspects?", &attrs, "doc?", &doc,
-		"fragments?", &fragments, "toolchains_aspects?", &propagated,
+	if err := starlark.UnpackArgs("aspect", args, kwargs, "implementation", &def.impl, "attr_aspects?", &def.attrs, "doc?", &doc,
+		"fragments?", &def.fragments, "toolchains_aspects?", &propagated,
 		"required_aspect_providers?", &requiredAspects, "requires?", &requires,
-		"attrs?", &fields, "required_providers?", &required, "provides?", &provides, "toolchains?", &toolchains); err != nil {
+		"attrs?", &fields, "required_providers?", &def.required, "provides?", &def.provides, "toolchains?", &toolchains); err != nil {
 		return nil, err
 	}
-	// Keep unsupported aspects lazy: rules_js declares propagating aspects
-	// that aren't needed on dependencies lacking their required providers.
-	def := starlark.StringDict{}
-	if required != nil {
-		def["required_providers"] = required
+	def.tools, _ = propagated.(starlark.Callable)
+	// Unsupported options only matter on targets satisfying required_providers.
+	switch {
+	case len(toolchains) != 0:
+		def.unsupported = "toolchains"
+	case def.tools == nil && propagated != nil && bool(propagated.Truth()):
+		def.unsupported = "toolchains_aspects"
+	case fields != nil && fields.Len() != 0:
+		def.unsupported = "attrs"
+	case requiredAspects != nil && requiredAspects.Len() != 0:
+		def.unsupported = "required_aspect_providers"
+	case requires != nil && requires.Len() != 0:
+		def.unsupported = "requires"
+	case slices.ContainsFunc(def.fragments, func(s string) bool { return s != "cpp" && s != "platform" }):
+		def.unsupported = "fragments"
 	}
-	_, dynamic := propagated.(starlark.Callable)
-	// Declaring the cpp fragment does not read it. Access still fails
-	// when an implementation actually needs C++ feature configuration.
-	if len(attrs)+len(toolchains) == 0 && (propagated == nil || dynamic) &&
-		(len(fragments) == 0 || len(fragments) == 1 && fragments[0] == "cpp") &&
-		fields == nil && requiredAspects == nil && requires == nil {
-		def["implementation"] = impl
-		if dynamic {
-			def["toolchains_aspects"] = propagated
-		}
-		if provides != nil {
-			def["provides"] = provides
-		}
-	}
-	return record("aspect", def), nil
+	return def, nil
 }
 
 func (a *analyzer) dependency(dep label, child target) *dependency {
-	d := &dependency{labelValue: labelValue{dep}, files: child.defaults, providers: child.providers}
+	d := &dependency{labelValue: labelValue{dep}, cfg: child.cfg, files: child.defaults, providers: child.providers}
 	// A Starlark dependency may forward only CcInfo. Leave the library's
 	// default archives and shared objects deferred until a file is used.
 	if child.cc != nil && d.providers[ccInfoProvider.key] == nil {
@@ -150,19 +172,35 @@ func (s stringList) list() *starlark.List {
 	return starlark.NewList(items)
 }
 
-func (a *analyzer) aspectAttributes(l label, r *rule) (starlark.Value, error) {
+func (a *analyzer) aspectRule(l label, r *rule, def *aspect, kind string) (*starlarkstruct.Struct, error) {
 	attrs := starlark.StringDict{"name": starlark.String(l.name), "tags": r.tags.list()}
+	files := fileAttributes{}
 	if r.executable || len(r.args) > 0 {
 		attrs["args"] = r.args.list()
 	}
 	if r.custom != nil {
 		maps.Copy(attrs, r.custom.values)
+		files = r.custom.files
 	} else {
-		for key, labels := range map[string]stringList{"srcs": r.srcs, "data": r.data, "toolchains": r.templateDeps} {
-			if labels == nil {
-				continue
+		inputs := map[string]stringList{"srcs": r.srcs, "data": r.data, "toolchains": r.templateDeps}
+		switch {
+		case r.cc != nil:
+			inputs["deps"], inputs["hdrs"], inputs["textual_hdrs"] = r.cc.deps, r.cc.hdrs, r.cc.textual
+		case r.java != nil:
+			inputs["deps"], inputs["runtime_deps"], inputs["exports"] = r.java.deps, r.java.runtime, r.java.exports
+			if r.kind == "java_import" {
+				delete(inputs, "srcs")
+				inputs["jars"] = r.srcs
 			}
+		case r.proto != nil:
+			inputs["deps"], inputs["exports"] = r.proto.deps, r.proto.exports
+		case strings.HasPrefix(r.kind, "py_") || strings.HasPrefix(r.kind, "sh_"):
+			inputs["deps"] = r.runtimeDeps
+		}
+		for _, key := range slices.Sorted(maps.Keys(inputs)) {
+			labels := inputs[key]
 			deps := make([]starlark.Value, 0, len(labels))
+			files[key] = nil
 			for _, text := range labels {
 				dep, err := a.parseLabel(l.pkg, text)
 				if err != nil {
@@ -172,19 +210,41 @@ func (a *analyzer) aspectAttributes(l label, r *rule) (starlark.Value, error) {
 				if err != nil {
 					return nil, err
 				}
-				deps = append(deps, a.dependency(dep, t))
+				d := a.dependency(dep, t)
+				deps = append(deps, d)
+				files[key] = append(files[key], d.files)
 			}
 			attrs[key] = starlark.NewList(deps)
 		}
 	}
+	keys := def.attrs
+	if slices.Contains(keys, "*") {
+		keys = files.AttrNames()
+	}
+	for _, name := range keys {
+		if _, ok := files[name]; !ok {
+			continue
+		}
+		v, err := def.propagate(attrs[name])
+		if err != nil {
+			return nil, fmt.Errorf("%s: %s: %w", l, name, err)
+		}
+		attrs[name] = v
+	}
+	tools, err := a.aspectToolchains(l, r, def)
+	if err != nil {
+		return nil, err
+	}
 	attrs.Freeze()
-	return record("attr", attrs), nil
+	return record("rule", starlark.StringDict{
+		"kind": starlark.String(kind), "attr": record("attr", attrs), "files": &files, "toolchains": tools,
+	}), nil
 }
 
 // A propagation callback sees attribute values before Labels become
 // configured Targets. Only visit types the genrule actually requested.
-func (a *analyzer) aspectToolchains(l label, r *rule, def *starlarkstruct.Struct) (*starlark.Dict, error) {
-	fn, _ := def.Attr("toolchains_aspects")
+func (a *analyzer) aspectToolchains(l label, r *rule, def *aspect) (*starlark.Dict, error) {
+	fn := def.tools
 	if fn == nil {
 		return emptyDict, nil
 	}
@@ -229,7 +289,7 @@ func (a *analyzer) aspectToolchains(l label, r *rule, def *starlarkstruct.Struct
 			return nil, fmt.Errorf("cannot apply an aspect to built-in toolchain %s", typ)
 		}
 		edge := a.dependency(selected.impl, selected.target)
-		if err := a.applyAspects(edge, selected.target, starlark.NewList([]starlark.Value{def})); err != nil {
+		if err := edge.applyAspects(starlark.Tuple{def}); err != nil {
 			return nil, fmt.Errorf("%s: %w", selected.impl, err)
 		}
 		// ctx.rule.toolchains exposes the aspect's providers, not private
@@ -250,21 +310,71 @@ func (a *analyzer) aspectToolchains(l label, r *rule, def *starlarkstruct.Struct
 	return result, nil
 }
 
-// Provider-only aspects decorate this edge, not the cached target
-// or other attributes that depend on it. Each sees the original providers.
-func (a *analyzer) applyAspects(d *dependency, child target, aspects *starlark.List) error {
-	switch child.class {
-	case "source file", "generated file":
+// Rebuild only the selected attributes. The configured dependencies are
+// shared with the original rule and may be visited by unrelated aspects.
+func (def *aspect) propagate(value starlark.Value) (starlark.Value, error) {
+	switch v := value.(type) {
+	case *dependency:
+		if v.cfg == nil {
+			return v, nil
+		}
+		edge := *v
+		if err := edge.applyAspects(starlark.Tuple{def}); err != nil {
+			return nil, fmt.Errorf("%s: %w", v.label, err)
+		}
+		return &edge, nil
+	case *starlark.List:
+		items := make([]starlark.Value, v.Len())
+		for i := range items {
+			item, err := def.propagate(v.Index(i))
+			if err != nil {
+				return nil, err
+			}
+			items[i] = item
+		}
+		return starlark.NewList(items), nil
+	case *starlark.Dict:
+		dict := starlark.NewDict(v.Len())
+		for _, pair := range v.Items() {
+			for i, item := range pair {
+				dep, err := def.propagate(item)
+				if err != nil {
+					return nil, err
+				}
+				pair[i] = dep
+			}
+			if err := dict.SetKey(pair[0], pair[1]); err != nil {
+				return nil, err
+			}
+		}
+		return dict, nil
+	}
+	return value, nil
+}
+
+// Each aspect sees the original target. Never merge other providers into
+// a cached aspect result or into the rule's own provider dictionary.
+func (d *dependency) applyAspects(aspects starlark.Iterable) error {
+	a := d.cfg
+	if a == nil { // source and generated files
 		return nil
 	}
+	l, err := a.followAliases(d.label)
+	if err != nil {
+		return err
+	}
+	child, ok := a.done[l]
+	if !ok {
+		return fmt.Errorf("missing configured aspect target %s", l)
+	}
 	var merged starlark.StringDict
-	for aspect := range aspects.Elements() {
-		def, ok := aspect.(*starlarkstruct.Struct)
-		if !ok || def.Constructor() != starlark.String("aspect") {
-			return fmt.Errorf("invalid aspect %s", aspect)
+	for item := range starlark.Elements(aspects) {
+		def, ok := item.(*aspect)
+		if !ok {
+			return fmt.Errorf("invalid aspect %s", item)
 		}
-		if required, _ := def.Attr("required_providers"); required != nil {
-			match, err := child.satisfies(required.(*starlark.List))
+		if def.required != nil {
+			match, err := child.satisfies(def.required)
 			if err != nil {
 				return err
 			}
@@ -272,70 +382,84 @@ func (a *analyzer) applyAspects(d *dependency, child target, aspects *starlark.L
 				continue
 			}
 		}
-		fn, _ := def.Attr("implementation")
-		if fn == nil {
-			return fmt.Errorf("unsupported aspect configuration")
-		}
-		l, err := a.followAliases(d.label)
+		extra, err := a.aspectProviders(l, child, def)
 		if err != nil {
 			return err
 		}
-		f, err := a.load(l.pkg)
-		if err != nil {
-			return err
-		}
-		r := f.rules[l.name]
-		if r == nil {
-			return fmt.Errorf("missing aspect target %s", l)
-		}
-		attrs, err := a.aspectAttributes(l, r)
-		if err != nil {
-			return err
-		}
-		tools, err := a.aspectToolchains(l, r, def)
-		if err != nil {
-			return err
-		}
-		actions := ruleActions{analyzer: a, owner: l}
-		ctx := record("aspect_ctx", starlark.StringDict{
-			"label":                 labelValue{l},
-			"rule":                  record("rule", starlark.StringDict{"kind": starlark.String(child.class), "attr": attrs, "toolchains": tools}),
-			"expand_location":       starlark.NewBuiltin("expand_location", actions.expandLocation),
-			"expand_make_variables": starlark.NewBuiltin("expand_make_variables", actions.expandMakeVariables),
-		})
-		base := *d
-		base.label = l
-		result, err := starlark.Call(a.thread(l.String()), fn, starlark.Tuple{&base, ctx}, nil)
-		if err != nil {
-			return err
-		}
-		var extra target
-		if err := extra.acceptProviders(result, true); err != nil {
-			return err
-		}
-		if value, _ := def.Attr("provides"); value != nil {
-			for item := range value.(*starlark.List).Elements() {
-				if p, ok := item.(*provider); !ok || extra.providers[p.key] == nil {
-					return fmt.Errorf("aspect did not return advertised provider %s", item)
-				}
+		for key, info := range extra {
+			if merged == nil {
+				merged = make(starlark.StringDict, len(d.providers)+len(extra))
+				maps.Copy(merged, d.providers)
 			}
-		}
-		for key := range extra.providers {
-			if d.providers[key] != nil || merged[key] != nil {
+			if merged[key] != nil {
 				return fmt.Errorf("duplicate provider %s", key)
 			}
-		}
-		if merged == nil {
-			merged = extra.providers
-		} else {
-			maps.Copy(merged, extra.providers)
+			merged[key] = info
 		}
 	}
 	if merged != nil {
-		maps.Copy(merged, d.providers)
 		d.providers = merged
 	}
 	return nil
+}
+
+type aspectKey struct {
+	label
+	name  string
+	local *aspect
+}
+
+// A diamond visits its shared subtree once per configuration, even when
+// different packages loaded the same exported aspect independently.
+func (a *analyzer) aspectProviders(l label, child target, def *aspect) (starlark.StringDict, error) {
+	key := aspectKey{label: l, name: def.key}
+	if key.name == "" {
+		key.local = def
+	}
+	if cached, ok := a.aspects[key]; ok {
+		if cached == nil {
+			return nil, fmt.Errorf("aspect cycle at %s", l)
+		}
+		return cached, nil
+	}
+	if def.unsupported != "" {
+		return nil, fmt.Errorf("unsupported aspect %s on %s", def.unsupported, def.impl.Name())
+	}
+	if a.aspects == nil {
+		a.aspects = make(map[aspectKey]starlark.StringDict)
+	}
+	a.aspects[key] = nil
+	r := a.files[l.pkg].rules[l.name]
+	rule, err := a.aspectRule(l, r, def, child.class)
+	if err != nil {
+		return nil, err
+	}
+	actions := ruleActions{analyzer: a, owner: l}
+	ctx := &ruleContext{
+		rule: rule, actions: &actions, attr: record("attr", nil), file: record("file", nil),
+		executable: record("executable", nil), toolchains: emptyDict,
+		cpp: slices.Contains(def.fragments, "cpp"), platform: slices.Contains(def.fragments, "platform"),
+	}
+	result, err := starlark.Call(a.thread(l.String()), def.impl, starlark.Tuple{a.dependency(l, child), ctx}, nil)
+	if err != nil {
+		return nil, err
+	}
+	if err := actions.finish(); err != nil {
+		return nil, err
+	}
+	extra := target{providers: starlark.StringDict{}}
+	if err := extra.acceptProviders(result, true); err != nil {
+		return nil, err
+	}
+	if def.provides != nil {
+		for item := range def.provides.Elements() {
+			if p, ok := item.(*provider); !ok || extra.providers[p.key] == nil {
+				return nil, fmt.Errorf("aspect did not return advertised provider %s", item)
+			}
+		}
+	}
+	a.aspects[key] = extra.providers
+	return extra.providers, nil
 }
 
 // Each BUILD evaluation binds its own native functions. Identify providers
@@ -503,6 +627,7 @@ func defineProvider(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple
 // Label-valued ctx.attr entries are configured targets, not label strings.
 type dependency struct {
 	labelValue
+	cfg       *analyzer
 	files     *fileSet
 	fileTool  *ruleFile
 	providers starlark.StringDict

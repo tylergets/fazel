@@ -125,6 +125,7 @@ type packageFile struct {
 }
 
 type target struct {
+	cfg                 *analyzer // after incoming transitions; nil for file targets
 	class               string
 	providers           starlark.StringDict
 	defaults            *fileSet
@@ -209,6 +210,7 @@ type analyzer struct {
 	files    map[string]*packageFile
 	done     map[label]target
 	active   map[label]bool
+	aspects  map[aspectKey]starlark.StringDict
 	selected map[label]*resolvedToolchain
 	opts     Options
 	settings starlark.StringDict
@@ -526,7 +528,7 @@ func analyze(targets []string, store cache.Store, stats *Stats, opts Options) (g
 	if err != nil {
 		return graph{}, err
 	}
-	keyParts := []string{"graph-v79", runtime.GOOS, runtime.GOARCH, version, opts.Mode, opts.Command, os.Getenv("FAZEL_SCRIPT_SHELL"), ignoreDigest}
+	keyParts := []string{"graph-v80", runtime.GOOS, runtime.GOARCH, version, opts.Mode, opts.Command, os.Getenv("FAZEL_SCRIPT_SHELL"), ignoreDigest}
 	// Worktrees often build identical labels with different SDK versions.
 	// Keep their analysis records side by side rather than overwriting the
 	// last graph whenever a checkout changes the root module.
@@ -811,6 +813,9 @@ func (a *analyzer) resolveConfigured(l label, r *rule) (target, error) {
 		t, err = a.resolveRule(l, r)
 		if err != nil {
 			return target{}, fmt.Errorf("%s: %w", l, err)
+		}
+		if r.kind != "alias" {
+			t.cfg = a
 		}
 		if r.custom != nil {
 			t.class = r.custom.class

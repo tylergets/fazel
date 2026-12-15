@@ -630,6 +630,9 @@ func (p *loader) load(parent, text string) (starlark.StringDict, error) {
 		if provider, ok := globals[symbol].(*provider); ok && provider.key == "" {
 			provider.key = name + "%" + symbol
 		}
+		if def, ok := globals[symbol].(*aspect); ok && def.key == "" {
+			def.key = name + "%" + symbol
+		}
 	}
 	globals.Freeze()
 	p.modules[name] = globals

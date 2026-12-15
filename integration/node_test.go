@@ -143,7 +143,32 @@ func TestTypeScriptDeclarations(t *testing.T) {
 		}
 		const config = `{"compilerOptions":{"target":"ES2022","module":"CommonJS","strict":true,"declaration":true,"emitDeclarationOnly":true,"isolatedDeclarations":true}}`
 		writeWorkspace(t, dir, map[string]string{
-			"BUILD": strings.ReplaceAll(string(root), `data = [":compile",`, `data = ["//architect/datum:main_types", ":compile",`),
+			"BUILD": strings.ReplaceAll(string(root), `data = [":compile",`, `data = ["//architect/datum:main_types", "//architect/composer/concept_sdk:prepare", ":compile",`),
+			// Collect the configured source closure across real js_library and
+			// ts_project rules. The same schema is reached directly and via datum.
+			"architect/composer/concept_sdk/file_runtime_script/BUILD": `load("@aspect_rules_js//js:defs.bzl", "js_library")
+js_library(name = "main", srcs = ["index.js"], deps = ["//architect/datum:main", "//architect/schema:base"],
+    visibility = ["//visibility:public"])`,
+			"architect/composer/concept_sdk/file_runtime_script/index.js": `export const name = "runtime";`,
+			"architect/composer/concept_sdk/BUILD": `load(":prepare.bzl", "prepare")
+prepare(name = "prepare", prepare_closure = "//architect/composer/concept_sdk/file_runtime_script:main",
+    plain = "//architect/schema:base", visibility = ["//visibility:public"])`,
+			"architect/composer/concept_sdk/prepare.bzl": `Closure = provider(fields = ["files"])
+def _closure(target, ctx):
+    children = [d[Closure].files for d in getattr(ctx.rule.attr, "deps", []) if Closure in d]
+    report = ctx.actions.declare_file(ctx.label.name + ".sources")
+    ctx.actions.write(report, ctx.rule.kind + ":" + ",".join([f.short_path for f in ctx.rule.files.srcs]))
+    return [Closure(files = depset([report], transitive = children))]
+
+closure = aspect(implementation = _closure, attr_aspects = ["deps", "srcs"], provides = [Closure])
+def _prepare(ctx):
+    if Closure in ctx.attr.plain:
+        fail("aspect leaked to plain dependency")
+    return [DefaultInfo(files = ctx.attr.prepare_closure[Closure].files)]
+prepare = rule(implementation = _prepare, attrs = {
+    "prepare_closure": attr.label(aspects = [closure]),
+    "plain": attr.label(),
+})`,
 			// A shared execution tree can also contain the sibling projects.
 			"tsconfig.json": `{"files":["src/add.ts"],"compilerOptions":{"target":"ES2022","module":"CommonJS","strict":true}}`,
 			"architect/schema/BUILD": `load("@aspect_rules_ts//ts:defs.bzl", "ts_project")
@@ -164,9 +189,10 @@ ts_project(name = "main", srcs = ["main.ts"], tsconfig = "tsconfig.json",
 	targets := append([]string{}, vitestProject.targets...)
 	targets = append(targets, "//architect/datum:main_transitive_typecheck")
 	oracle := checkout()
-	run(t, oracle, os.Getenv("BAZEL_9"), bazel9Args(t.TempDir(), "build", targets...)...)
+	run(t, oracle, os.Getenv("BAZEL_9"), bazel9Args(t.TempDir(), "test", append([]string{"--jobs=8"}, targets...)...)...)
 	want := viteProducts(t, oracle, "bazel")
-	for _, name := range []string{"architect/schema/base.typecheck", "architect/datum/main.typecheck", "architect/datum/main.d.ts"} {
+	for _, name := range []string{"architect/schema/base.typecheck", "architect/datum/main.typecheck", "architect/datum/main.d.ts",
+		"architect/schema/base.sources", "architect/datum/main.sources", "architect/composer/concept_sdk/file_runtime_script/main.sources"} {
 		if _, ok := want[name]; !ok {
 			t.Fatalf("missing Bazel output %s", name)
 		}
@@ -176,8 +202,8 @@ ts_project(name = "main", srcs = ["main.ts"], tsconfig = "tsconfig.json",
 	for _, version := range []string{"", "9.3.3"} {
 		t.Setenv("USE_BAZEL_VERSION", version)
 		dir := checkout()
-		st := s.build(t, dir, local, args...)
-		t.Logf("version=%q: %+v", version, st)
+		s.testVitest(t, dir, local, args)
+		t.Logf("version=%q: all eight Vitest targets passed", version)
 		if version != "" {
 			got := viteProducts(t, dir, "fazel")
 			compareProducts(t, want, got)
@@ -187,7 +213,7 @@ ts_project(name = "main", srcs = ["main.ts"], tsconfig = "tsconfig.json",
 	}
 	dir := checkout()
 	writeWorkspace(t, dir, map[string]string{"architect/schema/base.ts": "export const id = 'bad';\n"})
-	cmd := exec.CommandContext(t.Context(), s.binary, append([]string{"build", "--verbose", "--cache-dir=" + local}, args...)...)
+	cmd := exec.CommandContext(t.Context(), s.binary, append([]string{"test", "--verbose", "--cache-dir=" + local}, args...)...)
 	cmd.Dir = dir
 	log, err := cmd.CombinedOutput()
 	if err == nil || !bytes.Contains(log, []byte("TS2322")) {

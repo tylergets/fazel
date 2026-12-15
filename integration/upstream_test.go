@@ -944,6 +944,16 @@ func omitDistFiles(t *testing.T, prefix, suffix string) {
 	t.Setenv("BAZEL_DISTDIR", dist)
 }
 
+func (s suite) testVitest(t *testing.T, dir, local string, targets []string) {
+	t.Helper()
+	log := run(t, dir, s.binary, append([]string{"test", "--cache-dir=" + local, "--jobs=8"}, targets...)...)
+	for i := range vitestProject.targets {
+		if !bytes.Contains(log, fmt.Appendf(nil, "case%d.test.js", i)) {
+			t.Fatalf("missing Vitest case %d", i)
+		}
+	}
+}
+
 func TestPatchedVite(t *testing.T) {
 	s := setup(t)
 	p := vitestProject
@@ -958,12 +968,7 @@ func TestPatchedVite(t *testing.T) {
 	for _, version := range []string{"", "9.3.3"} {
 		t.Setenv("USE_BAZEL_VERSION", version)
 		dir := checkout()
-		log := run(t, dir, s.binary, append([]string{"test", "--cache-dir=" + local, "--jobs=8"}, targets...)...)
-		for i := range p.targets {
-			if !bytes.Contains(log, fmt.Appendf(nil, "case%d.test.js", i)) {
-				t.Fatalf("missing Vitest case %d", i)
-			}
-		}
+		s.testVitest(t, dir, local, targets)
 		if version != "" {
 			got := viteProducts(t, dir, "fazel")
 			compareProducts(t, want, got)

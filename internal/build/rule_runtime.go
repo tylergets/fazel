@@ -14,6 +14,7 @@ import (
 // Provider-only libraries usually access just ctx.attr and ctx.files. Bind
 // the action methods only when an implementation actually uses ctx.actions.
 type ruleContext struct {
+	rule                   *starlarkstruct.Struct // underlying rule for an aspect
 	cpp, platform          bool
 	features               featureRequests
 	split                  *starlarkstruct.Struct
@@ -31,12 +32,20 @@ func (*ruleContext) String() string        { return "<ctx>" }
 func (*ruleContext) Freeze()               {}
 func (*ruleContext) Truth() starlark.Bool  { return true }
 func (*ruleContext) Hash() (uint32, error) { return 0, fmt.Errorf("unhashable: ctx") }
-func (*ruleContext) AttrNames() []string {
-	return []string{"actions", "attr", "bin_dir", "build_file_path", "build_setting_value", "configuration", "disabled_features", "executable", "expand_location", "expand_make_variables", "features", "file", "files", "fragments", "info_file", "label", "outputs", "runfiles", "split_attr", "target_platform_has_constraint", "toolchains", "var", "version_file", "workspace_name"}
+func (c *ruleContext) AttrNames() []string {
+	names := []string{"actions", "attr", "bin_dir", "build_file_path", "build_setting_value", "configuration", "disabled_features", "executable", "expand_location", "expand_make_variables", "features", "file", "files", "fragments", "info_file", "label", "outputs", "runfiles", "split_attr", "target_platform_has_constraint", "toolchains", "var", "version_file", "workspace_name"}
+	if c.rule != nil {
+		names = append(names, "rule")
+	}
+	return names
 }
 
 func (c *ruleContext) Attr(name string) (starlark.Value, error) {
 	switch name {
+	case "rule":
+		if c.rule != nil {
+			return c.rule, nil
+		}
 	case "features", "disabled_features":
 		return c.features.names(name == "disabled_features"), nil
 	case "fragments":
@@ -128,7 +137,9 @@ func (c *ruleContext) Attr(name string) (starlark.Value, error) {
 	case "file":
 		return c.file, nil
 	case "outputs":
-		return c.outputs, nil
+		if c.outputs != nil {
+			return c.outputs, nil
+		}
 	case "executable":
 		return c.executable, nil
 	case "label":

@@ -27,6 +27,7 @@ type customRule struct {
 	provides      *starlark.List
 	impl          starlark.Callable
 	values        starlark.StringDict
+	files         fileAttributes
 	inputs        map[string]inputAttr
 	outputs       map[string][]string
 	deferred      []pendingAttr
@@ -912,7 +913,7 @@ func (a *analyzer) resolveCustom(l label, r *rule) (target, error) {
 					}
 					set := d.files
 					if in.aspects != nil {
-						if err := cfg.applyAspects(d, child, in.aspects); err != nil {
+						if err := d.applyAspects(in.aspects); err != nil {
 							return target{}, fmt.Errorf("%s: %s: %w", key, dep, err)
 						}
 					}
@@ -1036,31 +1037,8 @@ func (a *analyzer) resolveCustom(l label, r *rule) (target, error) {
 	if err != nil {
 		return target{}, err
 	}
-	for name, declared := range actions.outputs {
-		producer := declared.producer
-		if producer == nil {
-			return target{}, fmt.Errorf("no action produces %s", name)
-		}
-		if a.producers == nil {
-			a.producers = make(map[string]*action)
-		}
-		if prev := a.producers[name]; prev != nil {
-			// Multiple rules may copy the same source into the output tree.
-			// Share only identical actions, including all inputs and outputs.
-			other := *prev
-			other.emitted = false
-			if !reflect.DeepEqual(&other, producer) {
-				return target{}, fmt.Errorf("conflicting output %s", name)
-			}
-			continue
-		}
-		a.producers[name] = producer
-		if declared.file.directory {
-			if a.treeFiles == nil {
-				a.treeFiles = make(map[string]*ruleFile)
-			}
-			a.treeFiles[name] = declared.file
-		}
+	if err := actions.finish(); err != nil {
+		return target{}, err
 	}
 	if err := t.acceptProviders(result, false); err != nil {
 		return target{}, err
@@ -1101,21 +1079,42 @@ func (a *analyzer) resolveCustom(l label, r *rule) (target, error) {
 			return target{}, err
 		}
 	}
-	// Binary-argument aspects can visit an already analyzed target. Retain
-	// its location attributes only when there are arguments to expand.
-	var locations starlark.StringDict
-	if len(r.args) != 0 {
-		for _, key := range []string{"srcs", "deps", "data"} {
-			if v := c.values[key]; v != nil {
-				if locations == nil {
-					locations = starlark.StringDict{}
-				}
-				locations[key] = v
+	// Later aspects need the selected, transitioned edges, not the original
+	// labels. Share the frozen attributes and lazy file sets with them.
+	*c = customRule{class: c.class, cfg: c.cfg, incoming: c.incoming, setting: c.setting, values: c.values, files: filesByAttr}
+	return t, nil
+}
+
+// Rule and aspect outputs are both deferred until a consumer requests them.
+func (s *ruleActions) finish() error {
+	a := s.analyzer
+	for name, declared := range s.outputs {
+		producer := declared.producer
+		if producer == nil {
+			return fmt.Errorf("no action produces %s", name)
+		}
+		if a.producers == nil {
+			a.producers = make(map[string]*action)
+		}
+		if prev := a.producers[name]; prev != nil {
+			// Multiple rules may copy the same source into the output tree.
+			// Share only identical actions, including all inputs and outputs.
+			other := *prev
+			other.emitted = false
+			if !reflect.DeepEqual(&other, producer) {
+				return fmt.Errorf("conflicting output %s", name)
 			}
+			continue
+		}
+		a.producers[name] = producer
+		if declared.file.directory {
+			if a.treeFiles == nil {
+				a.treeFiles = make(map[string]*ruleFile)
+			}
+			a.treeFiles[name] = declared.file
 		}
 	}
-	*c = customRule{class: c.class, cfg: c.cfg, incoming: c.incoming, setting: c.setting, values: locations}
-	return t, nil
+	return nil
 }
 
 func (s *ruleActions) text(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
