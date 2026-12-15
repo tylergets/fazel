@@ -3,6 +3,7 @@ package build
 import (
 	"fmt"
 	"path"
+	"slices"
 	"strings"
 )
 
@@ -19,6 +20,7 @@ type makeContext struct {
 	pkg, binPrefix  string
 	outputs, inputs []string
 	locations       map[label][]string
+	lookup          func(label) ([]string, bool)
 	vars            map[string]string
 	substitutions   map[string]string
 	runfiles        bool
@@ -124,20 +126,24 @@ func (c *makeContext) expand(cmd string, depth int) (string, error) {
 				return "", err
 			}
 			files, ok := c.locations[dep]
+			if c.lookup != nil {
+				files, ok = c.lookup(dep)
+			}
 			if !ok {
 				return "", fmt.Errorf("%s is not a declared input", dep)
 			}
-			if singular == kind && len(files) != 1 {
-				return "", fmt.Errorf("%s requires one file for %s", kind, dep)
+			if len(files) == 0 {
+				return "", fmt.Errorf("%s expands to no files for %s", kind, dep)
 			}
 			if c.runfiles && singular == "location" {
 				// Binary/test args are interpreted from the runfiles workspace.
 				singular = "rootpath"
 			}
-			for i, file := range files {
-				if i > 0 {
-					result.WriteByte(' ')
-				}
+			// Multiple configured edges can name the same file. Bazel
+			// orders and deduplicates the rendered paths, not the labels.
+			var one [1]string
+			paths := append(one[:0], files...)
+			for i, file := range paths {
 				switch singular {
 				case "rootpath":
 					file, _ = relativeFile(file, binPrefix)
@@ -156,7 +162,20 @@ func (c *makeContext) expand(cmd string, depth int) (string, error) {
 						file = path.Join(ws, file)
 					}
 				}
-				result.WriteString(file)
+				paths[i] = file
+			}
+			if len(paths) > 1 {
+				slices.Sort(paths)
+				paths = slices.Compact(paths)
+			}
+			if singular == kind && len(paths) != 1 {
+				return "", fmt.Errorf("%s requires one file for %s", kind, dep)
+			}
+			for i, file := range paths {
+				if i > 0 {
+					result.WriteByte(' ')
+				}
+				result.WriteString(shellArgument(file))
 			}
 		}
 	}

@@ -168,7 +168,7 @@ func (p *loader) defineAspect(thread *starlark.Thread, _ *starlark.Builtin, args
 }
 
 func (a *analyzer) dependency(dep label, child target) *dependency {
-	d := &dependency{labelValue: labelValue{dep}, cfg: child.cfg, files: child.defaults, providers: child.providers}
+	d := &dependency{labelValue: labelValue{dep}, actual: child.actual, cfg: child.cfg, files: child.defaults, providers: child.providers}
 	// A Starlark dependency may forward only CcInfo. Leave the library's
 	// default archives and shared objects deferred until a file is used.
 	if child.cc != nil && d.providers[ccInfoProvider.key] == nil {
@@ -856,6 +856,7 @@ func defineProvider(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple
 // Label-valued ctx.attr entries are configured targets, not label strings.
 type dependency struct {
 	labelValue
+	actual    *label
 	cfg       *analyzer
 	files     *fileSet
 	fileTool  *ruleFile

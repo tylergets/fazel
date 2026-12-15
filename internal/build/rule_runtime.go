@@ -25,6 +25,7 @@ type ruleContext struct {
 	attr, file, executable *starlarkstruct.Struct
 	outputs                *ruleOutputs
 	files                  fileAttributes
+	locations              map[label][]locationSource
 	toolchains             starlark.Value
 }
 
@@ -361,6 +362,52 @@ func (s *ruleActions) expandMakeVariables(_ *starlark.Thread, fn *starlark.Built
 	return starlark.String(result), err
 }
 
+type locationSource struct {
+	path  string
+	files *fileSet
+}
+
+// Index configured edges once per rule, only on first use. Keep depsets
+// lazy: asking for a single output must not flatten an entire input graph.
+func (c *ruleContext) indexLocations() {
+	s := c.actions
+	index := make(map[label][]locationSource)
+	// Output labels belong to the rule, even when the caller supplies
+	// targets. Dynamic declarations and aspect outputs have no BUILD label.
+	if c.outputs != nil {
+		for _, name := range c.outputs.names {
+			index[label{s.owner.pkg, name}] = []locationSource{{path: s.analyzer.binPrefix() + path.Join(s.owner.pkg, name)}}
+		}
+	}
+	attrs := c.attr
+	if c.rule != nil {
+		v, _ := c.rule.Attr("attr")
+		attrs = v.(*starlarkstruct.Struct)
+	}
+	for _, name := range []string{"srcs", "deps", "implementation_deps", "tools"} {
+		v, _ := attrs.Attr(name)
+		list, ok := v.(*starlark.List)
+		if !ok {
+			continue
+		}
+		for item := range list.Elements() {
+			dep, ok := item.(*dependency)
+			if !ok {
+				continue
+			}
+			src := locationSource{files: dep.files}
+			if name != "srcs" && dep.runtime != nil && dep.runtime.program != "" {
+				src = locationSource{path: dep.runtime.program}
+			}
+			index[dep.label] = append(index[dep.label], src)
+			if dep.actual != nil {
+				index[*dep.actual] = append(index[*dep.actual], src)
+			}
+		}
+	}
+	c.locations = index
+}
+
 func (c *ruleContext) expandLocation(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 	var input string
 	var targets *starlark.List
@@ -368,32 +415,49 @@ func (c *ruleContext) expandLocation(_ *starlark.Thread, _ *starlark.Builtin, ar
 		return nil, err
 	}
 	match := locationPattern.FindStringIndex(input)
-	if match == nil {
-		return starlark.String(input), nil
-	}
-	s := c.actions
-	locations := make(map[label][]string)
-	// Output labels belong to the rule, even when the caller supplies
-	// targets. Dynamic declarations and aspect outputs have no BUILD label.
-	if c.outputs != nil {
-		for _, name := range c.outputs.names {
-			locations[label{s.owner.pkg, name}] = []string{s.analyzer.binPrefix() + path.Join(s.owner.pkg, name)}
-		}
-	}
+	var extra map[label]*fileSet
 	if targets != nil {
+		if match != nil {
+			extra = make(map[label]*fileSet, targets.Len())
+		}
 		for item := range targets.Elements() {
 			dep, ok := item.(*dependency)
 			if !ok {
 				return nil, fmt.Errorf("expected Target in expand_location")
 			}
-			locations[dep.label] = dep.files.appendNames(nil)
+			if extra != nil {
+				extra[dep.label] = dep.files
+			}
 		}
+	}
+	if match == nil {
+		return starlark.String(input), nil
+	}
+	if c.locations == nil {
+		c.indexLocations()
+	}
+	s := c.actions
+	ctx := makeContext{analyzer: s.analyzer, pkg: s.owner.pkg, binPrefix: s.analyzer.binPrefix()}
+	ctx.lookup = func(l label) ([]string, bool) {
+		var files []string
+		set := extra[l]
+		if set != nil {
+			files = set.appendNames(files)
+		}
+		for _, src := range c.locations[l] {
+			if src.files == nil {
+				files = append(files, src.path)
+			} else if src.files != set {
+				files = src.files.appendNames(files)
+			}
+		}
+		return files, set != nil || len(c.locations[l]) != 0
 	}
 	// Only expand location expressions; ordinary shell dollars stay literal.
 	var result strings.Builder
 	for ; match != nil; match = locationPattern.FindStringIndex(input) {
 		result.WriteString(input[:match[0]])
-		value, err := s.analyzer.expand(input[match[0]:match[1]], s.owner.pkg, nil, nil, locations, nil)
+		value, err := ctx.expand(input[match[0]:match[1]], 0)
 		if err != nil {
 			return nil, err
 		}

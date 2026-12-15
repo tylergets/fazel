@@ -3,6 +3,7 @@ package integration_test
 import (
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -431,6 +432,55 @@ inspect = rule(implementation=_inspect, attrs={"srcs": attr.label_list(), "extra
 			}
 			check(dir, oracle("second\n", "edited\n", changed))
 		}
+	}
+}
+
+// Targets passed to expand_location supplement the rule's own prerequisites.
+// Only explicitly passed data labels are visible, even in the same package.
+func TestRuleLocations(t *testing.T) {
+	s := setup(t)
+	files := map[string]string{
+		"WORKSPACE": `workspace(name="demo")`,
+		"pkg/BUILD": `load(":paths.bzl", "paths")
+filegroup(name="both", srcs=["z", "a b"])
+alias(name="pair", actual=":both")
+genrule(name="list", srcs=[":pair"], outs=["files"], cmd="printf '%s\\n' $(locations :pair) > $@")
+genrule(name="tool", outs=["bin/tool"], cmd="echo OK > $@", executable=True)
+paths(name="report", srcs=[":pair"], deps=["dep"], implementation_deps=["impl"],
+      tools=[":tool"], extra=["extra"], out="dist/report", values=[
+          "$(locations :pair) $(locations :both)",
+          "$(location dep) $(location impl) $(execpath :tool)",
+          "$(rootpath :dist/report) $(rlocationpath //pkg:dist/report) $HOME",
+          "$(location extra)",
+      ])
+paths(name="invalid", data=["extra"], values=["$(location extra)"], out="bad")`,
+		"pkg/paths.bzl": `def _paths(ctx):
+    targets = ctx.attr.srcs + ctx.attr.extra
+    lines = [ctx.expand_location(v, targets = targets) for v in ctx.attr.values]
+    ctx.actions.write(ctx.outputs.out, "\n".join(lines) + "\n")
+paths = rule(implementation=_paths, attrs={
+    "srcs": attr.label_list(allow_files=True),
+    "deps": attr.label_list(allow_files=True),
+    "implementation_deps": attr.label_list(allow_files=True),
+    "tools": attr.label_list(cfg="exec"),
+    "data": attr.label_list(allow_files=True),
+    "extra": attr.label_list(allow_files=True),
+    "values": attr.string_list(),
+    "out": attr.output(),
+})`,
+		"pkg/z": "", "pkg/a b": "", "pkg/dep": "", "pkg/impl": "", "pkg/extra": "",
+	}
+	ref, dir, cache := t.TempDir(), t.TempDir(), t.TempDir()
+	writeWorkspace(t, ref, files)
+	writeWorkspace(t, dir, files)
+	p := project{name: "rule locations", count: 2}
+	want := p.products(t, s.bazel(t, ref, "//pkg:report", "//pkg:list"))
+	s.build(t, dir, cache, "//pkg:report", "//pkg:list")
+	compareProducts(t, want, p.products(t, filepath.Join(dir, "fazel-bin")))
+	cmd := exec.CommandContext(t.Context(), s.binary, "build", "--cache-dir="+cache, "//pkg:invalid")
+	cmd.Dir = dir
+	if log, err := cmd.CombinedOutput(); err == nil || !strings.Contains(string(log), "//pkg:extra is not a declared input") {
+		t.Fatalf("expected undeclared location: %v %s", err, log)
 	}
 }
 
