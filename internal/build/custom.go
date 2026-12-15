@@ -17,6 +17,7 @@ import (
 // Keep rule implementation functions in analysis only. The reusable graph
 // contains ordinary actions with fully resolved, workspace-relative paths.
 type customRule struct {
+	configuredFiles
 	fragments  ruleFragments
 	features   featureRequests
 	class      string
@@ -29,7 +30,6 @@ type customRule struct {
 	provides   *starlark.List
 	impl       starlark.Callable
 	values     starlark.StringDict
-	files      fileAttributes
 	metadata   *metadataEdge
 	inputs     map[string]inputAttr
 	outputs    map[string][]string
@@ -55,6 +55,7 @@ type ruleField struct {
 	name, kind  string
 	def         starlark.Value
 	exec        bool
+	single      bool
 	sortLabels  bool
 	skipOutputs bool
 	required    *starlark.List
@@ -75,6 +76,7 @@ type inputAttr struct {
 	labels      []starlark.Value
 	aliases     []starlark.Value // string keys or values in label order
 	exec        bool
+	single      bool
 	sortLabels  bool
 	skipOutputs bool
 	required    *starlark.List
@@ -288,6 +290,9 @@ var attributes = func() starlark.Value {
 				}
 			}
 			fields := starlark.StringDict{"kind": starlark.String(attrKind), "mandatory": starlark.Bool(mandatory), "default": def, "exec": starlark.Bool(mode == "exec")}
+			if executable && single != starlark.False {
+				fields["single"] = starlark.True
+			}
 			if !configurable {
 				fields["configurable"] = starlark.False
 			}
@@ -402,6 +407,10 @@ func (p *loader) ruleFields(impl starlark.Callable, attrs *starlark.Dict, groups
 		kind, _ := attr.Attr("kind")
 		exec, _ := attr.Attr("exec")
 		f := ruleField{name: name, kind: string(kind.(starlark.String)), exec: bool(exec.Truth())}
+		if f.kind == "executable" {
+			single, _ := attr.Attr("single")
+			f.single = single != nil
+		}
 		if v, _ := attr.Attr("nonempty"); v != nil {
 			f.nonempty = true
 		}
@@ -931,6 +940,7 @@ func (r *rule) bindAttr(p *loader, f *ruleField, supplied starlark.Value) error 
 	switch f.kind {
 	case "label", "files", "executable", "label_list", "label_keyed_string_dict", "string_keyed_label_dict":
 		in := inputAttr{kind: f.kind, exec: f.exec, required: f.required, cfg: f.cfg, extensions: f.extensions, aspects: f.aspects}
+		in.single = f.kind == "label" || f.single
 		in.allowRules = f.allowRules
 		in.sortLabels, in.skipOutputs = f.sortLabels, f.skipOutputs
 		var items starlark.Iterable = starlark.Tuple{val}
@@ -1265,7 +1275,7 @@ func (a *analyzer) configureContext(l label, r *rule, ctx *ruleContext) ([]label
 			}
 			deps := make([]starlark.Value, 0, len(in.labels))
 			filesByAttr[key] = make([]*fileSet, 0, len(in.labels))
-			if in.kind == "label" || in.kind == "executable" {
+			if in.single {
 				inputs[key] = starlark.None
 			}
 			if in.kind == "executable" {
@@ -1338,28 +1348,26 @@ func (a *analyzer) configureContext(l label, r *rule, ctx *ruleContext) ([]label
 						}
 					}
 					deps = append(deps, d)
-					if in.kind == "label" || in.kind == "executable" {
-						var f *ruleFile
-						if in.kind == "executable" && len(child.programs) == 1 {
+					if in.single {
+						files := set.flatten()
+						if len(files) != 1 {
+							return nil, fmt.Errorf("%s requires a single input", key)
+						}
+						inputs[key] = files[0]
+					}
+					if in.kind == "executable" {
+						f := d.fileTool
+						if f == nil && len(child.programs) == 1 {
 							f = d.runtime.file(child.programs[0])
-						} else {
-							files := set.flatten()
-							if len(files) != 1 {
-								return nil, fmt.Errorf("%s requires a single input", key)
-							}
-							f = files[0].(*ruleFile)
 						}
-						inputs[key] = f
-						if in.kind == "executable" {
-							if d.fileTool == nil && (len(child.programs) != 1 || child.programs[0] != f.name) {
-								return nil, fmt.Errorf("%s requires an executable: %s", key, dep)
-							}
-							executables[key] = f
-							if actions.toolFiles == nil {
-								actions.toolFiles = make(map[*ruleFile]runfileManifest)
-							}
-							actions.toolFiles[f] = child.manifest()
+						if f == nil {
+							return nil, fmt.Errorf("%s requires an executable: %s", key, dep)
 						}
+						executables[key] = f
+						if actions.toolFiles == nil {
+							actions.toolFiles = make(map[*ruleFile]runfileManifest)
+						}
+						actions.toolFiles[f] = child.manifest()
 					}
 				}
 				if in.sortLabels && len(deps)-start > 1 {
@@ -1507,7 +1515,7 @@ func (a *analyzer) resolveCustom(l label, r *rule) (target, error) {
 	}
 	// Later aspects need the selected, transitioned edges, not the original
 	// labels. Share the frozen attributes and lazy file sets with them.
-	*c = customRule{class: c.class, cfg: c.cfg, incoming: c.incoming, setting: c.setting, provides: c.provides, values: c.values, files: ctx.files, metadata: c.metadata}
+	*c = customRule{class: c.class, cfg: c.cfg, incoming: c.incoming, setting: c.setting, provides: c.provides, values: c.values, configuredFiles: ctx.configuredFiles, metadata: c.metadata}
 	return t, nil
 }
 

@@ -221,6 +221,7 @@ func TestAspectDependencies(t *testing.T) {
 	t.Setenv("USE_BAZEL_VERSION", "9.3.3")
 	files := map[string]string{
 		"BUILD": `load(":inspect.bzl", "lib", "report")
+genrule(name = "tool", outs = ["tool.sh"], executable = True, cmd = "touch $@")
 lib(name = "leaf")
 lib(name = "middle", deps = [":leaf"])
 lib(name = "root", deps = [":middle"], extra = [":leaf"])
@@ -229,9 +230,13 @@ report(name = "report", full = ":root", partial = ":root", plain = ":root")`,
 Index = provider()
 Summary = provider()
 def _lib(ctx):
+    if hasattr(ctx.file, "tool"):
+        fail("executable-only label exposed as a single file")
     return [OutputGroupInfo(inputs = [ctx.file.src])]
 lib = rule(implementation = _lib, attrs = {
     "src": attr.label(default = ":inspect.bzl", allow_single_file = True),
+    "opt": attr.label(allow_single_file = True),
+    "tool": attr.label(default = ":tool", executable = True, cfg = "exec"),
     "deps": attr.label_list(),
     "extra": attr.label_list(),
 })
@@ -247,7 +252,11 @@ sources = aspect(implementation = _sources, attr_aspects = ["deps"],
     exec_groups = {"validate": exec_group()},
     attrs = {"_config": attr.label(default = ":BUILD", allow_single_file = True)})
 def _index(target, ctx):
-    return [Index(names = target[Sources].names.to_list(), config = ctx.rule.attr._config.label.name)]
+    config = [
+        ctx.rule.attr._config.label.name, ctx.rule.file._config.path, ctx.rule.file.src.path,
+        ctx.rule.file.opt, ctx.rule.executable.tool.basename, hasattr(ctx.rule.file, "tool"),
+    ]
+    return [Index(names = target[Sources].names.to_list(), config = str(config))]
 index = aspect(implementation = _index, requires = [sources], attr_aspects = ["extra"], provides = [Index])
 def _summary(target, ctx):
     edges = [(d.label.name, Sources in d, Index in d, Summary in d) for d in ctx.rule.attr.deps + ctx.rule.attr.extra]

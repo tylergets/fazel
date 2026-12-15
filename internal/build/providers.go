@@ -304,12 +304,14 @@ func (r *rule) tagList() *starlark.List {
 func (a *analyzer) aspectRule(l label, r *rule, scope aspectScope, kind string, result *aspectResult) (*starlarkstruct.Struct, error) {
 	attrs := starlark.StringDict{"name": starlark.String(l.name)}
 	files := fileAttributes{}
+	var file, executable *starlarkstruct.Struct
 	if r.executable || len(r.args) > 0 {
 		attrs["args"] = r.args.list()
 	}
 	if r.custom != nil {
 		maps.Copy(attrs, r.custom.values)
 		files = r.custom.files
+		file, executable = r.custom.file, r.custom.executable
 	} else {
 		attrs["tags"] = r.tagList()
 		inputs := map[string]stringList{"srcs": r.srcs, "data": r.data, "toolchains": r.templateDeps}
@@ -351,6 +353,8 @@ func (a *analyzer) aspectRule(l label, r *rule, scope aspectScope, kind string, 
 	// aspects on this path. Don't extend the rule's cached file map.
 	sharedFiles := r.custom != nil
 	for _, base := range scope.bases {
+		file = mergeAspectFiles("file", file, base.file, attrs)
+		executable = mergeAspectFiles("executable", executable, base.executable, attrs)
 		for name, value := range base.attrs {
 			if attrs[name] == nil {
 				attrs[name] = value
@@ -438,6 +442,12 @@ func (a *analyzer) aspectRule(l label, r *rule, scope aspectScope, kind string, 
 		return nil, err
 	}
 	attrs.Freeze()
+	if file == nil {
+		file = record("file", nil)
+	}
+	if executable == nil {
+		executable = record("executable", nil)
+	}
 	var ruleAttrs, ruleFiles starlark.HasAttrs = record("attr", attrs), &files
 	if metadata != nil {
 		ruleAttrs = &metadataView{ruleAttrs, metadata, false}
@@ -445,7 +455,33 @@ func (a *analyzer) aspectRule(l label, r *rule, scope aspectScope, kind string, 
 	}
 	return record("rule", starlark.StringDict{
 		"kind": starlark.String(kind), "attr": ruleAttrs, "files": ruleFiles, "toolchains": tools,
+		"file": file, "executable": executable,
 	}), nil
+}
+
+// A rule's own attribute wins even if it doesn't expose a single file.
+// Share the original view unless a preceding aspect contributes a field.
+func mergeAspectFiles(kind string, current, base *starlarkstruct.Struct, attrs starlark.StringDict) *starlarkstruct.Struct {
+	if base == nil {
+		return current
+	}
+	var merged starlark.StringDict
+	for _, name := range base.AttrNames() {
+		if attrs[name] != nil {
+			continue
+		}
+		if merged == nil {
+			merged = starlark.StringDict{}
+			if current != nil {
+				current.ToStringDict(merged)
+			}
+		}
+		merged[name], _ = base.Attr(name)
+	}
+	if merged == nil {
+		return current
+	}
+	return record(kind, merged)
 }
 
 func propagationContext(l label, kind string, attrs starlark.StringDict) starlark.Value {
@@ -597,8 +633,8 @@ func (def *aspect) dependsOn(base *aspect) (bool, error) {
 }
 
 type aspectResult struct {
+	configuredFiles
 	providers, attrs starlark.StringDict
-	files            fileAttributes
 	propagate        stringList
 }
 
@@ -801,7 +837,7 @@ func (a *analyzer) aspectProviders(l label, child target, scope aspectScope) (*a
 		if _, err := a.configureContext(l, params, ctx); err != nil {
 			return nil, err
 		}
-		value.attrs, value.files = params.custom.values, ctx.files
+		value.attrs, value.configuredFiles = params.custom.values, ctx.configuredFiles
 	}
 	result, err := starlark.Call(a.thread(l.String()), def.impl, starlark.Tuple{dep, ctx}, nil)
 	if err != nil {

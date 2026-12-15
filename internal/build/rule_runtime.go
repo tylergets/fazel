@@ -64,22 +64,29 @@ func parseFragments(names stringList) (ruleFragments, bool) {
 	return f, true
 }
 
+// Preserve the configured file views for aspects without retaining the
+// entire rule context or resolving any of the labels again.
+type configuredFiles struct {
+	files            fileAttributes
+	file, executable *starlarkstruct.Struct
+}
+
 // Provider-only libraries usually access just ctx.attr and ctx.files. Bind
 // the action methods only when an implementation actually uses ctx.actions.
 type ruleContext struct {
-	rule                   *starlarkstruct.Struct // underlying rule for an aspect
-	fragments              ruleFragments
-	features               featureRequests
-	split                  *starlarkstruct.Struct
-	setting                starlark.Value
-	actions                *ruleActions
-	methods                starlark.Value
-	attr, file, executable *starlarkstruct.Struct
-	outputs                *ruleOutputs
-	files                  fileAttributes
-	metadata               *metadataEdge
-	locations              map[label][]locationSource
-	toolchains             starlark.Value
+	configuredFiles
+	rule       *starlarkstruct.Struct // underlying rule for an aspect
+	fragments  ruleFragments
+	features   featureRequests
+	split      *starlarkstruct.Struct
+	setting    starlark.Value
+	actions    *ruleActions
+	methods    starlark.Value
+	attr       *starlarkstruct.Struct
+	outputs    *ruleOutputs
+	metadata   *metadataEdge
+	locations  map[label][]locationSource
+	toolchains starlark.Value
 }
 
 func (*ruleContext) Type() string          { return "ctx" }
