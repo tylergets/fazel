@@ -298,9 +298,14 @@ bazel_dep(name="libdata")
 local_path_override(module_name="support", path="support")
 local_path_override(module_name="libdata", path="libdata")
 fixtures = use_extension("@support//:extension.bzl", "fixtures")
-use_repo(fixtures, marker_alias="marker")
+use_repo(fixtures, marker_alias="marker", other="replaced")
 override_repo(fixtures, replaced="libdata")
-inject_repo(fixtures, injected="libdata")`,
+inject_repo(fixtures, injected="libdata")
+tool = use_repo_rule("@support//:extension.bzl", "tool")
+tool(name="first")
+tool(name="second")
+single = use_repo_rule("@support//:extension.bzl", "single")
+single(name="third")`,
 			"libdata/MODULE.bazel": `module(name="libdata")`,
 			"libdata/BUILD":        `filegroup(name="empty", visibility=["//visibility:public"])`,
 			"support/MODULE.bazel": `module(name="support")
@@ -308,7 +313,9 @@ bazel_dep(name="libdata", repo_name="data_alias")
 fixtures = use_extension("//:extension.bzl", "fixtures")
 use_repo(fixtures, implicit="payload", alt="replaced")`,
 			// These imports appear in the mapping even though no BUILD file
-			// loads @implicit or @alt. Only the marker should be fetched.
+			// loads @implicit or @alt. Only the marker should be fetched
+			// from fixtures. Of the direct rules, only @first and @second
+			// have the same prefix and should share a wildcard row.
 			"support/extension.bzl": `def _repo(ctx):
     if not ctx.name.endswith("marker"):
         fail("unexpected repository fetch: " + ctx.name)
@@ -320,10 +327,15 @@ def _fixtures(ctx):
     repo(name="payload")
     repo(name="replaced")
     repo(name="marker", injected="@injected//:empty", replaced="@replaced//:empty")
-fixtures = module_extension(implementation=_fixtures)`,
+fixtures = module_extension(implementation=_fixtures)
+def _tool(ctx):
+    ctx.file("BUILD", 'filegroup(name="tool", visibility=["//visibility:public"])')
+tool = repository_rule(implementation=_tool)
+single = repository_rule(implementation=_tool)`,
 			"support/BUILD": `filegroup(name="marker", visibility=["//visibility:public"])`,
 			"BUILD": `load(":tools.bzl", "app", "inspect")
-filegroup(name="helper", srcs=["@support//:marker", "@marker_alias//:marker"])
+filegroup(name="helper", srcs=["@support//:marker", "@marker_alias//:marker",
+    "@first//:tool", "@second//:tool", "@third//:tool"])
 app(name="app", data="name with spaces", helper=":helper")
 alias(name="service", actual=":app")
 inspect(name="report", binary=":service")`,

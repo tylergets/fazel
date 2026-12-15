@@ -235,10 +235,30 @@ func (a *analyzer) repoMapping(l label, files *ruleRunfiles) (string, error) {
 	var out strings.Builder
 	// Sort fields before serialization: "support+" precedes
 	// "support++ext+repo" even though '+' sorts before ','.
-	for _, from := range slices.Sorted(maps.Keys(sources)) {
+	names := slices.Sorted(maps.Keys(sources))
+	for len(names) > 0 {
+		from := names[0]
+		names = names[1:]
 		scope := r.scopes[from]
 		if scope == nil {
 			continue
+		}
+		// Bazel 9 merges consecutive siblings with the same mapping.
+		// Direct repository rules can share a scope across different
+		// prefixes, and a generated name can itself contain '+'.
+		source := from
+		if r.separator == "+" {
+			if last := strings.LastIndexByte(from, '+'); last >= 0 {
+				prefix := from[:last+1]
+				remaining := len(names)
+				for len(names) > 0 && r.scopes[names[0]] == scope &&
+					strings.HasPrefix(names[0], prefix) && !strings.Contains(names[0][last+1:], "+") {
+					names = names[1:]
+				}
+				if len(names) != remaining {
+					source = prefix + "*"
+				}
+			}
 		}
 		rows, cached := relevant[scope]
 		if !cached {
@@ -265,7 +285,7 @@ func (a *analyzer) repoMapping(l label, files *ruleRunfiles) (string, error) {
 			relevant[scope] = rows
 		}
 		for _, row := range rows {
-			out.WriteString(from)
+			out.WriteString(source)
 			out.WriteByte(',')
 			out.WriteString(row.alias)
 			out.WriteByte(',')

@@ -1183,7 +1183,10 @@ and the Bzlmod `repo_mapping_manifest` as action inputs. The shared graph
 stores logical paths. Fazel resolves absolute manifest destinations in
 the receiving checkout and caches the resulting text locally.
 Repository mappings include aliases from transitive dependencies, even
-when only a root symlink names the destination. `inject_repo` adds a new
+when only a root symlink names the destination. Bazel 9 mode groups
+consecutive sibling repositories with a shared mapping under a wildcard
+such as `+tool+*`. Bazel 7 mode lists each repository separately.
+`inject_repo` adds a new
 name to an extension's repositories; `override_repo` replaces a generated
 one. Both resolve through the root module's imports.
 
