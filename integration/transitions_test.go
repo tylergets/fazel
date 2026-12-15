@@ -11,17 +11,15 @@ import (
 	"fazel/internal/cache"
 )
 
-// bazel_env distinguishes resolved toolchains from toolchain types with
-// an aspect, FeatureFlagInfo and a config_setting for each entry. Its
-// launcher also applies a second aspect to the transitioned executable.
-func TestBazelEnvSelection(t *testing.T) {
-	s := setup(t)
+var envTargets = []string{"//:report", "//:dev", "//:env/tools/node", "//:node_path", "//:node_link"}
+
+func envCheckout(t testing.TB) func() string {
 	t.Setenv("USE_BAZEL_VERSION", "9.3.3")
 	module, err := os.ReadFile(filepath.Join(os.Getenv(vitestSDKProject.src), "MODULE.base"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	checkout := func() string {
+	return func() string {
 		dir := vitestSDKProject.checkout(t)
 		writeWorkspace(t, dir, map[string]string{
 			"MODULE.bazel": string(module) + "\n" + `bazel_dep(name = "bazel_env.bzl", version = "0.11.1")
@@ -63,32 +61,45 @@ genrule(
 		})
 		return dir
 	}
+}
+
+func envProducts(t testing.TB, dir, tool, local string) map[string]fingerprint {
+	repos := filepath.Join(local, "repositories")
+	if tool == "bazel" {
+		out, err := filepath.EvalSymlinks(filepath.Join(dir, "bazel-out"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Bazel protects the generated tree even from TempDir cleanup.
+		t.Cleanup(func() { os.Chmod(filepath.Join(out, "bazel_env-opt/bin/dev/bin"), 0755) })
+		repos = filepath.Join(out, "../../..", "external")
+	}
+	got := map[string]fingerprint{}
+	for _, config := range []string{"k8-fastbuild", "bazel_env-opt", "k8-opt-exec", "k8-opt-ST-f7ead6e6535a", "k8-opt-exec-ST-f7ead6e6535a"} {
+		bin := filepath.Join(dir, tool+"-out", config, "bin")
+		if tool == "fazel" && config == "k8-fastbuild" {
+			bin = filepath.Join(dir, "fazel-bin")
+		}
+		for name, file := range (project{}).scanWithRepositories(t, bin, dir, repos) {
+			got[config+"/"+name] = file
+		}
+	}
+	if len(got) != 17 {
+		t.Fatalf("%s: expected seventeen environment and selection products: %v", tool, got)
+	}
+	return got
+}
+
+// bazel_env distinguishes resolved toolchains from toolchain types with
+// an aspect, FeatureFlagInfo and a config_setting for each entry. Its
+// launcher also applies a second aspect to the transitioned executable.
+func TestBazelEnvSelection(t *testing.T) {
+	s := setup(t)
+	checkout := envCheckout(t)
 	ref := checkout()
-	targets := []string{"//:report", "//:dev", "//:env/tools/node", "//:node_path", "//:node_link"}
-	run(t, ref, os.Getenv("BAZEL_9"), bazel9Args(t.TempDir(), "build", targets...)...)
-	out, err := filepath.EvalSymlinks(filepath.Join(ref, "bazel-out"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	// Bazel protects the generated tree even from TempDir cleanup.
-	t.Cleanup(func() { os.Chmod(filepath.Join(out, "bazel_env-opt/bin/dev/bin"), 0755) })
-	products := func(dir, tool, repos string) map[string]fingerprint {
-		got := map[string]fingerprint{}
-		for _, config := range []string{"k8-fastbuild", "bazel_env-opt", "k8-opt-exec", "k8-opt-ST-f7ead6e6535a", "k8-opt-exec-ST-f7ead6e6535a"} {
-			bin := filepath.Join(dir, tool+"-out", config, "bin")
-			if tool == "fazel" && config == "k8-fastbuild" {
-				bin = filepath.Join(dir, "fazel-bin")
-			}
-			for name, file := range (project{}).scanWithRepositories(t, bin, dir, repos) {
-				got[config+"/"+name] = file
-			}
-		}
-		if len(got) != 17 {
-			t.Fatalf("%s: expected seventeen environment and selection products: %v", tool, got)
-		}
-		return got
-	}
-	want := products(ref, "bazel", filepath.Join(out, "../../..", "external"))
+	run(t, ref, os.Getenv("BAZEL_9"), bazel9Args(t.TempDir(), "build", envTargets...)...)
+	want := envProducts(t, ref, "bazel", "")
+	out := filepath.Join(ref, "bazel-out")
 	if data, err := os.ReadFile(filepath.Join(out, "k8-fastbuild/bin/resolved")); err != nil || string(data) != "type\nlocal SDK\n" {
 		t.Fatalf("Bazel selection: %q: %v", data, err)
 	}
@@ -119,7 +130,7 @@ genrule(
 			// Bazel's physical bin depth must preserve them.
 			writeWorkspace(t, dir, map[string]string{"fazel-bin/previous": "keep\n"})
 		}
-		st := s.build(t, dir, local, append(flags, targets...)...)
+		st := s.build(t, dir, local, append(flags, envTargets...)...)
 		// The upstream dev_all_tools action explicitly sets no-cache.
 		if st.Hit != warm || st.Executed+st.Restored != 15 || warm && (st.Restored != 14 || st.Evaluations != 0) {
 			t.Fatalf("warm=%v: %+v", warm, st)
@@ -133,7 +144,7 @@ genrule(
 				t.Fatal(err)
 			}
 		}
-		compareProducts(t, want, products(dir, "fazel", filepath.Join(local, "repositories")))
+		compareProducts(t, want, envProducts(t, dir, "fazel", local))
 		t.Logf("seventeen products match Bazel: %+v", st)
 		// Delete the installed tool's runfiles to exercise replacement from
 		// the run graph, including a separate worker with immediate cleanup.

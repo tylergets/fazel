@@ -968,7 +968,9 @@ toolchain type from a concrete filegroup. It builds a formatter and a
 `$(NODE_PATH)` launcher using upstream Node, `chmod` and `sha256sum` toolchains.
 Seventeen products across five configurations match Bazel 9.3.3, including
 the SDK directory links. A fresh HTTP worker restores fourteen actions and
-executes the upstream `no-cache` action.
+executes the upstream `no-cache` action. The
+[environment benchmark](benchmarks/BAZEL_ENV_BENCHMARKS.md) measures the
+cost of staging the official Node binary for that action.
 
 ## How cache reuse works
 
@@ -1007,8 +1009,10 @@ tool paths before reusing its output. The Nix package and dev shell set
 Up to eight workers hash sources, respecting `--jobs`. Fazel retains up to
 32 MiB of small source files for staging. Larger files are streamed and
 checked again when an action needs a staged copy. On Linux, Fazel caches
-digests of files over 1 MiB in extracted archives locally, checking device,
-inode, size, modification time and change time before reuse.
+digests of repository files over 1 MiB locally. On filesystems with reflink
+support, Fazel can stage a private copy-on-write snapshot instead of streaming
+those bytes again. It checks the open file's device, inode, size, modification
+time and change time against the digest record before and after cloning.
 Toolchains can expose thousands of optional files. For SDKs extracted by
 repository rules, Fazel hashes just the files needed by requested outputs,
 actions and runtime trees.
@@ -1103,6 +1107,7 @@ nix develop -c go test -count=1 -v ./...          # Run tests with verbose outpu
 ./scripts/benchmark.sh --typescript 3             # TypeScript 7 SDK, warm RSS and compiler change
 ./scripts/benchmark.sh --compiler-change 10       # Isolate the switch to 5.8.2, including CPU time
 ./scripts/benchmark.sh --fresh-worker 10          # Empty disk cache, HTTP restore of tar and Vitest
+./scripts/benchmark.sh --bazel-env 4              # Node SDK, formatter and upstream bazel_env launchers
 ./scripts/benchmark.sh --npm 3                    # Imports, lockfile translation, linking and TypeScript
 ./scripts/benchmark.sh --transitions 3            # C++ variants, wrapped test and split transitions
 ./scripts/benchmark.sh --exec 3                   # Target and exec generators
