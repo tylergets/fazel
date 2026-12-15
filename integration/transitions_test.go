@@ -359,6 +359,56 @@ inspect = rule(implementation = _inspect, cfg = _incoming, attrs = {
 	}
 }
 
+// Split dictionaries expose three different views: the flattened target
+// dictionary, the per-branch mapping and the ordered list of input files.
+func TestSplitDictionaries(t *testing.T) {
+	s := setup(t)
+	t.Setenv("USE_BAZEL_VERSION", "9.3.3")
+	module, err := os.ReadFile("cc9/MODULE.bazel")
+	if err != nil {
+		t.Fatal(err)
+	}
+	files := map[string]string{
+		"MODULE.bazel": string(module),
+		"BUILD": `load(":rules.bzl", "report")
+genrule(name="first", outs=["a"], cmd="echo a > $@")
+genrule(name="second", outs=["b"], cmd="echo b > $@")
+report(name="summary",
+    srcs={"beta":":second", "src":":BUILD", "alpha":":first", "again":":second"},
+    deps={":BUILD":"src", ":second":"beta", ":first":"alpha"})`,
+		"rules.bzl": `def _modes(settings, attr):
+    return {k: {"//command_line_option:compilation_mode":k} for k in ["opt", "dbg"]}
+modes = transition(implementation=_modes, inputs=[], outputs=["//command_line_option:compilation_mode"])
+
+def _path(dep):
+    return dep.files.to_list()[0].path
+
+def _report(ctx):
+    out = ctx.actions.declare_file("report.txt")
+    ctx.actions.write(out, "\n".join([str(v) for v in [
+        [(k, _path(d)) for k,d in ctx.attr.srcs.items()],
+        [(_path(d), v) for d,v in ctx.attr.deps.items()],
+        [(k, [(s, _path(d)) for s,d in ds.items()]) for k,ds in ctx.split_attr.srcs.items()],
+        [(k, [(_path(d), ctx.attr.deps[d]) for d in ds]) for k,ds in ctx.split_attr.deps.items()],
+        [f.path for f in ctx.files.srcs],
+        [f.path for f in ctx.files.deps],
+    ]]))
+    return [DefaultInfo(files=depset([out]))]
+report = rule(implementation=_report, attrs={
+    "srcs": attr.string_keyed_label_dict(allow_files=True, cfg=modes),
+    "deps": attr.label_keyed_string_dict(allow_files=True, cfg=modes),
+    "_allowlist_function_transition": attr.label(default="@bazel_tools//tools/allowlists/function_transition_allowlist"),
+})`,
+	}
+	ref, dir := t.TempDir(), t.TempDir()
+	writeWorkspace(t, ref, files)
+	writeWorkspace(t, dir, files)
+	run(t, ref, os.Getenv("BAZEL_9"), bazel9Args(t.TempDir(), "build", "//:summary")...)
+	s.build(t, dir, t.TempDir(), "//:summary")
+	p := project{name: "split dictionaries", count: 1}
+	compareProducts(t, p.products(t, filepath.Join(ref, "bazel-bin")), p.products(t, filepath.Join(dir, "fazel-bin")))
+}
+
 // The fingerprint must use the canonical name of the external setting,
 // sorted after the main one. Splitting back to both declaration defaults
 // must also restore the original providers and configuration directory.

@@ -1122,6 +1122,83 @@ func (a *analyzer) transitionLabels(pkg string, c *customRule, attrs starlark.St
 	return nil
 }
 
+// Resolution visits one configuration at a time. Bazel flattens the
+// results in label order, with each configured target appearing once.
+// In particular a source file belongs to every split but has no config.
+func (in *inputAttr) configuredDict(branches []branch, deps []starlark.Value, split *starlark.Dict) (*starlark.Dict, []starlark.Value, error) {
+	n := len(in.labels)
+	stringsFirst := in.kind == "string_keyed_label_dict"
+	dict := starlark.NewDict(n)
+	if n == 0 {
+		return dict, deps, nil
+	}
+	type configured struct {
+		label
+		cfg *analyzer
+	}
+	seen := make(map[configured]*dependency, len(deps))
+	flat := make([]starlark.Value, 0, len(deps))
+	for i, alias := range in.aliases {
+		for j := range branches {
+			index := j*n + i
+			d := deps[index].(*dependency)
+			k := configured{d.label, d.aspectConfig()}
+			if prev := seen[k]; prev != nil {
+				if !stringsFirst && j == 0 {
+					return nil, nil, fmt.Errorf("duplicate label %s", d)
+				}
+				deps[index] = prev // split keys must work as lookups in ctx.attr
+				continue
+			}
+			seen[k] = d
+			flat = append(flat, d)
+			if !stringsFirst {
+				if err := dict.SetKey(d, alias); err != nil {
+					return nil, nil, err
+				}
+			}
+		}
+	}
+	// Split keys follow the first prerequisite. For an unconfigured
+	// source, all keys arrive together in the transition's original order.
+	var order []int
+	if len(branches) > 1 && deps[0].(*dependency).aspectConfig() == nil {
+		order = make([]int, len(branches))
+		for i := range order {
+			order[i] = i
+		}
+		slices.SortFunc(order, func(i, j int) int { return cmp.Compare(branches[i].order, branches[j].order) })
+	}
+	for j := range branches {
+		if order != nil {
+			j = order[j]
+		}
+		row := deps[j*n : (j+1)*n]
+		var value starlark.Value
+		if stringsFirst {
+			// The last configured target for each string wins in ctx.attr.
+			m := dict
+			if j != len(branches)-1 {
+				m = starlark.NewDict(n)
+			}
+			for i, d := range row {
+				if err := m.SetKey(in.aliases[i], d); err != nil {
+					return nil, nil, err
+				}
+			}
+			value = m
+		} else if split != nil {
+			value = starlark.NewList(row)
+		}
+		if split != nil {
+			if err := split.SetKey(branches[j].key, value); err != nil {
+				return nil, nil, err
+			}
+		}
+	}
+	return dict, flat, nil
+}
+
 // Rules and aspects resolve their own attribute edges in the same way.
 // Return the data labels used for location expansion in executable args.
 func (a *analyzer) configureContext(l label, r *rule, ctx *ruleContext) ([]label, error) {
@@ -1183,7 +1260,8 @@ func (a *analyzer) configureContext(l label, r *rule, ctx *ruleContext) ([]label
 			if in.kind == "executable" {
 				executables[key] = starlark.None
 			}
-			branches := []branch{{starlark.None, cfg}}
+			branches := []branch{{key: starlark.None, cfg: cfg}}
+			isDict := in.kind == "label_keyed_string_dict" || in.kind == "string_keyed_label_dict"
 			var byKey *starlark.Dict
 			if in.cfg == noneTransition {
 				branches[0].cfg = a.noConfig()
@@ -1192,9 +1270,6 @@ func (a *analyzer) configureContext(l label, r *rule, ctx *ruleContext) ([]label
 				branches, err = a.transition(in.cfg, raw, false)
 				if err != nil {
 					return nil, err
-				}
-				if len(branches) != 1 && (in.kind == "label_keyed_string_dict" || in.kind == "string_keyed_label_dict") {
-					return nil, fmt.Errorf("%s: split transition on %s is unsupported", key, in.kind)
 				}
 				byKey = starlark.NewDict(len(branches))
 				split[key] = byKey
@@ -1284,16 +1359,9 @@ func (a *analyzer) configureContext(l label, r *rule, ctx *ruleContext) ([]label
 						return cmp.Or(strings.Compare(lr, rr), strings.Compare(lp, rp), strings.Compare(left.name, right.name))
 					})
 				}
-				for _, value := range deps[start:] {
-					d := value.(*dependency)
-					filesByAttr[key] = append(filesByAttr[key], d.files)
-					if key == "data" && len(r.args) > 0 {
-						dataLabels = append(dataLabels, d.label)
-					}
-				}
-				if byKey != nil && len(deps) > start && in.kind != "string_keyed_label_dict" {
+				if byKey != nil && len(deps) > start && !isDict {
 					v := deps[start]
-					if in.kind == "label_list" || in.kind == "label_keyed_string_dict" {
+					if in.kind == "label_list" {
 						v = starlark.NewList(deps[start:])
 					}
 					if err := byKey.SetKey(branch.key, v); err != nil {
@@ -1301,41 +1369,23 @@ func (a *analyzer) configureContext(l label, r *rule, ctx *ruleContext) ([]label
 					}
 				}
 			}
-			if in.kind == "label_keyed_string_dict" {
-				// Preserve the caller's order while replacing label keys with
-				// configured targets. Different spellings can name one target.
-				dict := starlark.NewDict(len(deps))
-				seen := make(map[label]bool, len(deps))
-				for i, value := range deps {
-					dep := value.(*dependency)
-					if seen[dep.label] {
-						return nil, fmt.Errorf("%s: duplicate label %s", key, dep)
-					}
-					seen[dep.label] = true
-					if err := dict.SetKey(dep, in.aliases[i]); err != nil {
-						return nil, err
-					}
+			if isDict {
+				var err error
+				c.values[key], deps, err = in.configuredDict(branches, deps, byKey)
+				if err != nil {
+					return nil, fmt.Errorf("%s: %w", key, err)
 				}
-				c.values[key] = dict
-			} else if in.kind == "string_keyed_label_dict" {
-				dict := starlark.NewDict(len(deps))
-				for i, dep := range deps {
-					if err := dict.SetKey(in.aliases[i], dep); err != nil {
-						return nil, err
-					}
-				}
-				// Bazel preserves string keys in split_attr, whereas
-				// label-keyed dictionaries expose only their target keys.
-				if byKey != nil && len(deps) != 0 {
-					if err := byKey.SetKey(branches[0].key, dict); err != nil {
-						return nil, err
-					}
-				}
-				c.values[key] = dict
 			} else if in.kind == "label_list" || byKey != nil {
 				c.values[key] = starlark.NewList(deps)
 			} else if len(deps) == 1 {
 				c.values[key] = deps[0]
+			}
+			for _, value := range deps {
+				d := value.(*dependency)
+				filesByAttr[key] = append(filesByAttr[key], d.files)
+				if key == "data" && len(r.args) > 0 {
+					dataLabels = append(dataLabels, d.label)
+				}
 			}
 		}
 		if c.values[key] == starlark.None {

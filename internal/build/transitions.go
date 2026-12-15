@@ -322,8 +322,9 @@ func (p *loader) flagValue(match flagMatch) (starlark.Value, error) {
 }
 
 type branch struct {
-	key starlark.Value
-	cfg *analyzer
+	key   starlark.Value
+	cfg   *analyzer
+	order int // transition declaration order, before sorting configured dependencies
 }
 
 func (a *analyzer) transition(t *transition, attrs starlark.StringDict, incoming bool) ([]branch, error) {
@@ -355,7 +356,7 @@ func (a *analyzer) transition(t *transition, attrs starlark.StringDict, incoming
 	}
 	items := d.Items()
 	if len(items) == 0 {
-		return []branch{{starlark.None, a}}, nil
+		return []branch{{key: starlark.None, cfg: a}}, nil
 	}
 	if _, split := items[0][1].(*starlark.Dict); !split {
 		items = []starlark.Tuple{{starlark.None, d}}
@@ -447,7 +448,7 @@ func (a *analyzer) transition(t *transition, attrs starlark.StringDict, incoming
 		if err != nil {
 			return nil, err
 		}
-		branches = append(branches, branch{item[0], cfg})
+		branches = append(branches, branch{item[0], cfg, len(branches)})
 	}
 	// Bazel's SplitDependencyComparator orders configured dependencies by
 	// mnemonic, not by the keys or insertion order of the returned dict.
