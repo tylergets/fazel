@@ -115,8 +115,12 @@ func TestBazelEnvSelection(t *testing.T) {
 	}
 	run(t, ref, "env", "BUILD_WORKSPACE_DIRECTORY="+ref, "bash", filepath.Join(out, "bazel_env-opt/bin/dev.sh"), "update-symlink")
 	wantOutput := tool(ref)
-	node := ".dev/toolchains/node/bin/nodejs/bin/node"
-	wantNode := run(t, ref, "sha256sum", node)
+	sdk := func(dir string) string {
+		bin := filepath.Join(dir, ".dev/toolchains/node/bin/nodejs/bin")
+		run(t, bin, "test", "-x", "node")
+		return string(run(t, bin, "sha256sum", "node")) + string(run(t, bin, "readlink", "npm", "npx", "corepack"))
+	}
+	wantNode := sdk(ref)
 	if !strings.Contains(wantOutput, "opt\nlocal SDK\n<--mode=opt>") || !strings.HasSuffix(wantOutput, "<user input>\n") {
 		t.Fatalf("unexpected Bazel tool output: %q", wantOutput)
 	}
@@ -126,6 +130,9 @@ func TestBazelEnvSelection(t *testing.T) {
 		dir, local := checkout(), t.TempDir()
 		flags := []string{"--remote-cache=" + remote.URL, "--remote-upload", "--repository_disable_download"}
 		if warm {
+			// The remote analysis must carry enough information to restore
+			// the SDK without downloading or unpacking the original XZ file.
+			omitDistFiles(t, "node-", ".tar.xz")
 			// A new worker can already have unrelated outputs. Adopting
 			// Bazel's physical bin depth must preserve them.
 			writeWorkspace(t, dir, map[string]string{"fazel-bin/previous": "keep\n"})
@@ -163,7 +170,7 @@ func TestBazelEnvSelection(t *testing.T) {
 		if actual := tool(dir); actual != wantOutput {
 			t.Fatalf("installed tool: got %q, Bazel %q", actual, wantOutput)
 		}
-		if got := run(t, dir, "sha256sum", node); string(got) != string(wantNode) {
+		if got := sdk(dir); got != wantNode {
 			t.Fatalf("installed Node SDK: got %q, Bazel %q", got, wantNode)
 		}
 		// The upstream ELF interpreter isn't present in Nix's build sandbox.

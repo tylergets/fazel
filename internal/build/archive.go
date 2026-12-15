@@ -305,13 +305,14 @@ func (r *repository) extractArchive(c repositoryCache) error {
 		return err
 	}
 	defer os.RemoveAll(temp)
-	if err := r.Archive.populate(temp, c); err != nil {
+	if err := r.populate(temp, c); err != nil {
 		return err
 	}
 	return r.publish(temp)
 }
 
-func (src *archiveSource) populate(temp string, c repositoryCache) error {
+func (r *repository) populate(temp string, c repositoryCache) error {
+	src := r.Archive
 	dest := temp
 	if src.Output != "" {
 		if !validPath(src.Output) {
@@ -322,7 +323,7 @@ func (src *archiveSource) populate(temp string, c repositoryCache) error {
 			return err
 		}
 	}
-	if err := src.unpackPrimary(dest, c); err != nil {
+	if err := r.unpackPrimary(dest, c); err != nil {
 		return err
 	}
 	if len(src.Additional) > 0 {
@@ -410,20 +411,25 @@ func (src *archiveSource) populate(temp string, c repositoryCache) error {
 // reads have already published the verified primary archive. Copy it into
 // the private tree rather than decompressing it a second time. The final
 // recipe is still self-contained for a worker without that snapshot.
-func (src *archiveSource) unpackPrimary(dest string, c repositoryCache) error {
-	if len(src.Files) == 0 && len(src.Additional) == 0 || len(src.Patches) != 0 || src.Override != nil || len(src.Overlay) != 0 {
-		return src.unpack(dest, c)
+func (r *repository) unpackPrimary(dest string, c repositoryCache) error {
+	src := r.Archive
+	if (len(src.Files) != 0 || len(src.Additional) != 0) && len(src.Patches) == 0 && src.Override == nil && len(src.Overlay) == 0 {
+		base := *src
+		base.Files, base.Additional = nil, nil
+		snapshot := repository{Archive: &base}
+		if snapshot.archiveReady(c.store.Dir) {
+			if c.progress != nil {
+				defer c.progress.Activity("Copying " + src.File)()
+			}
+			return os.CopyFS(dest, os.DirFS(path.Join(snapshot.localRoot, base.Output)))
+		}
 	}
-	base := *src
-	base.Files, base.Additional = nil, nil
-	snapshot := repository{Archive: &base}
-	if !snapshot.archiveReady(c.store.Dir) {
-		return src.unpack(dest, c)
+	if r.TarZstd != "" && src.isXZ() {
+		if ok, err := src.restoreSnapshot(dest, c, r.TarZstd); ok || err != nil {
+			return err
+		}
 	}
-	if c.progress != nil {
-		defer c.progress.Activity("Copying " + src.File)()
-	}
-	return os.CopyFS(dest, os.DirFS(path.Join(snapshot.localRoot, base.Output)))
+	return src.unpack(dest, c)
 }
 
 // A rules_ts repository adds one archive per native platform. Reserve
@@ -485,6 +491,7 @@ func (src *archiveSource) unpack(dest string, c repositoryCache) error {
 	sum := algorithm.New()
 	stream := io.TeeReader(f, sum)
 	var extractErr error
+	var snapshot *tarSnapshot
 	if src.Format == "zip" || src.Format == "" && strings.HasSuffix(src.File, ".zip") {
 		extractErr = src.extractZip(stream, dest)
 	} else {
@@ -492,13 +499,25 @@ func (src *archiveSource) unpack(dest string, c repositoryCache) error {
 		if err != nil {
 			return err
 		}
-		extractErr = src.extract(stream, dest, c.jobs > 1 && info.Size() >= 512<<10)
+		if src.isXZ() {
+			if info.Size() >= 8<<20 {
+				snapshot = startSnapshot(c.store)
+			}
+			cmd := exec.Command("xz", "--decompress", "--stdout", "--format=xz", "--memlimit-decompress=256MiB")
+			extractErr = src.extractCommand(cmd, stream, dest, snapshot)
+		} else {
+			extractErr = src.extract(stream, dest, c.jobs > 1 && info.Size() >= 512<<10)
+		}
 	}
-	if _, err := io.Copy(io.Discard, stream); err != nil {
+	_, err = io.Copy(io.Discard, stream)
+	if err == nil && !bytes.Equal(sum.Sum(nil), want) {
+		err = fmt.Errorf("%s mismatch for %s", algorithm, src.File)
+	}
+	if snapshot != nil {
+		snapshot.finish(src, c, err == nil && extractErr == nil)
+	}
+	if err != nil {
 		return err
-	}
-	if !bytes.Equal(sum.Sum(nil), want) {
-		return fmt.Errorf("%s mismatch for %s", algorithm, src.File)
 	}
 	return extractErr
 }
@@ -597,36 +616,21 @@ func writeMember(parent *os.Root, name string, mode os.FileMode, src io.Reader, 
 	return err
 }
 
-func (s *archiveSource) extract(stream io.Reader, dir string, pipeline bool) error {
-	name := s.File
+func (s *archiveSource) archiveName() string {
 	if s.Format != "" {
-		name = "." + s.Format
+		return "." + s.Format
 	}
+	return s.File
+}
+
+func (s *archiveSource) isXZ() bool {
+	name := s.archiveName()
+	return strings.HasSuffix(name, ".tar.xz") || strings.HasSuffix(name, ".txz")
+}
+
+func (s *archiveSource) extract(stream io.Reader, dir string, pipeline bool) error {
+	name := s.archiveName()
 	switch {
-	case strings.HasSuffix(name, ".tar.xz"), strings.HasSuffix(name, ".txz"):
-		// Feed decompressed bytes through the same confined tar reader.
-		// Wait for the XZ checksum and for the stdin copier to finish
-		// hashing compressed input, including on early tar errors.
-		cmd := exec.Command("xz", "--decompress", "--stdout", "--format=xz", "--memlimit-decompress=256MiB")
-		var stderr bytes.Buffer
-		cmd.Env, cmd.Stdin, cmd.Stderr = []string{}, stream, &stderr
-		out, err := cmd.StdoutPipe()
-		if err != nil {
-			return err
-		}
-		if err := cmd.Start(); err != nil {
-			return err
-		}
-		extractErr := s.extractTar(bufio.NewReaderSize(out, 64<<10), dir)
-		out.Close()
-		err = cmd.Wait()
-		if extractErr != nil {
-			return extractErr
-		}
-		if err != nil {
-			return fmt.Errorf("xz %s: %w: %s", s.File, err, &stderr)
-		}
-		return nil
 	case strings.HasSuffix(name, ".tar.gz"), strings.HasSuffix(name, ".tgz"):
 		gz, err := gzip.NewReader(stream)
 		if err != nil {

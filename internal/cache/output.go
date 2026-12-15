@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
+	"hash"
 	"io"
 	"os"
 	"path/filepath"
@@ -142,10 +143,68 @@ func (s Store) PutStream(key string, digest *string, write func(io.Writer) error
 		_, err := dst.WriteAt(bindKey(h, key), 0)
 		return err
 	})
-	if err != nil || !s.Upload || s.Remote == "" {
+	if err != nil {
 		return err
 	}
-	entry, err := os.Open(name)
+	return s.uploadRecord(key)
+}
+
+// Blob is a streaming record whose key is only known after encoding. Keep
+// its checksum state so publishing doesn't require rereading the payload.
+type Blob struct {
+	io.Writer
+	file  *os.File
+	sum   hash.Hash
+	store Store
+}
+
+func (s Store) NewBlob() (*Blob, error) {
+	f, err := os.CreateTemp(s.Dir, ".blob-")
+	if err != nil {
+		return nil, err
+	}
+	if _, err := f.Seek(sha256.Size, io.SeekStart); err != nil {
+		f.Close()
+		os.Remove(f.Name())
+		return nil, err
+	}
+	h := sha256.New()
+	return &Blob{io.MultiWriter(h, f), f, h, s}, nil
+}
+
+// Discard any unpublished bytes, including after a failed Commit.
+func (b *Blob) Discard() {
+	if b.file != nil {
+		b.file.Close()
+		os.Remove(b.file.Name())
+	}
+}
+
+func (b *Blob) Commit(kind string) (string, error) {
+	digest := hex.EncodeToString(b.sum.Sum(nil))
+	key := Key(kind, digest)
+	if _, err := b.file.WriteAt(bindKey(b.sum, key), 0); err != nil {
+		return "", err
+	}
+	if err := b.file.Close(); err != nil {
+		return "", err
+	}
+	name := b.store.path(key)
+	if err := os.MkdirAll(filepath.Dir(name), 0755); err != nil {
+		return "", err
+	}
+	if err := os.Rename(b.file.Name(), name); err != nil {
+		return "", err
+	}
+	b.file = nil
+	return digest, b.store.uploadRecord(key)
+}
+
+func (s Store) uploadRecord(key string) error {
+	if !s.Upload || s.Remote == "" {
+		return nil
+	}
+	entry, err := os.Open(s.path(key))
 	if err != nil {
 		return err
 	}

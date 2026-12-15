@@ -24,6 +24,7 @@ type repositories map[string]*repository
 type repository struct {
 	Root             string              `json:",omitempty"`
 	Archive          *archiveSource      `json:",omitempty"`
+	TarZstd          string              `json:",omitempty"` // optional transport, not part of the recipe
 	Generated        map[string]repoFile `json:",omitempty"`
 	localRoot        string              // local to this cache, never serialized
 	Build            map[string]string   `json:",omitempty"`
@@ -217,6 +218,9 @@ func (g *graph) finishRepositories(c repositoryCache) error {
 		if r.Generated != nil && r.localRoot == "" {
 			// In-memory repository: no consumer requested a physical file.
 			ephemeral[name] = true
+		}
+		if !ephemeral[name] && r.Archive != nil && r.Archive.isXZ() {
+			r.TarZstd = r.Archive.snapshotDigest(c)
 		}
 	}
 	if len(ephemeral) > 0 {

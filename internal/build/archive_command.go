@@ -33,7 +33,7 @@ func (w *repoWork) prepareArchiveCommand() error {
 		return err
 	}
 	w.referenceMetadata(w.archive.Files)
-	if err := w.archive.populate(dir, w.a.repositoryCache); err != nil {
+	if err := (&repository{Archive: w.archive}).populate(dir, w.a.repositoryCache); err != nil {
 		return err
 	}
 	state := &archiveCommand{source: w.archive, before: map[string]string{}}

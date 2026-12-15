@@ -18,7 +18,7 @@
       system = "x86_64-linux";
       pkgs = import nixpkgs { inherit system; };
       tools = with pkgs; [ bash coreutils python3 nodejs ruby stdenv.cc binutils gnused gnugrep gawk findutils patch getent ];
-      testTools = with pkgs; [ bazel git xz ] ++ tools;
+      testTools = with pkgs; [ bazel git xz zstd ] ++ tools;
       toolPath = pkgs.lib.makeBinPath tools;
       # Nixpkgs rewrites the shebang in Bazel-generated shell scripts to
       # this Bash wrapper. Depend on the wrapper, not the Bazel executable.
@@ -287,7 +287,7 @@
         '';
         postInstall = ''
           wrapProgram "$out/bin/fazel" --set FAZEL_TOOL_PATH "${toolPath}" \
-            --prefix PATH : "${pkgs.lib.makeBinPath [ pkgs.patch pkgs.gitMinimal pkgs.bash pkgs.xz pkgs.getent ]}" \
+            --prefix PATH : "${pkgs.lib.makeBinPath [ pkgs.patch pkgs.gitMinimal pkgs.bash pkgs.xz pkgs.zstd pkgs.getent ]}" \
             --set FAZEL_SCRIPT_SHELL "${env.FAZEL_SCRIPT_SHELL}" \
             --set FAZEL_PYTHON "${env.FAZEL_PYTHON}" \
             --set FAZEL_JAVA_HOME "${env.FAZEL_JAVA_HOME}" \
