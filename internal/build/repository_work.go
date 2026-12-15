@@ -674,6 +674,62 @@ func (w *repoWork) observeCommandPaths(text string) error {
 	return nil
 }
 
+// Gazelle derives GOPATH and GOCACHE from the directory containing go.env.
+// That directory is an immutable, shared generated repository. Give the
+// extension and its repository tools a common private cache instead. Host
+// cache settings and paths already in a rule's scratch tree pass through.
+func (w *repoWork) goCacheAssignment(assignment string) (string, error) {
+	key, dir, ok := strings.Cut(assignment, "=")
+	if !ok || key != "GOPATH" && key != "GOCACHE" && key != "GOMODCACHE" {
+		return assignment, nil
+	}
+	if !strings.HasPrefix(dir, filepath.Join(w.a.store.Dir, "repositories")+"/") || filepath.Clean(dir) != dir {
+		return assignment, nil
+	}
+	for name, repo := range w.a.graph.Repositories {
+		root := repo.localRoot
+		if repo.Generated == nil || root == "" || dir != root && !strings.HasPrefix(dir, root+"/") {
+			continue
+		}
+		w.trackTree(name)
+		private := w.goCaches[root]
+		if private == "" {
+			var err error
+			private, err = os.MkdirTemp("", "fazel-repo-go-*")
+			if err != nil {
+				return "", err
+			}
+			if w.goCaches == nil {
+				w.goCaches = make(map[string]string)
+			}
+			w.goCaches[root] = private
+			w.a.repoScratch = append(w.a.repoScratch, private)
+		}
+		return key + "=" + private + strings.TrimPrefix(dir, root), nil
+	}
+	return assignment, nil
+}
+
+func removeRepoScratch(dir string) {
+	if err := os.RemoveAll(dir); !os.IsPermission(err) {
+		return
+	}
+	// Go makes downloaded module directories read-only. Restore owner
+	// access only inside the private tree, without following symlinks.
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return
+	}
+	defer root.Close()
+	fs.WalkDir(root.FS(), ".", func(name string, d fs.DirEntry, err error) error {
+		if err == nil && d.IsDir() {
+			return root.Chmod(name, 0700)
+		}
+		return err
+	})
+	os.RemoveAll(dir)
+}
+
 func (w *repoWork) execute(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 	var arguments *starlark.List
 	var environment *starlark.Dict
@@ -778,6 +834,22 @@ func (w *repoWork) execute(_ *starlark.Thread, _ *starlark.Builtin, args starlar
 	for i := 1; i < len(cmd.Args); i++ {
 		cmd.Args[i] = privatePaths(cmd.Args[i])
 	}
+	// On Unix Gazelle uses `env -i KEY=value ... tool args...`. Stop
+	// rewriting at the command so literal arguments remain untouched.
+	if filepath.Base(tool) == "env" {
+		for i := 1; i < len(cmd.Args); i++ {
+			if cmd.Args[i] == "-i" {
+				continue
+			}
+			if !strings.Contains(cmd.Args[i], "=") {
+				break
+			}
+			cmd.Args[i], err = w.goCacheAssignment(cmd.Args[i])
+			if err != nil {
+				return nil, err
+			}
+		}
+	}
 	cmd.Env = []string{"PATH=" + repositoryToolPath(w.a.graph.RepoEnv)}
 	w.inputs.Executed = true
 	// go env derives cache defaults from the home directory and GOPATH,
@@ -818,7 +890,11 @@ func (w *repoWork) execute(_ *starlark.Thread, _ *starlark.Builtin, args starlar
 			if err := w.observeCommandPaths(v); err != nil {
 				return nil, err
 			}
-			cmd.Env = append(cmd.Env, k+"="+privatePaths(v))
+			assignment, err := w.goCacheAssignment(k + "=" + privatePaths(v))
+			if err != nil {
+				return nil, err
+			}
+			cmd.Env = append(cmd.Env, assignment)
 		}
 	}
 	var stdout, stderr bytes.Buffer

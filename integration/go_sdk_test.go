@@ -578,6 +578,62 @@ func useGoOrigin(t *testing.T, origin *httptest.Server) {
 	t.Cleanup(func() { http.DefaultTransport = prev })
 }
 
+// Gazelle 0.55 derives writable cache paths from a generated go.env label.
+// Its extension and repository commands must see the same private cache.
+func TestGazellePrivateCache(t *testing.T) {
+	s := setup(t)
+	dir, local, scratch := t.TempDir(), t.TempDir(), t.TempDir()
+	t.Setenv("TMPDIR", scratch)
+	writeWorkspace(t, dir, map[string]string{
+		"MODULE.bazel": `module(name="demo")
+bazel_dep(name="gazelle", version="0.55.0")
+seed = use_repo_rule("//:seed.bzl", "seed")
+seed(name="settings")
+ext = use_extension("//:probe.bzl", "ext")
+use_repo(ext, "report")`,
+		"BUILD": `genrule(name="copy", srcs=["@report//:result"], outs=["out"], cmd="cat $< > $@")`,
+		"seed.bzl": `def _seed(ctx):
+    ctx.file("BUILD", 'exports_files(["go.env"])')
+    ctx.file("go.env", "")
+seed = repository_rule(implementation=_seed)`,
+		"probe.bzl": `load("@gazelle//internal:env.bzl", "resolve_go_env")
+load("@gazelle//internal:common.bzl", "env_execute")
+
+def _env(ctx):
+    return resolve_go_env(ctx, {"PATH": ctx.getenv("FAZEL_TOOL_PATH")}, Label("@settings//:go.env"))
+
+def _repo(ctx):
+    env = _env(ctx)
+    result = ctx.execute(["bash", "-ec", 'cat "$GOCACHE/mod/data"'], environment=env)
+    if result.return_code or result.stdout != "saved":
+        fail("lost cache", result.stderr)
+    if ctx.path(Label("@settings//:go.env")).dirname.get_child("gocache").exists:
+        fail("command wrote into the shared repository")
+    ctx.file("BUILD", 'exports_files(["result"])')
+    ctx.file("result", result.stdout)
+report = repository_rule(implementation=_repo)
+
+def _impl(ctx):
+    result = env_execute(ctx, ["bash", "-ec", """
+test "$GOCACHE" = "$GOPATH/gocache"
+mkdir -p "$GOCACHE/mod"
+printf saved > "$GOCACHE/mod/data"
+chmod 0555 "$GOCACHE/mod"
+"""], environment=_env(ctx))
+    if result.return_code:
+        fail(result.stderr)
+    report(name="report")
+ext = module_extension(implementation=_impl)`,
+	})
+	for _, version := range []string{"", "9.3.3"} {
+		t.Setenv("USE_BAZEL_VERSION", version)
+		s.build(t, dir, local, "--repository_disable_download", "//:copy")
+		if dirs, err := filepath.Glob(filepath.Join(scratch, "fazel-repo-*")); err != nil || len(dirs) != 0 {
+			t.Fatalf("repository scratch left behind: %v %v", dirs, err)
+		}
+	}
+}
+
 // Gazelle uses asynchronous, optional downloads. A failed request leaves
 // go list to retry, but successful ones must permit a shared analysis hit.
 func TestGazelleGoProxy(t *testing.T) {

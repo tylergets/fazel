@@ -536,6 +536,7 @@ type resolver struct {
 	facts      map[string]json.RawMessage
 	versions   map[string]string
 	archives   map[string]*archiveSource
+	goCaches   map[string]string // generated repository root -> writable cache for this analysis
 	separator  string
 }
 

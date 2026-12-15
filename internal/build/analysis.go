@@ -556,7 +556,7 @@ func analyze(targets []string, store cache.Store, stats *Stats, opts Options) (g
 	}, opts)
 	defer func() {
 		for _, dir := range a.repoScratch {
-			os.RemoveAll(dir)
+			removeRepoScratch(dir)
 		}
 	}()
 	ignoreDigest, err := a.readIgnore()
