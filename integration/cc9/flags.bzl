@@ -21,7 +21,7 @@ def _impl(ctx):
         source_file = "file.cc",
         output_file = "file.o",
         user_compile_flags = ctx.fragments.cpp.cxxopts,
-        use_pic = True,
+        use_pic = ctx.attr.use_pic,
         preprocessor_defines = depset(["SIZE=2", "CLIENT"]),
         includes = ["config.h"],
         quote_include_directories = depset(["quoted"]),
@@ -71,6 +71,7 @@ flags = rule(
     attrs = {
         "_def_parser": semantics.get_def_parser(),
         "_abi": attr.label(default = ":abi", providers = [config_common.FeatureFlagInfo]),
+        "use_pic": attr.bool(default = True),
         "copts": attr.string_list(),
         "defines": attr.string_list(),
         "exported": attr.label_list(),

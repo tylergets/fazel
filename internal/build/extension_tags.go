@@ -248,7 +248,9 @@ func (a *analyzer) typedAttributeWithSiblings(from, fn, k string, attr *starlark
 			return nil, fmt.Errorf("%s: duplicate label in %s", fn, k)
 		}
 		return resolved, nil
-	case starlark.String("string"), starlark.String("int"), starlark.String("bool"):
+	case starlark.String("bool"):
+		return boolAttribute(k, value)
+	case starlark.String("string"), starlark.String("int"):
 		if value.Type() != string(kind.(starlark.String)) {
 			return nil, fmt.Errorf("%s: expected %s for %s", fn, kind, k)
 		}

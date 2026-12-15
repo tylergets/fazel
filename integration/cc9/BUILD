@@ -24,6 +24,7 @@ objects(
 
 flags(
     name = "compiler",
+    use_pic = select({":host": 0, "//conditions:default": 1}),
     exported = [":left", ":right"],
     copts = ["$(CC_FLAGS)", "-DTOOL=$(C_COMPILER) -DABI=$(ABI)", "-DNAME='two words'"],
     defines = select({

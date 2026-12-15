@@ -242,7 +242,11 @@ func TestModernCC(t *testing.T) {
 	compareProducts(t, build(), p.products(t, filepath.Join(dir, "fazel-bin")))
 	// Changing linkopts must not invalidate the object or the static archive.
 	for _, root := range []string{oracle, dir} {
-		editArchiveSource(t, filepath.Join(root, "examples/my_c_archive/BUILD"), `name = "bar",`, `name = "bar", linkopts = ["-Wl,--defsym,exported=9"],`)
+		buildFile := filepath.Join(root, "examples/my_c_archive/BUILD")
+		editArchiveSource(t, buildFile, `name = "bar",`, `name = "bar", linkopts = ["-Wl,--defsym,exported=9"],`)
+		// Protobuf uses integer booleans in cc_binary. The upstream
+		// initializer and rule implementation must both see bools.
+		editArchiveSource(t, buildFile, `name = "main",`, `name = "main", linkstatic = 1, linkshared = 0,`)
 	}
 	if st := s.build(t, dir, local, p.targets...); st.Hit || st.Executed != 2 || st.Restored != p.actions()-2 {
 		t.Fatalf("link option edit: %+v", st)
@@ -276,10 +280,16 @@ func TestModernCC(t *testing.T) {
 	}
 	compareProducts(t, build(flags...), p.products(t, filepath.Join(dir, "fazel-bin")))
 	run(t, dir, "fazel-bin/"+main+".stripped")
+	editArchiveSource(t, filepath.Join(dir, "examples/my_c_archive/BUILD"), "linkstatic = 1", "linkstatic = 2")
+	cmd := exec.CommandContext(t.Context(), s.binary, "build", "--repository_disable_download", "--cache-dir="+local, "//examples/my_c_archive:main")
+	cmd.Dir = dir
+	if log, err := cmd.CombinedOutput(); err == nil || !bytes.Contains(log, []byte("linkstatic")) || !bytes.Contains(log, []byte("2 (int)")) {
+		t.Fatalf("expected invalid linkstatic: %v %s", err, log)
+	}
 	// SKIP_ANALYSIS_TIME_FILETYPE_CHECK permits the filegroup's outputs,
 	// but a direct file label still has to satisfy the extension list.
 	editArchiveSource(t, filepath.Join(dir, "BUILD"), `deps = [":headers"]`, `deps = ["public.h"]`)
-	cmd := exec.CommandContext(t.Context(), s.binary, "build", "--repository_disable_download", "--cache-dir="+local, "//:compiler")
+	cmd = exec.CommandContext(t.Context(), s.binary, "build", "--repository_disable_download", "--cache-dir="+local, "//:compiler")
 	cmd.Dir = dir
 	if log, err := cmd.CombinedOutput(); err == nil || !bytes.Contains(log, []byte("public.h requires a file matching [.ld]")) {
 		t.Fatalf("expected invalid direct dependency: %v %s", err, log)

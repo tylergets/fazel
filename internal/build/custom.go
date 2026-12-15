@@ -238,6 +238,11 @@ var attributes = func() starlark.Value {
 			if err := starlark.UnpackArgs("attr."+kind, args, kwargs, params...); err != nil {
 				return nil, err
 			}
+			if kind == "bool" && def != nil {
+				if _, ok := def.(starlark.Bool); !ok {
+					return nil, fmt.Errorf("attr.bool: default must be a bool, got %s", def.Type())
+				}
+			}
 			attrKind := kind
 			tr, _ := cfg.(*transition)
 			mode, _ := starlark.AsString(cfg)
@@ -690,12 +695,6 @@ func (p *loader) defineRule(thread *starlark.Thread, _ *starlark.Builtin, args s
 		}
 		if cfg != nil && cfg != noneTransition {
 			c.incoming = starlark.StringDict{"name": starlark.String(r.name)}
-			for i, f := range fields {
-				val := cmp.Or(values[i], f.def)
-				if _, selected := val.(*selectExpr); !selected && f.compute == nil && val != nil {
-					c.incoming[f.name] = val
-				}
-			}
 		}
 		for i := range fields {
 			f := &fields[i]
@@ -703,10 +702,21 @@ func (p *loader) defineRule(thread *starlark.Thread, _ *starlark.Builtin, args s
 				r.selectErr = fmt.Errorf("%s: unsupported %s", f.name, f.unsupported)
 				continue
 			}
+			if init == nil && f.kind == "bool" && values[i] != nil {
+				v, err := boolAttribute(f.name, values[i])
+				if err != nil {
+					return nil, err
+				}
+				values[i] = v
+			}
+			val := cmp.Or(values[i], f.def)
+			_, selected := val.(*selectExpr)
+			if c.incoming != nil && !selected && f.compute == nil && val != nil {
+				c.incoming[f.name] = val
+			}
 			// A select key can require an entire SDK repository. Wait for
 			// this configured target to be visited, except for outputs needed
 			// to index the package. Computed defaults follow their inputs.
-			_, selected := cmp.Or(values[i], f.def).(*selectExpr)
 			if (selected || f.compute != nil || f.name == "_allowlist_function_transition") && f.kind != "output" && f.kind != "output_list" {
 				c.deferred = append(c.deferred, pendingAttr{f, values[i]})
 				continue
@@ -728,12 +738,50 @@ type ruleInitializer struct {
 	index  map[string]int
 }
 
+// Bazel accepts integer 0 and 1 at attribute call sites, but not as
+// attr.bool defaults. Convert every branch without selecting a configuration
+// or changing a select shared with an integer attribute.
+func boolValue(name string, v starlark.Value) (starlark.Value, error) {
+	switch x := v.(type) {
+	case starlark.Bool:
+		return x, nil
+	case starlark.Int:
+		if n, ok := x.Int64(); ok && (n == 0 || n == 1) {
+			return starlark.Bool(n == 1), nil
+		}
+	}
+	return nil, fmt.Errorf("%s: expected one of [False, True, 0, 1], got %s (%s)", name, v, v.Type())
+}
+
+func boolAttribute(name string, v starlark.Value) (starlark.Value, error) {
+	expr, ok := v.(*selectExpr)
+	if !ok {
+		return boolValue(name, v)
+	}
+	if expr.choices == nil {
+		return nil, fmt.Errorf("%s: cannot concatenate boolean selects", name)
+	}
+	out := *expr
+	out.choices = starlark.NewDict(expr.choices.Len())
+	for key, value := range expr.choices.Entries() {
+		if value != starlark.None {
+			b, err := boolValue(name, value)
+			if err != nil {
+				return nil, fmt.Errorf("select branch %s: %w", key, err)
+			}
+			value = b
+		}
+		out.choices.SetKey(key, value)
+	}
+	return &out, nil
+}
+
 // Initializers see only explicitly supplied public attributes, before
 // defaults or selects. New labels are relative to the rule definition;
 // labels passed through from the BUILD file retain their original package.
 func (init *ruleInitializer) apply(p *loader, thread *starlark.Thread, r *rule, values []starlark.Value) error {
 	convert := func(from string, f *ruleField, v starlark.Value) (starlark.Value, error) {
-		if _, selected := v.(*selectExpr); selected {
+		if _, selected := v.(*selectExpr); selected && f.kind != "bool" {
 			return v, nil
 		}
 		switch f.kind {
@@ -749,6 +797,9 @@ func (init *ruleInitializer) apply(p *loader, thread *starlark.Thread, r *rule, 
 			v, err := convert(p.pkg, &init.fields[i], value)
 			if err != nil {
 				return err
+			}
+			if init.fields[i].kind == "bool" {
+				values[i] = v
 			}
 			call = append(call, starlark.Tuple{starlark.String(init.fields[i].name), v})
 		}
@@ -906,10 +957,6 @@ func (r *rule) bindAttr(p *loader, f *ruleField, supplied starlark.Value) error 
 		return nil
 	}
 	switch f.kind {
-	case "bool":
-		if _, ok := val.(starlark.Bool); !ok {
-			return fmt.Errorf("%s must be a bool", name)
-		}
 	case "string_list":
 		var list stringList
 		if err := list.Unpack(val); err != nil {
