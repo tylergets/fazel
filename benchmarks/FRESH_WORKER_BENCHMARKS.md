@@ -26,6 +26,23 @@ FAZEL_BENCHMARK_BASELINE=/absolute/path/to/e75c5aa/fazel nix develop -c go test 
   -benchtime=7x -count=1 -timeout=20m -v ./integration
 ```
 
+### Streaming directory downloads
+
+`6e9f9d4` unpacks the Go standard library into a private directory while
+verifying the HTTP response and writing the disk cache. Previously the
+client read and hashed the entire record a second time to unpack it.
+
+| Revision | Wall (ms) | Analysis | Inputs | Execution |
+| --- | ---: | ---: | ---: | ---: |
+| `1b4cf1a` | 894.5 | 52.85 | 3.084 | 816.4 |
+| `6e9f9d4` | 765.3 | 54.61 | 3.173 | 701.3 |
+
+The median fell 14% in a separate run of the command above with `1b4cf1a`
+as the baseline. The streaming client finished faster in five of seven
+alternating pairs. Other builds were active: wall times ranged from
+763–1,423 ms before and 638–1,805 ms after. All 14 workers matched
+920 Bazel products and restored 182 actions with zero BUILD evaluations.
+
 ## Go SDK
 
 Across seven alternating pairs, deferring Go SDK extraction until an action

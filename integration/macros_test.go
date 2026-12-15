@@ -478,6 +478,10 @@ def _inspect(ctx):
         arguments = ["-c", """set -eu
 cat "$1" "$2/sub/$(cat "$1")" "$3/main.d.ts" "$4" > "$5"
 sha256sum < "$2/sub/blob" >> "$5"
+if [ "$(cat "$4")" = mutate ]; then
+    chmod u+w "$2/sub/blob"
+    echo changed > "$2/sub/blob"
+fi
 printf '<%s>\\n' "${@:7}" >> "$5"
 mkdir -p "$6"
 sha256sum < "$5" > "$6/digest"
@@ -545,14 +549,20 @@ inspect = rule(implementation=_inspect, attrs={"srcs": attr.label_list(), "extra
 			t.Fatalf("damaged tree %s: %+v", strategy, st)
 		}
 		check(dir, want)
-		writeWorkspace(t, dir, map[string]string{"extra": "edited\n"})
+		// The consumer may change its private copy, never the verified
+		// producer output, even when staging uses filesystem snapshots.
+		writeWorkspace(t, dir, map[string]string{"extra": "mutate\n"})
 		st = s.build(t, dir, local, flags[0], "//:inspect")
 		report, err := os.ReadFile(filepath.Join(dir, "fazel-bin/report"))
-		if err != nil || !strings.Contains(string(report), "edited\n") || st.Executed != 1 || st.Restored != 1 {
+		if err != nil || !strings.Contains(string(report), "mutate\n") || st.Executed != 1 || st.Restored != 1 {
 			t.Fatalf("restaged %s: %+v: %s: %v", strategy, st, report, err)
 		}
+		const blob = "assets/sub/blob"
+		if got := (project{}).scan(t, filepath.Join(dir, "fazel-bin"), dir); got[blob] != want[blob] {
+			t.Fatal("consumer changed the published tree")
+		}
 		if strategy == "local" {
-			writeWorkspace(t, dir, map[string]string{"version": "second\n"})
+			writeWorkspace(t, dir, map[string]string{"version": "second\n", "extra": "edited\n"})
 			st = s.build(t, dir, local, flags[0], "//:inspect")
 			if !st.Hit || st.Executed != 2 {
 				t.Fatalf("producer edit: %+v", st)

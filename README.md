@@ -1407,11 +1407,15 @@ and appends the lookup key to the same hash state. Upgrade the server and
 clients together. Older entries remain on disk but won't hit.
 
 Directory outputs use one record per tree, ordered by relative path. Shared
-execution streams records of at least 1 MiB into private directories while
-verifying their checksums. Linux swaps verified trees into place atomically.
+execution streams large records into private directories while verifying
+their checksums. Unpacking during the HTTP transfer reduced median
+[OpenTelemetry restore time](benchmarks/FRESH_WORKER_BENCHMARKS.md#streaming-directory-downloads)
+from 895 to 765 ms. Linux swaps verified trees into place atomically.
 It can reuse an existing tree when the cache record and all members still
-match their local metadata, including inode and change time. A downstream
-cache miss stages a verified copy from the record. `Args.add_all` and
+match their local metadata, including inode and change time. On a downstream
+miss, Fazel can stage a private copy-on-write snapshot of a verified tree.
+If a member changed or the filesystem cannot clone it, Fazel discards the
+partial snapshot and verifies a fresh copy from the cache. `Args.add_all` and
 `add_joined` expand declared directory inputs into sorted file paths at
 that point. Use `expand_directories = False` to pass the directory itself.
 Tree callbacks can read `File.tree_relative_path` or expand the directory

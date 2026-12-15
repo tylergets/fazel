@@ -378,7 +378,9 @@ func (e *executor) unpackTree(tree, dir string, src io.Reader, stage func(string
 // of its published members locally, never in the portable action record.
 // Include the cache file itself so a truncated or replaced record goes
 // through the usual verification and recovery path.
-func (e *executor) treeStamp(dir, key string) string {
+// If stage is set, snapshot each file during the walk. The private tree is
+// usable only if the complete stamp still maps to the expected digest.
+func (e *executor) treeStamp(dir, key, stage string) string {
 	if key == "" || !e.local {
 		return ""
 	}
@@ -408,8 +410,16 @@ func (e *executor) treeStamp(dir, key string) string {
 		if info.Mode() != 0555 && info.Mode() != os.ModeDir|0755 {
 			return fs.ErrInvalid
 		}
-		ids = append(ids, cache.FileIdentity(name, info))
-		return nil
+		id := cache.FileIdentity(name, info)
+		ids = append(ids, id)
+		if stage == "" {
+			return nil
+		}
+		dest := filepath.Join(stage, name)
+		if info.IsDir() {
+			return os.Mkdir(dest, 0755)
+		}
+		return cloneTreeFile(filepath.Join(dir, name), dest, name, id)
 	})
 	if err != nil {
 		return ""
@@ -417,26 +427,27 @@ func (e *executor) treeStamp(dir, key string) string {
 	return cache.Key("published-tree", ids)
 }
 
-func (e *executor) reuseTree(name, key string) bool {
-	stamp := e.treeStamp(e.outputPath(name), key)
+func (e *executor) verifiedTree(name, key, stage string) string {
+	stamp := e.treeStamp(e.outputPath(name), key, stage)
 	if stamp == "" {
-		return false
+		return ""
 	}
 	digest, ok := (cache.Store{Dir: e.store.Dir}).Get(stamp)
 	if !ok || len(digest) != 64 {
-		return false
+		return ""
 	}
-	out := e.files[name]
-	out.mode, out.digest, out.restoreKey = os.ModeDir|0555, string(digest), key
-	return true
+	return string(digest)
 }
 
 func (e *executor) restoreTree(t *pendingTree, key string, store cache.Store) (bool, error) {
 	name := t.name
-	if e.existing && e.reuseTree(name, key) {
-		return true, nil
-	}
 	out := e.files[name]
+	if e.existing {
+		if digest := e.verifiedTree(name, key, ""); digest != "" {
+			out.mode, out.digest, out.restoreKey = os.ModeDir|0555, digest, key
+			return true, nil
+		}
+	}
 	dest := &cache.Output{Digest: &out.digest}
 	if e.local {
 		dest.Unpack = func(src io.Reader) error {
@@ -492,7 +503,7 @@ func (e *executor) commitTree(t *pendingTree) error {
 	if key != "" && out.digest != "" {
 		// Capture identities while the directory is still private. Another
 		// build can replace the public path immediately after the rename.
-		if stamp := e.treeStamp(tmp, key); stamp != "" {
+		if stamp := e.treeStamp(tmp, key, ""); stamp != "" {
 			cache.Store{Dir: e.store.Dir}.Put(stamp, []byte(out.digest))
 		}
 	}

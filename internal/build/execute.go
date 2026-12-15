@@ -450,8 +450,18 @@ func (e *executor) stageInput(dir, name string, seen map[string]bool) error {
 				})
 			}
 			if in.restoreKey != "" {
-				// Only a downstream miss needs a private staged copy. Verify
-				// the actual payload rather than trusting a writable checkout.
+				// A cached SDK can be hundreds of MiB. Try a private snapshot
+				// before streaming the record. Never mix partial clones with
+				// the fallback, including trees that contain relative links.
+				if digest := e.verifiedTree(name, in.restoreKey, p); digest != "" && digest == in.digest {
+					return nil
+				}
+				if err := os.RemoveAll(p); err != nil {
+					return err
+				}
+				if err := os.Mkdir(p, 0755); err != nil {
+					return err
+				}
 				var digest string
 				dest := cache.Output{Digest: &digest, Unpack: unpack}
 				data, ok := (cache.Store{Dir: e.store.Dir}).GetOutput(in.restoreKey, &dest)
