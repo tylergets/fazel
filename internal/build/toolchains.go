@@ -373,11 +373,13 @@ func (a *analyzer) followAliases(l label) (label, error) {
 // Registration order breaks ties among toolchains compatible with the
 // local execution platform and the configured target platform.
 func (a *analyzer) toolchain(r *resolver, want label) (*resolvedToolchain, error) {
-	if selected := a.selected[want]; selected != nil {
+	// An absent optional toolchain is also a result for this configuration.
+	// Avoid rescanning every module's registrations for each consumer.
+	if selected, ok := a.selected[want]; ok {
 		return selected, nil
 	}
 	selected, err := a.findToolchain(r, want)
-	if err == nil && selected != nil {
+	if err == nil {
 		if a.selected == nil {
 			a.selected = make(map[label]*resolvedToolchain)
 		}

@@ -751,6 +751,15 @@ Set `FAZEL_BENCHMARK_BASELINE` to the absolute path of a `4e7b2a9` binary
 and run `nix develop -c go test -run '^$' -bench '^BenchmarkLocationAnalysis$'
 -benchtime=11x ./integration`.
 
+The [C++ runtime benchmark](integration/conversion_test.go) changes a BUILD
+comment while retaining the repositories and action cache. Its 256 rules
+use `rules_cc` 0.2.30 to request an optional runtime. Remembering that no
+registration matched in this configuration cut median reanalysis from
+**2,764 to 581 ms** over 11 alternating pairs. All 22 builds restored 256
+actions and matched Bazel 9.3.3. Set `FAZEL_BENCHMARK_BASELINE` to a
+`6dce1b6` binary and run `nix develop -c go test -run '^$' -bench
+'^BenchmarkCCRuntimeAnalysis$' -benchtime=11x ./integration`.
+
 The [generated header benchmark](benchmarks/HEADERS_BENCHMARKS.md) adds a synthetic
 library with 256 C++ sources, 1,024 checked-in headers and one header from
 the same upstream generator. Sharing each ordered header list across compiler

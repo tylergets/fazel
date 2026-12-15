@@ -2,6 +2,7 @@ package integration_test
 
 import (
 	"bytes"
+	"fmt"
 	"net/http/httptest"
 	"os"
 	"os/exec"
@@ -184,6 +185,51 @@ func TestModernCC(t *testing.T) {
 	if log, err := cmd.CombinedOutput(); err == nil || !bytes.Contains(log, []byte("public.h requires a file matching [.ld]")) {
 		t.Fatalf("expected invalid direct dependency: %v %s", err, log)
 	}
+}
+
+// Like cc_library, each target asks for both runtime dependencies and
+// runtime compiler flags. A missing optional toolchain scans all registrations.
+func BenchmarkCCRuntimeAnalysis(b *testing.B) {
+	b.Setenv("USE_BAZEL_VERSION", "9.3.3")
+	s := setup(b)
+	p := project{"rules_cc runtime lookup", "CC_API_9_SRC", []string{"--repository_disable_download", "//:reports"}, 256}
+	dir := p.checkout(b)
+	build := filepath.Join(dir, "BUILD")
+	src, err := os.ReadFile(build)
+	if err != nil {
+		b.Fatal(err)
+	}
+	src = fmt.Appendf(src, `
+reports = ["report_%%d" %% i for i in range(%d)]
+[flags(name = name, defines = ["NAME=" + name]) for name in reports]
+filegroup(name = "reports", srcs = reports)
+`, p.count)
+	if err := os.WriteFile(build, src, 0644); err != nil {
+		b.Fatal(err)
+	}
+	run(b, dir, os.Getenv("BAZEL_9"), bazel9Args(b.TempDir(), "build", p.targets...)...)
+	want := p.products(b, filepath.Join(dir, "bazel-bin"))
+	caches := map[string]string{}
+	for _, binary := range []string{s.binary, os.Getenv("FAZEL_BENCHMARK_BASELINE")} {
+		if binary == "" {
+			continue
+		}
+		caches[binary] = b.TempDir()
+		suite{binary: binary}.build(b, dir, caches[binary], p.targets...)
+		compareProducts(b, want, p.products(b, filepath.Join(dir, "fazel-bin")))
+	}
+	benchmarkAnalysis(b, s, func(tool suite, sample int) int64 {
+		// Retain the repositories, compiled modules and action cache.
+		if err := os.WriteFile(build, fmt.Appendf(src, "# edit %d\n", sample), 0644); err != nil {
+			b.Fatal(err)
+		}
+		st := tool.build(b, dir, caches[tool.binary], p.targets...)
+		if st.Hit || st.Evaluations == 0 || st.Executed != 0 || st.Restored != p.count {
+			b.Fatalf("expected reanalysis with all actions cached: %+v", st)
+		}
+		compareProducts(b, want, p.products(b, filepath.Join(dir, "fazel-bin")))
+		return st.Analysis
+	})
 }
 
 func TestCCFeatures(t *testing.T) {
