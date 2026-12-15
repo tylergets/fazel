@@ -249,9 +249,24 @@
         mod = "sha256-c9pHtjOLAKCC/UUao1oyc9OtwJuOm7qY2rAQkeQCr24=";
         zip = "sha256-0PAvN3IX9CcC4lloTgZEHtv1FA3dzDS6m+pWA4s4pu0=";
       });
+      # Pin the complete file proxy as one tree. Gazelle also needs buildtools
+      # when it encounters grpc-gateway's checked-in Bazel packages.
+      otelProxy = pkgs.runCommand "otel-1.48.0-go-proxy" {
+        nativeBuildInputs = [ pkgs.go pkgs.cacert ];
+        outputHashMode = "recursive";
+        outputHash = "sha256-PqhJ/2+hvhek+jNw8m9C1TW6f+k7cOhbCLyziaOhmlM=";
+      } ''
+        export HOME="$TMPDIR" GOPATH="$TMPDIR/go" GOPROXY=https://proxy.golang.org GOSUMDB=off
+        go mod download github.com/bazelbuild/buildtools@v0.0.0-20250930140053-2eb4fccefb52 \
+          $(awk '$2 !~ /\/go.mod$/ {print $1 "@" $2}' ${./integration/otel.sum})
+        cd "$GOPATH/pkg/mod/cache/download"
+        mkdir "$out"
+        find . \( -name '*.zip' -o -name '*.mod' -o -name '*.info' \) -exec cp --parents -t "$out" {} +
+      '';
       env = {
         CGO_ENABLED = "0";
         GO_MODULE_PROXY = "file://${uuidProxy}";
+        OTEL_MODULE_PROXY = "file://${otelProxy}";
         BAZEL_SH = "${pkgs.bash}/bin/bash";
         BAZEL_DISTDIR = "${distdir}";
         BAZEL_REGISTRY = "${registry}";
@@ -404,7 +419,7 @@
           fi
           # This deadline covers every upstream Bazel and Fazel invocation
           # in the integration package, including both OR-Tools solvers.
-          go test -timeout=45m -count=1 -v ./...
+          go test -timeout=60m -count=1 -v ./...
           runHook postCheck
         '';
         postInstall = ''

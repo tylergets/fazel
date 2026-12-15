@@ -158,13 +158,13 @@ use_repo(go_deps, "com_github_google_uuid")
 
 const uuidMod = "module example.org/demo\ngo 1.26.0\nrequire github.com/google/uuid v1.6.0\n"
 
-func TestVitestGoGenerator(t *testing.T) {
-	s := setup(t)
-	p := vitestProject
-	// Exercise the actual repository bootstrap, including go env, the
-	// vendored Gazelle tools, module verification and BUILD generation.
+var gazelleRepoFlags = []string{"--repo_env=GO_REPOSITORY_USE_HOST_CACHE", "--repo_env=GOPATH",
+	"--repo_env=GOMODCACHE", "--repo_env=GOCACHE", "--repo_env=GOPROXY"}
+
+func gazelleCaches(t testing.TB, proxy string) {
+	t.Helper()
 	t.Setenv("GO_REPOSITORY_USE_HOST_CACHE", "1")
-	t.Setenv("GOPROXY", os.Getenv("GO_MODULE_PROXY"))
+	t.Setenv("GOPROXY", os.Getenv(proxy))
 	t.Setenv("GOPATH", t.TempDir())
 	t.Setenv("GOCACHE", t.TempDir())
 	t.Setenv("GOMODCACHE", t.TempDir())
@@ -174,6 +174,14 @@ func TestVitestGoGenerator(t *testing.T) {
 			t.Error(err)
 		}
 	})
+}
+
+func TestVitestGoGenerator(t *testing.T) {
+	s := setup(t)
+	p := vitestProject
+	// Exercise the actual repository bootstrap, including go env, the
+	// vendored Gazelle tools, module verification and BUILD generation.
+	gazelleCaches(t, "GO_MODULE_PROXY")
 	checkout := func(llvm bool) string {
 		dir := vitestProject.checkout(t)
 		read := func(file string) string {
@@ -217,8 +225,8 @@ var Version = "3.1.0-" + goidc.ID
 	// fetches the LLVM source distribution if its registration is present.
 	ref := checkout(false)
 	flags := []string{"--jobs=8", "--repo_env=BAZEL_DO_NOT_DETECT_CPP_TOOLCHAIN=1",
-		"--repo_env=GO_REPOSITORY_USE_HOST_CACHE", "--repo_env=GOPATH", "--repo_env=GOMODCACHE", "--repo_env=GOCACHE", "--repo_env=GOPROXY",
 		"--spawn_strategy=processwrapper-sandbox", "--shell_executable=" + os.Getenv("EXAMPLES_SHELL")}
+	flags = append(flags, gazelleRepoFlags...)
 	run(t, ref, os.Getenv("BAZEL_9"), bazel9Args(t.TempDir(), "build", append(flags, p.targets...)...)...)
 	p.src = goGenerator.src
 	p.count += 401 // pure-Go generator, schema and two additional libraries

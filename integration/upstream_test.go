@@ -117,6 +117,9 @@ func (p project) usesJava() bool {
 }
 
 func (p project) actions() int {
+	if p.name == otelProject.name {
+		return 182 // Go bootstrap and stdlib, 176 imported libraries and the consumer
+	}
 	if p.name == goImageProject.name {
 		return 21 // shared Go tools, two standard libraries, binaries and images, then the index and exports
 	}
@@ -1576,6 +1579,10 @@ func BenchmarkExec(b *testing.B) {
 
 func benchmarkProjects(b *testing.B, projects []project, scope string) {
 	s := setup(b)
+	if projects[0].name == otelProject.name {
+		// Build Fazel with its own module cache before switching to Gazelle's proxy.
+		gazelleCaches(b, "OTEL_MODULE_PROXY")
+	}
 	bazel, version := "bazel", "7.6.0"
 	descriptors := projects[0].src == descriptorProject.src
 	pyProto := projects[0].src == pyProtoProject.src
@@ -1627,6 +1634,9 @@ func benchmarkProjects(b *testing.B, projects []project, scope string) {
 			if projects[0].name == goImageProject.name {
 				editSource, changedProduct, rerun = editGoImage, "maestro/otel_collector/image_oci_layout.tar", 7
 				cacheableActions = 14
+			} else if projects[0].name == otelProject.name {
+				editSource, changedProduct, rerun = editOtel, "lib/observability/observability.x", 1
+				cacheableActions = 179 // builder, stdlib and 177 Go packages
 			}
 		case conversionProject.src, modernConversionProject.src:
 			editSource, checkArchive, changedProduct = editConversion, checkConversion, "cctest"
@@ -1659,6 +1669,9 @@ func benchmarkProjects(b *testing.B, projects []project, scope string) {
 		}
 		if goTool {
 			flags = append(flags, "--spawn_strategy="+strategy)
+			if p.name == otelProject.name {
+				flags = append(flags, gazelleRepoFlags...)
+			}
 		}
 		return append(bazel9Args(install, "build", flags...), p.targets...)
 	}
@@ -1675,7 +1688,7 @@ func benchmarkProjects(b *testing.B, projects []project, scope string) {
 		same := "1 process: 1 internal"
 		if modern {
 			count := p.actions()
-			if modernCC || descriptors || goTool && p.name != goImageProject.name || pyTool {
+			if modernCC || descriptors || p.name == goGenerator.name || pyTool {
 				count += 4 // Bazel also counts internal actions for the executable.
 			} else if pyExec {
 				count += 8 // Two launchers, each with four internal runfiles actions.
@@ -1895,6 +1908,10 @@ func benchmarkProjects(b *testing.B, projects []project, scope string) {
 		title = "Multi-platform Go OCI builds with Bazel 9"
 		inputs = "Both tools use the [same fixture](../integration/image_test.go) with upstream rules_go 0.65.0 and rules_img 0.3.28."
 		workspace = "cross-compiles a collector for Linux AMD64 and ARM64 and builds its OCI index, layout and tarball"
+	} else if projects[0].name == otelProject.name {
+		title = "OpenTelemetry Go exporter with Bazel 9"
+		inputs = "Both tools use the [same fixture](../integration/otel_test.go) with upstream Gazelle, rules_go 0.65.0 and Go 1.27.4."
+		workspace = "builds an observability library and the upstream OTLP/HTTP exporter"
 	} else if goTool {
 		title = "Go OpenAPI generator with rules_go and Bazel 9"
 		inputs = "Both tools build the [same fixture](../integration/go_sdk_test.go) with upstream rules_go 0.65.0 and Go 1.27.4."
