@@ -1118,7 +1118,7 @@ With this file in `docs/BUILD`, `fazel build //docs:manual` writes
 | `build`, `run`, `test`, `//:all`, `//...`, `--jobs`, `shard_count` | Query commands and manifest-only execution |
 | `.bzl` macros, `native`, `glob`, `subpackages`, `package`, `exports_files`, `alias`, `local_repository`, WORKSPACE `http_archive` | General WORKSPACE macros and arbitrary network fetches |
 | Symbolic `macro()` with typed attributes, `configurable`, label defaults, visibility forwarding and selected `inherit_attrs` sources | Finalizers, full macro visibility and naming enforcement, and arbitrary native attribute inheritance |
-| `bazel_dep`, local registry selection with `max_compatibility_level`, `local_path_override`, `single_version_override`, `use_extension`, `use_repo`, `override_repo`, `use_repo_rule`, pinned `http_file`, `http_jar` and `http_archive` | Simultaneous versions of a module, root archive and Git overrides, network registries |
+| `bazel_dep`, local registry selection with `max_compatibility_level`, `local_path_override`, `single_version_override`, `use_extension`, `use_repo`, `override_repo`, `inject_repo`, `use_repo_rule`, pinned `http_file`, `http_jar` and `http_archive` | Simultaneous versions of a module, root archive and Git overrides, network registries |
 | `tag_class`, label and label-list tags, `module_ctx.modules`, dev dependencies, `repository_rule` attributes, `path`, `workspace_root`, `which`, `execute`, `read`, `delete`, generated files and `symlink` to files within the repository | Arbitrary absolute host commands and links to other repositories or directories |
 | `repository_ctx.download` and `module_ctx.download` with SHA-256 or SHA-256/384/512 integrity pins, `block = False` and `wait()`; automatic public npm, GitHub release asset and pinned registry archive downloads | Arbitrary network downloads |
 | `repository_ctx.download_and_extract` with SHA-256/384/512 pins, `canonical_id`, `stripPrefix`, additional archives in separate new directories, reads, file writes and `repository_ctx.template` | Overlapping extractions and extraction into a writable command tree |
@@ -1174,6 +1174,11 @@ Starlark consumers can request `FilesToRunProvider.runfiles_manifest`
 and the Bzlmod `repo_mapping_manifest` as action inputs. The shared graph
 stores logical paths. Fazel resolves absolute manifest destinations in
 the receiving checkout and caches the resulting text locally.
+Repository mappings include aliases from transitive dependencies, even
+when only a root symlink names the destination. `inject_repo` adds a new
+name to an extension's repositories; `override_repo` replaces a generated
+one. Both resolve through the root module's imports.
+
 In a binary or test’s `args`, `$(location …)` expands to a runfiles path.
 Fazel splits quoted arguments and passes them before any arguments after `--`.
 

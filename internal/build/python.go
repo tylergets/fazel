@@ -1,6 +1,7 @@
 package build
 
 import (
+	"cmp"
 	"fmt"
 	"maps"
 	"os"
@@ -207,21 +208,61 @@ func (a *analyzer) repoMapping(l label, files *ruleRunfiles) (string, error) {
 		repos[repo] = true
 		sources[repo] = true
 	}
-	var rows []string
+	// A module can import thousands of extension repositories. Only look
+	// up names that can match a runfiles destination, including redirects
+	// whose replacement may have a completely different canonical name.
+	candidates := make(map[string]bool)
+	for repo := range repos {
+		_, suffix, _ := strings.Cut(repo, r.separator)
+		// A module's canonical name can itself end in the separator,
+		// and exported names can contain '+'. Check all possible splits.
+		for {
+			_, short, ok := strings.Cut(suffix, r.separator)
+			if !ok {
+				break
+			}
+			candidates[short] = true
+			suffix = short
+		}
+	}
+	for _, use := range r.modules[0].uses {
+		for name := range use.overrides {
+			candidates[name] = true
+		}
+	}
+	type mapping struct{ from, alias, dest string }
+	var rows []mapping
 	for from := range sources {
 		for alias, imp := range r.imports[from] {
-			if alias == "" || imp.ext != nil || imp.rootAlias != "" || !repos[imp.name] {
+			if alias == "" || imp.ext != nil && !candidates[imp.name] {
 				continue
 			}
 			dest := imp.name
+			if imp.ext != nil || imp.rootAlias != "" {
+				dest, err = r.resolveName(from, alias, true)
+				if err != nil {
+					return "", err
+				}
+			}
+			if !repos[dest] {
+				continue
+			}
 			if dest == "" {
 				dest = "_main"
 			}
-			rows = append(rows, from+","+alias+","+dest+"\n")
+			rows = append(rows, mapping{from, alias, dest})
 		}
 	}
-	slices.Sort(rows)
-	return strings.Join(rows, ""), nil
+	// Sort fields before serialization: "support+" precedes
+	// "support++ext+repo" even though '+' sorts before ','.
+	slices.SortFunc(rows, func(x, y mapping) int {
+		return cmp.Or(cmp.Compare(x.from, y.from), cmp.Compare(x.alias, y.alias))
+	})
+	var out strings.Builder
+	for _, row := range rows {
+		out.WriteString(row.from + "," + row.alias + "," + row.dest + "\n")
+	}
+	return out.String(), nil
 }
 
 // Use Bazel 7's non-zip launcher with a local Python 3 interpreter. The

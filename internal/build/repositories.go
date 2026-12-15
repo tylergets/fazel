@@ -502,8 +502,13 @@ type extension struct {
 	dev                bool
 	ignored            bool
 	tags               []extensionTag
-	overrides          map[string]string
+	overrides          map[string]repoRedirect
 	direct             []starlark.Tuple // use_repo_rule invocation, evaluated on first reference
+}
+
+type repoRedirect struct {
+	alias  string
+	inject bool // inject_repo adds a name; override_repo replaces a generated one.
 }
 
 type extensionTag struct {
@@ -538,6 +543,7 @@ type resolver struct {
 	overrides  map[string]string
 	single     map[string]versionOverride
 	extensions map[string]bool
+	redirects  map[string]map[string]repoRedirect // extension prefix -> sibling name -> root import
 	facts      *lockFacts
 	lockDigest string
 	versions   map[string]string
@@ -603,6 +609,9 @@ func (r *resolver) declarations(m *module, repo, filename string, data []byte) e
 		r.imports[""] = imports
 	}
 	add := func(alias string, imp repoImport) error {
+		if imp.ext != nil && imp.ext.overrides[imp.name].inject {
+			return fmt.Errorf("cannot import injected repository @%s with use_repo", imp.name)
+		}
 		_, exists := imports[alias]
 		if !validRepo(alias) || !validRepo(strings.TrimSuffix(imp.name, r.separator)) || exists {
 			return fmt.Errorf("invalid or duplicate repository @%s", alias)
@@ -710,7 +719,7 @@ func (r *resolver) declarations(m *module, repo, filename string, data []byte) e
 				m.uses = append(m.uses, ext)
 			}
 			return ext, nil
-		case "use_repo", "override_repo":
+		case "use_repo", "override_repo", "inject_repo":
 			var ext *extension
 			if len(args) != 0 {
 				ext, _ = args[0].(*extension)
@@ -721,9 +730,10 @@ func (r *resolver) declarations(m *module, repo, filename string, data []byte) e
 			if ext.ignored {
 				return starlark.None, nil
 			}
-			if fn.Name() == "override_repo" {
+			if fn.Name() != "use_repo" {
+				inject := fn.Name() == "inject_repo"
 				if ext.overrides == nil {
-					ext.overrides = map[string]string{}
+					ext.overrides = map[string]repoRedirect{}
 				}
 				for _, v := range args[1:] {
 					kwargs = append(kwargs, starlark.Tuple{v, v})
@@ -731,10 +741,20 @@ func (r *resolver) declarations(m *module, repo, filename string, data []byte) e
 				for _, pair := range kwargs {
 					name, _ := starlark.AsString(pair[0])
 					alias, _ := starlark.AsString(pair[1])
-					if !validRepo(name) || !validRepo(alias) || ext.overrides[name] != "" {
-						return nil, fmt.Errorf("invalid or duplicate override_repo for %q", name)
+					if !validRepo(name) || !validRepo(alias) || ext.overrides[name].alias != "" {
+						return nil, fmt.Errorf("invalid or duplicate %s for %q", fn.Name(), name)
 					}
-					ext.overrides[name] = alias
+					if _, ok := imports[alias]; !ok {
+						return nil, fmt.Errorf("%s: unknown repository @%s", fn.Name(), alias)
+					}
+					if inject {
+						for _, imp := range imports {
+							if imp.ext == ext && imp.name == name {
+								return nil, fmt.Errorf("cannot inject imported repository @%s", name)
+							}
+						}
+					}
+					ext.overrides[name] = repoRedirect{alias, inject}
 				}
 				return starlark.None, nil
 			}
@@ -940,18 +960,15 @@ func (r *resolver) extend(imp repoImport, lazy bool) (string, error) {
 	key := prefix
 	if ext.direct != nil {
 		key = name
+	} else if err := r.prepareRedirects(l, prefix, symbol); err != nil {
+		return "", err
 	}
 	// Label construction needs only the canonical mapping. For example,
 	// rules_go exports a list of nogo analyzers from Gazelle's go_deps.
 	// Loading go:def.bzl must not run Gazelle or fetch an SDK for them.
 	if lazy {
-		if ext.direct == nil {
-			root := r.modules[0]
-			for _, use := range root.uses {
-				if alias := use.overrides[imp.name]; alias != "" && use.symbol == symbol && root.usesFile("", use.file, l) {
-					return r.resolveName("", alias, true)
-				}
-			}
+		if dest := r.redirects[prefix][imp.name]; dest.alias != "" && !dest.inject {
+			return r.resolveName("", dest.alias, true)
 		}
 		if !r.extensions[key] {
 			if r.deferred == nil {
@@ -995,7 +1012,7 @@ func (r *resolver) extend(imp repoImport, lazy bool) (string, error) {
 		}
 		if ext.direct != nil {
 			r.imports[name] = ownerImports
-		} else if err := r.mapExtensionRepos(l, prefix, symbol, ownerImports); err != nil {
+		} else if err := r.mapExtensionRepos(prefix, symbol, ownerImports); err != nil {
 			return "", err
 		}
 	}
@@ -1026,9 +1043,38 @@ func (r *resolver) extensionPrefix(owner, symbol string) string {
 	return owner + r.separator + symbol + r.separator
 }
 
+// Repository rule arguments need the root's redirects while the extension
+// is running, before we know which siblings it will actually generate.
+func (r *resolver) prepareRedirects(file label, prefix, symbol string) error {
+	if _, done := r.redirects[prefix]; done {
+		return nil
+	}
+	if r.redirects == nil {
+		r.redirects = make(map[string]map[string]repoRedirect)
+	}
+	var redirects map[string]repoRedirect
+	root := r.modules[0]
+	for _, use := range root.uses {
+		if use.overrides == nil || use.symbol != symbol || !root.usesFile("", use.file, file) {
+			continue
+		}
+		if redirects == nil {
+			redirects = make(map[string]repoRedirect)
+		}
+		for short, dest := range use.overrides {
+			if redirects[short].alias != "" {
+				return fmt.Errorf("duplicate repository override for @%s", short)
+			}
+			redirects[short] = dest
+		}
+	}
+	r.redirects[prefix] = redirects
+	return nil
+}
+
 // A generated BUILD can refer to sibling repositories even if the caller
 // didn't import them. Map the names without running the repository rules.
-func (r *resolver) mapExtensionRepos(file label, prefix, symbol string, owner map[string]repoImport) error {
+func (r *resolver) mapExtensionRepos(prefix, symbol string, owner map[string]repoImport) error {
 	imports := make(map[string]repoImport, len(owner))
 	maps.Copy(imports, owner)
 	add := func(full string) {
@@ -1043,20 +1089,15 @@ func (r *resolver) mapExtensionRepos(file label, prefix, symbol string, owner ma
 	for full := range r.a.graph.Repositories {
 		add(full)
 	}
-	root := r.modules[0]
-	for _, use := range root.uses {
-		if use.overrides == nil || use.symbol != symbol || !root.usesFile("", use.file, file) {
-			continue
+	for short, dest := range r.redirects[prefix] {
+		generated := r.imports[prefix+short] != nil
+		if dest.inject && generated {
+			return fmt.Errorf("%s generates @%s; use override_repo instead of inject_repo", symbol, short)
 		}
-		for short, alias := range use.overrides {
-			if imports[short].name != prefix+short {
-				return fmt.Errorf("%s did not generate @%s for override_repo", symbol, short)
-			}
-			if _, ok := root.imports[alias]; !ok {
-				return fmt.Errorf("override_repo: unknown repository @%s", alias)
-			}
-			imports[short] = repoImport{rootAlias: alias}
+		if !dest.inject && !generated {
+			return fmt.Errorf("%s did not generate @%s for override_repo", symbol, short)
 		}
+		imports[short] = repoImport{rootAlias: dest.alias}
 	}
 	return nil
 }

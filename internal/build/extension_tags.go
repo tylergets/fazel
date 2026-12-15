@@ -180,11 +180,21 @@ func (a *analyzer) coerceAttribute(from, fn, k string, kind, value starlark.Valu
 			if prefix != "" && strings.HasPrefix(text, "@") {
 				alias, rest, explicit := strings.Cut(text[1:], "//")
 				owner, _ := splitRepository(from)
-				if _, known := a.repos.imports[owner][alias]; !known && validRepo(alias) && a.repos.pending[prefix+alias] != nil {
+				dest := a.repos.redirects[prefix][alias]
+				_, known := a.repos.imports[owner][alias]
+				if dest.alias != "" || !known && validRepo(alias) && a.repos.pending[prefix+alias] != nil {
 					if !explicit {
 						rest = ":" + alias
 					}
-					text = "@@" + prefix + alias + "//" + rest
+					repo := prefix + alias
+					if dest.alias != "" {
+						var err error
+						repo, err = a.repos.resolveName("", dest.alias, true)
+						if err != nil {
+							return nil, err
+						}
+					}
+					text = "@@" + repo + "//" + rest
 				}
 			}
 			l, err := a.parseLabelMode(from, text, true)

@@ -232,13 +232,34 @@ func TestRunfilesManifest(t *testing.T) {
 bazel_dep(name="support")
 bazel_dep(name="libdata")
 local_path_override(module_name="support", path="support")
-local_path_override(module_name="libdata", path="libdata")`,
+local_path_override(module_name="libdata", path="libdata")
+fixtures = use_extension("@support//:extension.bzl", "fixtures")
+use_repo(fixtures, marker_alias="marker")
+override_repo(fixtures, replaced="libdata")
+inject_repo(fixtures, injected="libdata")`,
 			"libdata/MODULE.bazel": `module(name="libdata")`,
+			"libdata/BUILD":        `filegroup(name="empty", visibility=["//visibility:public"])`,
 			"support/MODULE.bazel": `module(name="support")
-bazel_dep(name="libdata", repo_name="data_alias")`,
+bazel_dep(name="libdata", repo_name="data_alias")
+fixtures = use_extension("//:extension.bzl", "fixtures")
+use_repo(fixtures, implicit="payload", alt="replaced")`,
+			// These imports appear in the mapping even though no BUILD file
+			// loads @implicit or @alt. Only the marker should be fetched.
+			"support/extension.bzl": `def _repo(ctx):
+    if not ctx.name.endswith("marker"):
+        fail("unexpected repository fetch: " + ctx.name)
+    if ctx.attr.injected != ctx.attr.replaced or ctx.attr.injected.repo_name != "libdata+":
+        fail("repository rule labels did not resolve through the root module")
+    ctx.file("BUILD", 'filegroup(name="marker", srcs=["@injected//:empty"], visibility=["//visibility:public"])')
+repo = repository_rule(implementation=_repo, attrs={"injected":attr.label(), "replaced":attr.label()})
+def _fixtures(ctx):
+    repo(name="payload")
+    repo(name="replaced")
+    repo(name="marker", injected="@injected//:empty", replaced="@replaced//:empty")
+fixtures = module_extension(implementation=_fixtures)`,
 			"support/BUILD": `filegroup(name="marker", visibility=["//visibility:public"])`,
 			"BUILD": `load(":tools.bzl", "app", "inspect")
-filegroup(name="helper", srcs=["@support//:marker"])
+filegroup(name="helper", srcs=["@support//:marker", "@marker_alias//:marker"])
 app(name="app", data="name with spaces", helper=":helper")
 alias(name="service", actual=":app")
 inspect(name="report", binary=":service")`,
@@ -246,7 +267,8 @@ inspect(name="report", binary=":service")`,
 			"tools.bzl": `def _app(ctx):
     exe = ctx.actions.declare_file(ctx.label.name)
     ctx.actions.write(exe, "#!/bin/sh\nexit 0\n", is_executable=True)
-    rf = ctx.runfiles(files=[ctx.file.data], symlinks={"alias":ctx.file.data}, root_symlinks={"libdata+/root":exe})
+    rf = ctx.runfiles(files=[ctx.file.data], symlinks={"alias":ctx.file.data},
+        root_symlinks={"libdata+/root":exe, "support++fixtures+payload/other":exe})
     return [DefaultInfo(executable=exe, runfiles=rf)]
 app = rule(implementation=_app, executable=True, attrs={"data":attr.label(allow_single_file=True), "helper":attr.label()})
 
@@ -299,6 +321,20 @@ inspect = rule(implementation=_inspect, attrs={"binary":attr.label()})`,
 			if got := read(dir, "fazel"); got != want {
 				t.Fatalf("strategy %s, warm=%v\nBazel: %s\nFazel: %s", strategy, warm, want, got)
 			}
+		}
+	}
+	for _, tc := range []struct{ change, want string }{
+		{`inject_repo(fixtures, injected="libdata", payload="libdata")`, "use override_repo"},
+		{`inject_repo(fixtures, injected="unknown")`, "unknown repository @unknown"},
+		{`inject_repo(fixtures, replaced="libdata")`, "duplicate inject_repo"},
+		{"inject_repo(fixtures, \"libdata\")\nuse_repo(fixtures, other=\"libdata\")", "cannot import injected repository"},
+	} {
+		dir := checkout()
+		editArchiveSource(t, filepath.Join(dir, "MODULE.bazel"), `inject_repo(fixtures, injected="libdata")`, tc.change)
+		cmd := exec.CommandContext(t.Context(), s.binary, "build", "--cache-dir="+seed, "//:report")
+		cmd.Dir = dir
+		if log, err := cmd.CombinedOutput(); err == nil || !bytes.Contains(log, []byte(tc.want)) {
+			t.Fatalf("%s: want %q, got %v: %s", tc.change, tc.want, err, log)
 		}
 	}
 }
