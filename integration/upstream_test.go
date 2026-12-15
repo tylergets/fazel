@@ -1891,6 +1891,10 @@ func benchmarkProjects(b *testing.B, projects []project, scope string) {
 			title = "Multi-platform OCI index with rules_img and Bazel 9"
 			workspace = "builds an AMD64 and ARM64 image index, OCI tarball and layout"
 		}
+	} else if projects[0].name == goImageProject.name {
+		title = "Multi-platform Go OCI builds with Bazel 9"
+		inputs = "Both tools use the [same fixture](../integration/image_test.go) with upstream rules_go 0.65.0 and rules_img 0.3.28."
+		workspace = "cross-compiles a collector for Linux AMD64 and ARM64 and builds its OCI index, layout and tarball"
 	} else if goTool {
 		title = "Go OpenAPI generator with rules_go and Bazel 9"
 		inputs = "Both tools build the [same fixture](../integration/go_sdk_test.go) with upstream rules_go 0.65.0 and Go 1.27.4."
