@@ -50,13 +50,13 @@ type ruleField struct {
 	compute     *starlark.Function
 	nonempty    bool
 	extensions  stringList
-	aspects     *starlark.List
+	aspects     aspectPath
 	unsupported string
 }
 
 type inputAttr struct {
 	allowRules stringList
-	aspects    *starlark.List
+	aspects    aspectPath
 	extensions stringList
 	cfg        *transition
 	kind       string
@@ -405,7 +405,13 @@ func (p *loader) ruleFields(impl starlark.Callable, attrs *starlark.Dict) ([]rul
 			}
 		}
 		if v, _ := attr.Attr("aspects"); v != nil {
-			f.aspects = v.(*starlark.List)
+			for item := range v.(*starlark.List).Elements() {
+				def, ok := item.(*aspect)
+				if !ok {
+					return nil, fmt.Errorf("invalid aspect %s", item)
+				}
+				f.aspects = f.aspects.add(def)
+			}
 		}
 		if rules, _ := attr.Attr("allow_rules"); rules != nil {
 			if err := f.allowRules.Unpack(rules); err != nil {
@@ -950,6 +956,9 @@ func (a *analyzer) configureContext(l label, r *rule, ctx *ruleContext) ([]label
 						if err := d.applyAspects(in.aspects); err != nil {
 							return nil, fmt.Errorf("%s: %s: %w", key, dep, err)
 						}
+						if ctx.rule == nil && d.cfg != nil {
+							d.cfg.materializeValidations(d.providers)
+						}
 					}
 					deps = append(deps, d)
 					filesByAttr[key] = append(filesByAttr[key], set)
@@ -1087,15 +1096,7 @@ func (a *analyzer) resolveCustom(l label, r *rule) (target, error) {
 	if err := t.acceptProviders(result, false); err != nil {
 		return target{}, err
 	}
-	// Validation outputs of target dependencies are built independently
-	// of the default outputs. Never introduce an input edge to the test
-	// or run validations for tools in the execution configuration.
-	if groups, ok := t.providers["OutputGroupInfo"].(starlark.HasAttrs); ok && !a.isExec() {
-		value, _ := groups.Attr("_validation")
-		if checks, ok := value.(*fileSet); ok {
-			a.materializeFiles(checks.appendNames(nil))
-		}
-	}
+	a.materializeValidations(t.providers)
 	if c.provides != nil {
 		for item := range c.provides.Elements() {
 			if item == defaultInfoBuiltin {
@@ -1125,7 +1126,7 @@ func (a *analyzer) resolveCustom(l label, r *rule) (target, error) {
 	}
 	// Later aspects need the selected, transitioned edges, not the original
 	// labels. Share the frozen attributes and lazy file sets with them.
-	*c = customRule{class: c.class, cfg: c.cfg, incoming: c.incoming, setting: c.setting, values: c.values, files: ctx.files}
+	*c = customRule{class: c.class, cfg: c.cfg, incoming: c.incoming, setting: c.setting, provides: c.provides, values: c.values, files: ctx.files}
 	return t, nil
 }
 

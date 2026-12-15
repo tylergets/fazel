@@ -160,6 +160,69 @@ export_index()`,
 	}
 }
 
+// The same aspect can see a different set of advertised providers on two
+// edges to the same configured target. Explicit requirements follow it
+// across edges that the required aspect would not select on its own.
+func TestAspectDependencies(t *testing.T) {
+	s := setup(t)
+	t.Setenv("USE_BAZEL_VERSION", "9.3.3")
+	files := map[string]string{
+		"BUILD": `load(":inspect.bzl", "lib", "report")
+lib(name = "leaf")
+lib(name = "middle", deps = [":leaf"])
+lib(name = "root", deps = [":middle"], extra = [":leaf"])
+report(name = "report", full = ":root", partial = ":root", plain = ":root")`,
+		"inspect.bzl": `Sources = provider()
+Index = provider()
+Summary = provider()
+def _lib(ctx):
+    return [OutputGroupInfo(inputs = [ctx.file.src])]
+lib = rule(implementation = _lib, attrs = {
+    "src": attr.label(default = ":inspect.bzl", allow_single_file = True),
+    "deps": attr.label_list(),
+    "extra": attr.label_list(),
+})
+def _sources(target, ctx):
+    check = ctx.actions.declare_file(ctx.label.name + ".validation")
+    ctx.actions.write(check, ctx.label.name)
+    return [
+        Sources(names = depset([ctx.label.name], transitive = [d[Sources].names for d in ctx.rule.attr.deps])),
+        OutputGroupInfo(inputs = [ctx.file._config], _validation = [check]),
+    ]
+sources = aspect(implementation = _sources, attr_aspects = ["deps"],
+    attrs = {"_config": attr.label(default = ":BUILD", allow_single_file = True)})
+def _index(target, ctx):
+    return [Index(names = target[Sources].names.to_list(), config = ctx.rule.attr._config.label.name)]
+index = aspect(implementation = _index, requires = [sources], attr_aspects = ["extra"], provides = [Index])
+def _summary(target, ctx):
+    edges = [(d.label.name, Sources in d, Index in d, Summary in d) for d in ctx.rule.attr.deps + ctx.rule.attr.extra]
+    return [Summary(text = str([Sources in target, target[Index].names if Index in target else [], edges]))]
+summary = aspect(implementation = _summary, required_aspect_providers = [[Index]], attr_aspects = ["deps"])
+def _report(ctx):
+    full = ctx.attr.full
+    out = ctx.actions.declare_file("report.txt")
+    ctx.actions.write(out, "\n".join([
+        full[Summary].text, ctx.attr.partial[Summary].text, full[Index].config,
+        str([f.path for f in full[OutputGroupInfo].inputs.to_list()]),
+        str([Sources in ctx.attr.plain, Index in ctx.attr.partial, Summary in ctx.attr.plain]),
+    ]))
+    return [DefaultInfo(files = depset([out]))]
+report = rule(implementation = _report, attrs = {
+    "full": attr.label(aspects = [sources, index, summary]),
+    "partial": attr.label(aspects = [summary]),
+    "plain": attr.label(),
+})`,
+	}
+	p := project{name: "stacked aspects", count: 2}
+	ref, dir := venvProject.checkout(t), venvProject.checkout(t)
+	writeWorkspace(t, ref, files)
+	writeWorkspace(t, dir, files)
+	args := []string{"--repository_disable_download", "//:report"}
+	run(t, ref, os.Getenv("BAZEL_9"), bazel9Args(t.TempDir(), "build", args...)...)
+	s.build(t, dir, t.TempDir(), args...)
+	compareProducts(t, p.products(t, filepath.Join(ref, "bazel-bin")), p.products(t, filepath.Join(dir, "fazel-bin")))
+}
+
 var venvProject = project{"rules_venv 0.40.0", "VENV_SRC", []string{"//python/mypy/index"}, 3}
 
 func editVenv(t testing.TB, dir string) {

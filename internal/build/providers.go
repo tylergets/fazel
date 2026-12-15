@@ -28,26 +28,26 @@ var coverageCommon = record("coverage_common", starlark.StringDict{
 })
 
 // required_providers is either one conjunction or a list of alternatives.
-func (t target) satisfies(required *starlark.List) (bool, error) {
+func (t target) satisfies(required, advertised *starlark.List) (bool, error) {
 	if required.Len() == 0 {
 		return true, nil
 	}
 	if _, nested := required.Index(0).(*starlark.List); !nested {
-		return t.hasProviders(required)
+		return t.hasProviders(required, advertised)
 	}
 	for item := range required.Elements() {
 		group, ok := item.(*starlark.List)
 		if !ok {
 			return false, fmt.Errorf("expected provider list, got %s", item)
 		}
-		if match, err := t.hasProviders(group); err != nil || match {
+		if match, err := t.hasProviders(group, advertised); err != nil || match {
 			return match, err
 		}
 	}
 	return false, nil
 }
 
-func (t target) hasProviders(required *starlark.List) (bool, error) {
+func (t target) hasProviders(required, advertised *starlark.List) (bool, error) {
 	for item := range required.Elements() {
 		if item == defaultInfoBuiltin {
 			continue
@@ -56,7 +56,18 @@ func (t target) hasProviders(required *starlark.List) (bool, error) {
 		if !ok {
 			return false, fmt.Errorf("unsupported required_providers %s", required)
 		}
-		if t.providers[p.key] == nil {
+		if advertised != nil {
+			found := false
+			for provided := range advertised.Elements() {
+				if v, ok := provided.(*provider); ok && v.key == p.key {
+					found = true
+					break
+				}
+			}
+			if !found {
+				return false, nil
+			}
+		} else if t.providers[p.key] == nil {
 			if p.key == "ProtoInfo" && t.proto != nil || p.key == "CcInfo" && t.cc != nil || p.key == "JavaInfo" && t.java != nil {
 				continue
 			}
@@ -73,6 +84,8 @@ type aspect struct {
 	defaults           []pendingAttr
 	toolchains         toolchainRequirements
 	required, provides *starlark.List
+	requires           []*aspect
+	aspectProviders    *starlark.List
 	tools              starlark.Callable
 	unsupported        string
 }
@@ -88,8 +101,8 @@ func (d *aspect) Freeze() {
 		if f.def != nil {
 			f.def.Freeze()
 		}
-		if f.aspects != nil {
-			f.aspects.Freeze()
+		for _, def := range f.aspects {
+			def.Freeze()
 		}
 	}
 	if d.tools != nil {
@@ -101,17 +114,20 @@ func (d *aspect) Freeze() {
 	if d.provides != nil {
 		d.provides.Freeze()
 	}
+	if d.aspectProviders != nil {
+		d.aspectProviders.Freeze()
+	}
 }
 
 func (p *loader) defineAspect(thread *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 	def := &aspect{defPkg: p.definingPackage(thread)}
 	var propagated starlark.Value
 	var fields *starlark.Dict
-	var requiredAspects, requires *starlark.List
+	var requires *starlark.List
 	var doc string
 	if err := starlark.UnpackArgs("aspect", args, kwargs, "implementation", &def.impl, "attr_aspects?", &def.attrs, "doc?", &doc,
 		"fragments?", &def.fragments, "toolchains_aspects?", &propagated,
-		"required_aspect_providers?", &requiredAspects, "requires?", &requires,
+		"required_aspect_providers?", &def.aspectProviders, "requires?", &requires,
 		"attrs?", &fields, "required_providers?", &def.required, "provides?", &def.provides, "toolchains?", &def.toolchains); err != nil {
 		return nil, err
 	}
@@ -131,15 +147,20 @@ func (p *loader) defineAspect(thread *starlark.Thread, _ *starlark.Builtin, args
 			}
 		}
 	}
+	if requires != nil {
+		for item := range requires.Elements() {
+			base, ok := item.(*aspect)
+			if !ok {
+				return nil, fmt.Errorf("expected aspect in requires, got %s", item.Type())
+			}
+			def.requires = append(def.requires, base)
+		}
+	}
 	def.tools, _ = propagated.(starlark.Callable)
 	// Unsupported options only matter on targets satisfying required_providers.
 	switch {
 	case def.tools == nil && propagated != nil && bool(propagated.Truth()):
 		def.unsupported = "toolchains_aspects"
-	case requiredAspects != nil && requiredAspects.Len() != 0:
-		def.unsupported = "required_aspect_providers"
-	case requires != nil && requires.Len() != 0:
-		def.unsupported = "requires"
 	case slices.ContainsFunc(def.fragments, func(s string) bool { return s != "cpp" && s != "platform" }):
 		def.unsupported = "fragments"
 	}
@@ -194,7 +215,7 @@ func (s stringList) list() *starlark.List {
 	return starlark.NewList(items)
 }
 
-func (a *analyzer) aspectRule(l label, r *rule, def *aspect, kind string) (*starlarkstruct.Struct, error) {
+func (a *analyzer) aspectRule(l label, r *rule, scope aspectScope, kind string) (*starlarkstruct.Struct, error) {
 	attrs := starlark.StringDict{"name": starlark.String(l.name), "tags": r.tags.list()}
 	files := fileAttributes{}
 	if r.executable || len(r.args) > 0 {
@@ -239,15 +260,46 @@ func (a *analyzer) aspectRule(l label, r *rule, def *aspect, kind string) (*star
 			attrs[key] = starlark.NewList(deps)
 		}
 	}
+	// The underlying rule includes the private attributes of earlier
+	// aspects on this path. Don't extend the rule's cached file map.
+	sharedFiles := r.custom != nil
+	for _, base := range scope.bases {
+		for name, value := range base.attrs {
+			if attrs[name] == nil {
+				attrs[name] = value
+				if sets, ok := base.files[name]; ok {
+					if sharedFiles {
+						files = maps.Clone(files)
+						sharedFiles = false
+					}
+					files[name] = sets
+				}
+			}
+		}
+	}
+	path := scope.path
+	def := path[len(path)-1]
 	keys := def.attrs
-	if slices.Contains(keys, "*") {
+	if len(path) > 1 || slices.Contains(keys, "*") {
 		keys = files.AttrNames()
 	}
 	for _, name := range keys {
 		if _, ok := files[name]; !ok {
 			continue
 		}
-		v, err := def.propagate(attrs[name])
+		edge := path
+		if len(path) > 1 {
+			edge = nil
+			for _, layer := range path {
+				if slices.Contains(layer.attrs, name) || slices.Contains(layer.attrs, "*") {
+					edge = edge.add(layer)
+				}
+			}
+			if len(edge) == 0 {
+				continue
+			}
+		}
+		v, err := edge.propagate(attrs[name])
 		if err != nil {
 			return nil, fmt.Errorf("%s: %s: %w", l, name, err)
 		}
@@ -311,7 +363,7 @@ func (a *analyzer) aspectToolchains(l label, r *rule, def *aspect) (*starlark.Di
 			return nil, fmt.Errorf("cannot apply an aspect to built-in toolchain %s", typ)
 		}
 		edge := a.dependency(selected.impl, selected.target)
-		if err := edge.applyAspects(starlark.Tuple{def}); err != nil {
+		if err := edge.applyAspects(aspectPath(nil).add(def)); err != nil {
 			return nil, fmt.Errorf("%s: %w", selected.impl, err)
 		}
 		// ctx.rule.toolchains exposes the aspect's providers, not private
@@ -334,21 +386,21 @@ func (a *analyzer) aspectToolchains(l label, r *rule, def *aspect) (*starlark.Di
 
 // Rebuild only the selected attributes. The configured dependencies are
 // shared with the original rule and may be visited by unrelated aspects.
-func (def *aspect) propagate(value starlark.Value) (starlark.Value, error) {
+func (path aspectPath) propagate(value starlark.Value) (starlark.Value, error) {
 	switch v := value.(type) {
 	case *dependency:
 		if v.cfg == nil {
 			return v, nil
 		}
 		edge := *v
-		if err := edge.applyAspects(starlark.Tuple{def}); err != nil {
+		if err := edge.applyAspects(path); err != nil {
 			return nil, fmt.Errorf("%s: %w", v.label, err)
 		}
 		return &edge, nil
 	case *starlark.List:
 		items := make([]starlark.Value, v.Len())
 		for i := range items {
-			item, err := def.propagate(v.Index(i))
+			item, err := path.propagate(v.Index(i))
 			if err != nil {
 				return nil, err
 			}
@@ -359,7 +411,7 @@ func (def *aspect) propagate(value starlark.Value) (starlark.Value, error) {
 		dict := starlark.NewDict(v.Len())
 		for _, pair := range v.Items() {
 			for i, item := range pair {
-				dep, err := def.propagate(item)
+				dep, err := path.propagate(item)
 				if err != nil {
 					return nil, err
 				}
@@ -374,9 +426,83 @@ func (def *aspect) propagate(value starlark.Value) (starlark.Value, error) {
 	return value, nil
 }
 
-// Each aspect sees the original target. Never merge other providers into
-// a cached aspect result or into the rule's own provider dictionary.
-func (d *dependency) applyAspects(aspects starlark.Iterable) error {
+// Explicit requirements travel with their consumer, even across an
+// attribute they would not have selected themselves. Keep dependency order
+// and apply a shared requirement only once.
+type aspectPath []*aspect
+
+func (path aspectPath) add(def *aspect) aspectPath {
+	if slices.Contains(path, def) {
+		return path
+	}
+	for _, base := range def.requires {
+		path = path.add(base)
+	}
+	return append(path, def)
+}
+
+// required_aspect_providers selects from earlier aspects already present
+// on the edge. Only declared providers count, not incidental return values.
+func (def *aspect) dependsOn(base *aspect) (bool, error) {
+	if slices.Contains(def.requires, base) {
+		return true, nil
+	}
+	if def.aspectProviders == nil || def.aspectProviders.Len() == 0 {
+		return false, nil
+	}
+	return (target{}).satisfies(def.aspectProviders, base.provides)
+}
+
+type aspectResult struct {
+	providers, attrs starlark.StringDict
+	files            fileAttributes
+}
+
+type aspectScope struct {
+	path          aspectPath
+	bases, direct []*aspectResult
+}
+
+// Only immediate dependencies contribute to the target argument. The full
+// path contributes attributes to ctx.rule and controls further propagation.
+func (path aspectPath) scope(results []*aspectResult) (aspectScope, error) {
+	def := path[len(path)-1]
+	if len(def.requires) == 0 && (def.aspectProviders == nil || def.aspectProviders.Len() == 0) {
+		return aspectScope{path: path[len(path)-1:]}, nil
+	}
+	var scope aspectScope
+	included := make([]bool, len(path))
+	included[len(path)-1] = true
+	for i := len(path) - 2; i >= 0; i-- {
+		for j := len(path) - 1; j > i; j-- {
+			if !included[j] {
+				continue
+			}
+			match, err := path[j].dependsOn(path[i])
+			if err != nil {
+				return aspectScope{}, err
+			}
+			if match {
+				included[i] = true
+				if j == len(path)-1 {
+					scope.direct = append(scope.direct, results[i])
+				}
+				break
+			}
+		}
+	}
+	slices.Reverse(scope.direct)
+	for i, base := range path[:len(path)-1] {
+		if included[i] {
+			scope.path = append(scope.path, base)
+			scope.bases = append(scope.bases, results[i])
+		}
+	}
+	scope.path = append(scope.path, def)
+	return scope, nil
+}
+
+func (d *dependency) applyAspects(path aspectPath) error {
 	a := d.cfg
 	if a == nil { // source and generated files
 		return nil
@@ -389,31 +515,58 @@ func (d *dependency) applyAspects(aspects starlark.Iterable) error {
 	if !ok {
 		return fmt.Errorf("missing configured aspect target %s", l)
 	}
-	var merged starlark.StringDict
-	for item := range starlark.Elements(aspects) {
-		def, ok := item.(*aspect)
-		if !ok {
-			return fmt.Errorf("invalid aspect %s", item)
-		}
-		if def.required != nil {
-			match, err := child.satisfies(def.required)
+	r := a.files[l.pkg].rules[l.name]
+	results := make([]*aspectResult, len(path))
+	for i, def := range path {
+		if def.required != nil && def.required.Len() != 0 {
+			var match bool
+			if r.custom != nil {
+				match, err = (target{}).satisfies(def.required, r.custom.provides)
+			} else {
+				match, err = child.satisfies(def.required, nil)
+			}
 			if err != nil {
 				return err
 			}
 			if !match {
+				// A skipped aspect still declares attributes, but must not
+				// resolve tools or register actions on an ineligible target.
+				empty := &aspectResult{}
+				for _, attr := range def.defaults {
+					if attr.field.def != nil {
+						if empty.attrs == nil {
+							empty.attrs = starlark.StringDict{}
+						}
+						empty.attrs[attr.field.name] = attr.field.def
+					}
+				}
+				results[i] = empty
 				continue
 			}
 		}
-		extra, err := a.aspectProviders(l, child, def)
+		scope, err := path[:i+1].scope(results[:i])
 		if err != nil {
 			return err
 		}
-		for key, info := range extra {
+		results[i], err = a.aspectProviders(l, child, scope)
+		if err != nil {
+			return err
+		}
+	}
+	return d.mergeAspects(results)
+}
+
+func (d *dependency) mergeAspects(results []*aspectResult) error {
+	var merged starlark.StringDict
+	for _, result := range results {
+		for key, info := range result.providers {
 			if merged == nil {
-				merged = make(starlark.StringDict, len(d.providers)+len(extra))
+				merged = make(starlark.StringDict, len(d.providers)+len(result.providers))
 				maps.Copy(merged, d.providers)
 			}
-			if merged[key] != nil {
+			if groups, ok := merged[key].(*outputGroups); ok && key == "OutputGroupInfo" {
+				info = groups.merge(info.(*outputGroups))
+			} else if merged[key] != nil {
 				return fmt.Errorf("duplicate provider %s", key)
 			}
 			merged[key] = info
@@ -427,14 +580,23 @@ func (d *dependency) applyAspects(aspects starlark.Iterable) error {
 
 type aspectKey struct {
 	label
-	name  string
-	local *aspect
+	name, bases string
+	local       *aspect
 }
 
 // A diamond visits its shared subtree once per configuration, even when
 // different packages loaded the same exported aspect independently.
-func (a *analyzer) aspectProviders(l label, child target, def *aspect) (starlark.StringDict, error) {
+func (a *analyzer) aspectProviders(l label, child target, scope aspectScope) (*aspectResult, error) {
+	path := scope.path
+	def := path[len(path)-1]
 	key := aspectKey{label: l, name: def.key}
+	for _, base := range path[:len(path)-1] {
+		name := base.key
+		if name == "" {
+			name = fmt.Sprintf("%p", base)
+		}
+		key.bases += name + "\x00"
+	}
 	if key.name == "" {
 		key.local = def
 	}
@@ -448,11 +610,15 @@ func (a *analyzer) aspectProviders(l label, child target, def *aspect) (starlark
 		return nil, fmt.Errorf("unsupported aspect %s on %s", def.unsupported, def.impl.Name())
 	}
 	if a.aspects == nil {
-		a.aspects = make(map[aspectKey]starlark.StringDict)
+		a.aspects = make(map[aspectKey]*aspectResult)
 	}
 	a.aspects[key] = nil
 	r := a.files[l.pkg].rules[l.name]
-	underlying, err := a.aspectRule(l, r, def, child.class)
+	dep := a.dependency(l, child)
+	if err := dep.mergeAspects(scope.direct); err != nil {
+		return nil, err
+	}
+	underlying, err := a.aspectRule(l, r, scope, child.class)
 	if err != nil {
 		return nil, err
 	}
@@ -463,6 +629,7 @@ func (a *analyzer) aspectProviders(l label, child target, def *aspect) (starlark
 	}
 	// ctx.rule holds the visited target; ctx.attr and ctx.toolchains belong
 	// to the aspect and resolve relative to the aspect's defining package.
+	value := &aspectResult{}
 	if len(def.defaults) == 0 && len(def.toolchains) == 0 {
 		ctx.attr, ctx.file = record("attr", nil), record("file", nil)
 		ctx.executable, ctx.toolchains = record("executable", nil), emptyDict
@@ -474,8 +641,9 @@ func (a *analyzer) aspectProviders(l label, child target, def *aspect) (starlark
 		if _, err := a.configureContext(l, params, ctx); err != nil {
 			return nil, err
 		}
+		value.attrs, value.files = params.custom.values, ctx.files
 	}
-	result, err := starlark.Call(a.thread(l.String()), def.impl, starlark.Tuple{a.dependency(l, child), ctx}, nil)
+	result, err := starlark.Call(a.thread(l.String()), def.impl, starlark.Tuple{dep, ctx}, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -493,8 +661,9 @@ func (a *analyzer) aspectProviders(l label, child target, def *aspect) (starlark
 			}
 		}
 	}
-	a.aspects[key] = extra.providers
-	return extra.providers, nil
+	value.providers = extra.providers
+	a.aspects[key] = value
+	return value, nil
 }
 
 // Each BUILD evaluation binds its own native functions. Identify providers
@@ -598,6 +767,31 @@ type providerInstance interface {
 type outputGroups struct {
 	ctor   *provider
 	groups starlark.StringDict
+}
+
+// A rule consumes validations on its configured edges, including aspects
+// attached there. Propagated aspects must explicitly forward their groups.
+func (a *analyzer) materializeValidations(providers starlark.StringDict) {
+	if groups, ok := providers["OutputGroupInfo"].(*outputGroups); ok && !a.isExec() {
+		if checks, ok := groups.groups["_validation"].(*fileSet); ok {
+			a.materializeFiles(checks.appendNames(nil))
+		}
+	}
+}
+
+func (g *outputGroups) merge(other *outputGroups) *outputGroups {
+	groups := maps.Clone(g.groups)
+	for name, value := range other.groups {
+		if prev, ok := groups[name].(*fileSet); ok && bool(prev.Truth()) {
+			next := value.(*fileSet)
+			if !next.Truth() {
+				continue
+			}
+			value = &fileSet{transitive: []*fileSet{prev, next}}
+		}
+		groups[name] = value
+	}
+	return &outputGroups{g.ctor, groups}
 }
 
 func (g *outputGroups) Constructor() starlark.Value { return g.ctor }

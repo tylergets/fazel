@@ -210,7 +210,7 @@ type analyzer struct {
 	files    map[string]*packageFile
 	done     map[label]target
 	active   map[label]bool
-	aspects  map[aspectKey]starlark.StringDict
+	aspects  map[aspectKey]*aspectResult
 	selected map[label]*resolvedToolchain
 	opts     Options
 	settings starlark.StringDict
@@ -528,7 +528,7 @@ func analyze(targets []string, store cache.Store, stats *Stats, opts Options) (g
 	if err != nil {
 		return graph{}, err
 	}
-	keyParts := []string{"graph-v80", runtime.GOOS, runtime.GOARCH, version, opts.Mode, opts.Command, os.Getenv("FAZEL_SCRIPT_SHELL"), ignoreDigest}
+	keyParts := []string{"graph-v81", runtime.GOOS, runtime.GOARCH, version, opts.Mode, opts.Command, os.Getenv("FAZEL_SCRIPT_SHELL"), ignoreDigest}
 	// Worktrees often build identical labels with different SDK versions.
 	// Keep their analysis records side by side rather than overwriting the
 	// last graph whenever a checkout changes the root module.
