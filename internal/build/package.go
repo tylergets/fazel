@@ -262,7 +262,7 @@ func (a *analyzer) newLoader(pkg string) *loader {
 		env[name] = starlark.NewBuiltin(name, unsupportedBuiltin)
 	}
 	env["bazel_version"] = starlark.String(a.bazelVersion)
-	for _, name := range []string{"module_name", "module_version", "package_relative_label"} {
+	for _, name := range []string{"module_name", "module_version", "package_relative_label", "repo_name"} {
 		env[name] = starlark.NewBuiltin(name, p.builtin)
 	}
 	// rules_shell uses this capability check to choose between Bazel's
@@ -1068,9 +1068,12 @@ func (p *loader) builtin(thread *starlark.Thread, fn *starlark.Builtin, args sta
 			}
 		}
 		return starlark.None, nil
-	case "repository_name":
+	case "repo_name", "repository_name":
 		repo, _ := splitRepository(p.pkg)
-		return starlark.String("@" + repo), unpack()
+		if fn.Name() == "repository_name" {
+			repo = "@" + repo
+		}
+		return starlark.String(repo), unpack()
 	case "licenses":
 		var list stringList
 		return starlark.None, unpack("licenses", &list)

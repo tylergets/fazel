@@ -76,6 +76,44 @@ browser_module(name="bundle", srcs=["source"], visibility=["//visibility:public"
 	}
 }
 
+// The same generator macro runs in its own repository and in a consuming
+// BUILD package. Neither the macro's definition nor the import alias sets
+// the caller's canonical repository name.
+func TestMacroRepoName(t *testing.T) {
+	s := setup(t)
+	files := map[string]string{
+		"MODULE.bazel": `module(name="factory", repo_name="project")
+bazel_dep(name="platforms", version="1.1.0")
+bazel_dep(name="generator", version="1.0", repo_name="api")
+local_path_override(module_name="generator", path="vendor")`,
+		"vendor/MODULE.bazel": `module(name="generator", version="1.0")`,
+		"vendor/defs.bzl": `def emit(name):
+    names = (native.repo_name(), native.repository_name(), native.package_name())
+    native.genrule(name=name, outs=[name+".txt"], cmd="echo %s:%s:%s > $@" % names, visibility=["//visibility:public"])`,
+		"vendor/BUILD.bazel": `load(":defs.bzl", "emit")
+emit(name="external")`,
+		"architect/generated/ionic_api/BUILD.bazel": `load("@api//:defs.bzl", "emit")
+emit(name="local")
+genrule(name="all_api", srcs=[":local", "@api//:external"], outs=["api.txt"], cmd="cat $(SRCS) > $@")`,
+	}
+	const target = "//architect/generated/ionic_api:all_api"
+	p := project{name: "macro repository names", count: 3}
+	local := t.TempDir()
+	for _, version := range []string{"", "9.3.3"} {
+		t.Setenv("USE_BAZEL_VERSION", version)
+		ref, dir := t.TempDir(), t.TempDir()
+		writeWorkspace(t, ref, files)
+		writeWorkspace(t, dir, files)
+		if version == "" {
+			s.bazel(t, ref, append(moduleFlags(), target)...)
+		} else {
+			run(t, ref, os.Getenv("BAZEL_9"), bazel9Args(t.TempDir(), "build", target)...)
+		}
+		s.build(t, dir, local, target)
+		compareProducts(t, p.products(t, filepath.Join(ref, "bazel-bin")), p.products(t, filepath.Join(dir, "fazel-bin")))
+	}
+}
+
 func TestWorkspaceStatus(t *testing.T) {
 	s := setup(t)
 	dir, local := t.TempDir(), t.TempDir()

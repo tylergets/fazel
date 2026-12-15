@@ -64,7 +64,8 @@ js_run_binary(
     name = "generate",
     tool = ":generator",
     srcs = ["name.txt"],
-    args = ["$(execpath name.txt)", "$@"],
+    chdir = package_name(),
+    args = ["name.txt", "$@"],
     outs = ["main.d.ts"],
 )
 js_library(name = "declarations", srcs = [":generate"])
