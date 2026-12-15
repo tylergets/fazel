@@ -2,8 +2,11 @@ package build
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"maps"
 	"os"
 	"slices"
@@ -78,12 +81,82 @@ type graphRecord struct {
 	graph
 	Words          []string                  `json:",omitempty"`
 	Commands       map[int][]byte            `json:",omitempty"`
+	ArchiveMembers map[string][]byte         `json:",omitempty"`
 	HeaderSets     [][]byte                  `json:",omitempty"`
 	HeaderDigests  []string                  `json:",omitempty"`
 	VirtualHeaders map[int]map[string]string `json:",omitempty"`
 	CompileHeaders map[int]int               `json:",omitempty"`
 	Literals       [][2]int                  `json:",omitempty"` // action index, byte count
 	RepoFiles      []rawRepoFile             `json:",omitempty"`
+}
+
+// The Sources vector already identifies every member of a deferred archive
+// in order. For large SDKs store just the mode and binary digest per member.
+const memberSize = 4 + sha256.Size
+
+func (r *graphRecord) packArchiveMembers() error {
+	for name, repo := range r.Repositories {
+		if len(repo.Deferred) <= 32 {
+			continue
+		}
+		if r.ArchiveMembers == nil {
+			r.ArchiveMembers = make(map[string][]byte)
+			r.Repositories = maps.Clone(r.Repositories)
+		}
+		r.ArchiveMembers[name] = make([]byte, 0, len(repo.Deferred)*memberSize)
+	}
+	if len(r.ArchiveMembers) == 0 {
+		return nil
+	}
+	for _, file := range r.Sources {
+		name, rel := splitRepository(file)
+		if data, ok := r.ArchiveMembers[name]; ok {
+			in := r.Repositories[name].Deferred[rel]
+			data = binary.LittleEndian.AppendUint32(data, uint32(in.Mode))
+			var err error
+			data, err = hex.AppendDecode(data, []byte(in.Digest))
+			if err != nil || len(in.Digest) != 2*sha256.Size {
+				return fmt.Errorf("invalid archive digest for %s", file)
+			}
+			r.ArchiveMembers[name] = data
+		}
+	}
+	for name := range r.ArchiveMembers {
+		clone := *r.Repositories[name]
+		clone.Deferred = nil
+		r.Repositories[name] = &clone
+	}
+	return nil
+}
+
+func (r *graphRecord) unpackArchiveMembers() bool {
+	for name, data := range r.ArchiveMembers {
+		repo := r.Repositories[name]
+		if repo == nil || !repo.Archive.pinned() || repo.Deferred != nil || len(data) == 0 || len(data)%memberSize != 0 {
+			return false
+		}
+		repo.Deferred = make(map[string]archiveInput, len(data)/memberSize)
+	}
+	for _, file := range r.Sources {
+		name, rel := splitRepository(file)
+		if data, ok := r.ArchiveMembers[name]; ok {
+			if len(data) < memberSize {
+				return false
+			}
+			mode := os.FileMode(binary.LittleEndian.Uint32(data))
+			if mode != os.ModeDir|0555 && mode&^0111 != 0444 {
+				return false
+			}
+			r.Repositories[name].Deferred[rel] = archiveInput{Mode: mode, Digest: hex.EncodeToString(data[4:memberSize])}
+			r.ArchiveMembers[name] = data[memberSize:]
+		}
+	}
+	for _, data := range r.ArchiveMembers {
+		if len(data) != 0 {
+			return false
+		}
+	}
+	return true
 }
 
 type rawRepoFile struct {
@@ -133,6 +206,9 @@ const largeLiteral = 16 << 10
 func encodeGraph(g graph) ([]byte, error) {
 	record := graphRecord{graph: g}
 	rawSize := record.packRepoFiles()
+	if err := record.packArchiveMembers(); err != nil {
+		return nil, err
+	}
 	var ids map[string]uint64
 	var sets map[string]int
 	pack := func(buf []byte, words []string) []byte {
@@ -157,10 +233,11 @@ func encodeGraph(g graph) ([]byte, error) {
 		a := &g.Actions[i]
 		// Descriptor and language generators repeat the same transitive
 		// sources and import mappings, especially in large proto diamonds.
-		compile := len(a.Args) > 0 && a.Run == nil && (a.Args[0] == "gcc" || a.Args[0] == "ar" ||
-			strings.HasSuffix(a.Args[0], "/bin/java") || strings.HasSuffix(a.Args[0], "/protoc"))
+		// Starlark SDK builders can also repeat thousands of input paths.
+		packCommand := len(a.Args) > 0 && (len(a.Inputs) >= 64 || a.Run == nil && (a.Args[0] == "gcc" || a.Args[0] == "ar" ||
+			strings.HasSuffix(a.Args[0], "/bin/java") || strings.HasSuffix(a.Args[0], "/protoc")))
 		literal := a.Text != nil && len(a.Text.Content) >= largeLiteral
-		if (compile || literal) && record.Commands == nil && record.Literals == nil {
+		if (packCommand || literal) && record.Commands == nil && record.Literals == nil {
 			record.Actions = slices.Clone(g.Actions)
 		}
 		if literal {
@@ -171,7 +248,7 @@ func encodeGraph(g graph) ([]byte, error) {
 			text.Content = ""
 			record.Actions[i].Text = &text
 		}
-		if compile {
+		if packCommand {
 			if record.Commands == nil {
 				record.Commands = make(map[int][]byte)
 			}
@@ -221,6 +298,9 @@ func decodeGraph(data []byte) (graph, bool) {
 	var record graphRecord
 	metadata, raw, _ := bytes.Cut(data, []byte{0})
 	if json.Unmarshal(metadata, &record) != nil {
+		return graph{}, false
+	}
+	if len(record.ArchiveMembers) != 0 && !record.unpackArchiveMembers() {
 		return graph{}, false
 	}
 	prev := -1

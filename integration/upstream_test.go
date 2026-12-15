@@ -1102,6 +1102,12 @@ func (s suite) checkProjectCaches(t *testing.T, p project, want map[string]finge
 	defer remote.Close()
 	primed = local
 	dir, local = p.checkout(t), t.TempDir()
+	if p.src == goGenerator.src {
+		// Restoring the builder and stdlib must not require the SDK archive.
+		dist := os.Getenv("BAZEL_DISTDIR")
+		omitDistFiles(t, "go1.27.4.linux-amd64.tar.gz", "")
+		defer t.Setenv("BAZEL_DISTDIR", dist)
+	}
 	st := s.build(t, dir, local, append([]string{"--jobs=8", "--remote-cache=" + remote.URL}, p.targets...)...)
 	if !st.Hit || st.Evaluations != 0 || st.Executed != 0 || st.Restored != p.actions() {
 		t.Fatalf("fresh HTTP worker: %+v", st)
@@ -1542,8 +1548,9 @@ func benchmarkProjects(b *testing.B, projects []project, scope string) {
 	descriptors := projects[0].src == descriptorProject.src
 	pyProto := projects[0].src == pyProtoProject.src
 	pyExec := projects[0].name == pyExecProject.name
+	goTool := projects[0].src == goGenerator.src
 	modernCC := projects[0].src == modernConversionProject.src
-	modern := descriptors || pyProto || modernCC || projects[0].src == vitestProject.src || projects[0].src == npmProject.src || projects[0].name == tarProject.name || projects[0].usesVenv()
+	modern := descriptors || pyProto || goTool || modernCC || projects[0].src == vitestProject.src || projects[0].src == npmProject.src || projects[0].name == tarProject.name || projects[0].usesVenv()
 	if modern {
 		bazel, version = os.Getenv("BAZEL_9"), "9.3.3"
 	}
@@ -1569,8 +1576,12 @@ func benchmarkProjects(b *testing.B, projects []project, scope string) {
 	var checkArchive func(testing.TB, string)
 	var changedProduct string
 	cacheableActions, rerun := projects[0].actions(), 3
+	strategy := "local"
 	if len(projects) == 1 {
 		switch projects[0].src {
+		case goGenerator.src:
+			editSource, changedProduct, rerun = editGoAPI, "schema.json", 4
+			cacheableActions, strategy = 6, "processwrapper-sandbox"
 		case conversionProject.src, modernConversionProject.src:
 			editSource, checkArchive, changedProduct = editConversion, checkConversion, "cctest"
 		case descriptorProject.src:
@@ -1593,8 +1604,11 @@ func benchmarkProjects(b *testing.B, projects []project, scope string) {
 	modernArgs := func(p project, flags ...string) []string {
 		if modernCC {
 			flags = append(flags, "--dynamic_mode=off", "--features=-supports_start_end_lib")
-		} else if descriptors || pyProto {
+		} else if descriptors || pyProto || goTool {
 			flags = append(flags, "--shell_executable="+os.Getenv("EXAMPLES_SHELL"))
+		}
+		if goTool {
+			flags = append(flags, "--spawn_strategy="+strategy)
 		}
 		return append(bazel9Args(install, "build", flags...), p.targets...)
 	}
@@ -1611,19 +1625,19 @@ func benchmarkProjects(b *testing.B, projects []project, scope string) {
 		same := "1 process: 1 internal"
 		if modern {
 			count := p.actions()
-			if modernCC || descriptors {
-				count += 4 // Bazel also counts runfiles and response files for the C++ binary.
+			if modernCC || descriptors || goTool {
+				count += 4 // Bazel also counts internal actions for the executable.
 			} else if pyExec {
 				count += 8 // Two launchers, each with four internal runfiles actions.
 			}
 			same = fmt.Sprintf("%d action cache hit", count)
 		}
 		tiers = []buildTier{
-			{name: "Cold", reanalyze: true, summary: fmt.Sprintf("%d local", cacheableActions)},
+			{name: "Cold", reanalyze: true, summary: fmt.Sprintf("%d %s", cacheableActions, strategy)},
 			{name: "Same checkout", sameDir: true, summary: same},
 			{name: "Fresh checkout, disk", summary: fmt.Sprintf("%d disk cache hit", cacheableActions)},
 			{name: "Fresh worker, HTTP", http: true, summary: fmt.Sprintf("%d remote cache hit", cacheableActions)},
-			{name: "Source edit", sameDir: true, edit: editSource, rerun: rerun, changed: true, summary: fmt.Sprintf("%d local", rerun)},
+			{name: "Source edit", sameDir: true, edit: editSource, rerun: rerun, changed: true, summary: fmt.Sprintf("%d %s", rerun, strategy)},
 		}
 		bazelRemote = httptest.NewServer(bazelHTTP(cache.Store{Dir: b.TempDir()}))
 		defer bazelRemote.Close()
@@ -1729,7 +1743,7 @@ func benchmarkProjects(b *testing.B, projects []project, scope string) {
 					if tool == "bazel" {
 						log = append(log, stderr.Bytes()...)
 						disk := bytes.Contains(log, []byte("disk cache hit"))
-						local := bytes.Contains(log, []byte(" local."))
+						local := bytes.Contains(log, []byte(" "+strategy+"."))
 						// Bazel runs FileWrite internally, outside its disk action cache.
 						cacheable := p.src != "MODULE_SHELL_SRC"
 						expectDisk := cacheable && tier != 0 && !state.http && !state.sameDir
@@ -1819,6 +1833,10 @@ func benchmarkProjects(b *testing.B, projects []project, scope string) {
 			title = "Starlark compilation and archive linking with rules_cc 0.0.14"
 		}
 		workspace = "builds the upstream " + projects[0].targets[0] + " target"
+	} else if goTool {
+		title = "Go OpenAPI generator with rules_go and Bazel 9"
+		inputs = "Both tools build the [same fixture](../integration/go_sdk_test.go) with upstream rules_go 0.65.0 and Go 1.27.4."
+		workspace = "builds a Go library, an execution-configured binary and its generated schema"
 	} else if descriptors {
 		title = "OR-Tools schema generation with Protobuf 36.2 and Bazel 9"
 		inputs = "Both tools use Protobuf's Starlark rules and prebuilt protoc toolchain."

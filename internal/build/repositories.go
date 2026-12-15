@@ -230,8 +230,8 @@ func (g *graph) finishRepositories(c repositoryCache, requested []string) error 
 			ephemeral[repo] = true
 		}
 	}
-	// Bound graph overhead for archives that expose many individual files.
-	const maxDeferredMembers = 32
+	// Large SDKs use a packed table of 36 bytes per member before base64.
+	const maxDeferredMembers = 16384
 	candidates := make(map[string][]string)
 	for _, name := range g.Sources {
 		repo, _ := splitRepository(name)

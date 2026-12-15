@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -142,6 +143,23 @@ func editGoAPI(t testing.TB, dir string) {
 	editArchiveSource(t, filepath.Join(dir, "ionic/api/api.go"), `"3.1.0"`, `"3.1.1"`)
 }
 
+func BenchmarkGoGenerator(b *testing.B) {
+	goWorkspace(b)
+	benchmarkProjects(b, []project{goGenerator}, `- Reproduce with `+"`./scripts/benchmark.sh --go-generator 3`"+`. A small Go API library
+  supplies the version printed by a Go binary that a genrule runs to create
+  schema.json. Products include the builder, standard library and tool links.
+- Eight jobs and offline inputs. Bazel runs in batch mode with a pre-extracted
+  installation and processwrapper-sandbox so the Go builder sees only declared
+  SDK sources. Tool order alternates. Checkout and verification are untimed.
+- Cold caches start empty. The same checkout and source edit reuse the original
+  workspace. The fresh checkout shares disk caches. The HTTP worker has empty
+  disk caches and a separately primed loopback server.
+- Bazel caches six spawns on disk and HTTP. Fazel caches nine actions including
+  the package list and two links. Changing the API version from 3.1.0 to 3.1.1
+  must rerun two compiles, the link and the generator and change schema.json.
+`)
+}
+
 func TestGoGenerator(t *testing.T) {
 	s := setup(t)
 	goWorkspace(t)
@@ -171,6 +189,16 @@ func TestGoGenerator(t *testing.T) {
 	if edited["schema.json"] == want["schema.json"] {
 		t.Fatal("Go library edit did not reach generated schema")
 	}
+	t.Run("verify deferred SDK on first miss", func(t *testing.T) {
+		const archive = "go1.27.4.linux-amd64.tar.gz"
+		omitDistFiles(t, archive, "")
+		writeWorkspace(t, os.Getenv("BAZEL_DISTDIR"), map[string]string{archive: "wrong SDK"})
+		cmd := exec.CommandContext(t.Context(), s.binary, append([]string{"build", "--cache-dir=" + local}, p.targets...)...)
+		cmd.Dir = dir
+		if log, err := cmd.CombinedOutput(); err == nil || !bytes.Contains(log, []byte("checksum mismatch for "+archive)) {
+			t.Fatalf("expected Go SDK pin rejection: %v %s", err, log)
+		}
+	})
 	if st := s.build(t, dir, local, p.targets...); !st.Hit || st.Executed != 4 || st.Restored != 5 {
 		t.Fatalf("Go library edit after HTTP restore: %+v", st)
 	}
