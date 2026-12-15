@@ -8,6 +8,7 @@ import (
 
 	"go.starlark.net/starlark"
 	"go.starlark.net/starlarkstruct"
+	"go.starlark.net/syntax"
 )
 
 var instrumentedFilesInfo = &provider{key: "InstrumentedFilesInfo"}
@@ -819,6 +820,21 @@ func (p *provider) Hash() (uint32, error) {
 		return 0, fmt.Errorf("cannot hash an unexported provider")
 	}
 	return starlark.String(p.key).Hash()
+}
+
+// Each package can evaluate the defining module separately. A provider's
+// exported identity, like its hash, is independent of that evaluation.
+func (p *provider) CompareSameType(op syntax.Token, other starlark.Value, _ int) (bool, error) {
+	q, ok := other.(*provider)
+	equal := ok && (p == q || p.key != "" && p.key == q.key)
+	switch op {
+	case syntax.EQL:
+		return equal, nil
+	case syntax.NEQ:
+		return !equal, nil
+	default:
+		return false, fmt.Errorf("providers do not support %s", op)
+	}
 }
 
 func (p *provider) CallInternal(thread *starlark.Thread, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {

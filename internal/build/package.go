@@ -654,13 +654,19 @@ func (p *loader) load(parent, text string) (starlark.StringDict, error) {
 	return globals, p.checkLoad(name, parent)
 }
 
+type unsupportedDeclaration struct{ rule *rule }
+
+func (e unsupportedDeclaration) Error() string { return e.rule.kind + " is unsupported" }
+
 // Toolchain registration packages often contain the implementations for
 // every platform. Only the selected implementation needs to be analyzed.
 func (p *loader) unsupportedRule(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 	if len(args) != 0 {
 		return nil, fmt.Errorf("%s requires named arguments", fn.Name())
 	}
-	return p.indexRule(&rule{kind: fn.Name(), selectErr: fmt.Errorf("%s is unsupported", fn.Name())}, kwargs)
+	r := &rule{kind: fn.Name()}
+	r.selectErr = unsupportedDeclaration{r}
+	return p.indexRule(r, kwargs)
 }
 
 // Only the package index is needed for a failed or deferred declaration.

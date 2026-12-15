@@ -104,18 +104,30 @@ report = rule(implementation=_impl, fragments=["apple","cpp"], attrs={
 func goWorkspace(t testing.TB) {
 	t.Helper()
 	dir := t.TempDir()
-	module := "module(name = \"demo\")\n" + strings.Replace(goSDKModule, `version="1.27.4")`, `version="1.27.4",
-    sdks={"linux_amd64": ["go1.27.4.linux-amd64.tar.gz", "7226736c2339719cda28fbf3a54d71aa63bcefe376e98cef00034268dab24840"]})`, 1) + `
-bazel_dep(name="bazel_skylib", version="1.9.2")
-bazel_dep(name="supply-chain-go", version="0.0.7")
+	module := "module(name = \"demo\")\n" + goGeneratorModule(t, dir) + `
 bazel_dep(name="protobuf", version="36.2")
 bazel_dep(name="rules_python", version="2.5.2")
 bazel_dep(name="bazel_lib", version="3.7.0")
 `
+	writeWorkspace(t, dir, map[string]string{"MODULE.bazel": module, "BUILD": schemaRule})
+	t.Setenv(goGenerator.src, dir)
+}
+
+const schemaRule = `genrule(name="schema", tools=["//ionic/api/cmd/openapi:openapi"],
+    outs=["schema.json"], cmd="$(location //ionic/api/cmd/openapi:openapi) > $@")`
+
+func goGeneratorModule(t testing.TB, dir string) string {
+	t.Helper()
+	module := strings.Replace(goSDKModule, `version="1.27.4")`, `version="1.27.4",
+    sdks={"linux_amd64": ["go1.27.4.linux-amd64.tar.gz", "7226736c2339719cda28fbf3a54d71aa63bcefe376e98cef00034268dab24840"]})`, 1) + `
+bazel_dep(name="bazel_skylib", version="1.9.2")
+bazel_dep(name="supply-chain-go", version="0.0.7")
+`
 	if _, err := os.Stat("/usr/bin/env"); os.IsNotExist(err) {
 		// The Nix sandbox has no /usr/bin/env for the bootstrap script.
-		module += `single_version_override(module_name="rules_go", patches=["//:bash.patch"], patch_strip=1)`
-		writeWorkspace(t, dir, map[string]string{"bash.patch": `--- a/go/private/rules/binary_wrapper.sh
+		module += `single_version_override(module_name="rules_go", patches=["//:go-bash.patch"], patch_strip=1)
+`
+		writeWorkspace(t, dir, map[string]string{"go-bash.patch": `--- a/go/private/rules/binary_wrapper.sh
 +++ b/go/private/rules/binary_wrapper.sh
 @@ -1 +1 @@
 -#!/usr/bin/env bash
@@ -123,9 +135,6 @@ bazel_dep(name="bazel_lib", version="3.7.0")
 `})
 	}
 	writeWorkspace(t, dir, map[string]string{
-		"MODULE.bazel": module,
-		"BUILD": `genrule(name="schema", tools=["//ionic/api/cmd/openapi:openapi"],
-    outs=["schema.json"], cmd="$(location //ionic/api/cmd/openapi:openapi) > $@")`,
 		"ionic/api/BUILD.bazel": `load("@rules_go//go:def.bzl", "go_library")
 go_library(name="api", srcs=["api.go"], importpath="example.org/demo/api", visibility=["//visibility:public"])`,
 		"ionic/api/api.go": "package api\nconst Version = \"3.1.0\"\n",
@@ -136,7 +145,73 @@ import ("fmt"; "example.org/demo/api")
 func main() { fmt.Printf("{\"openapi\":%q}", api.Version) }
 `,
 	})
-	t.Setenv(goGenerator.src, dir)
+	return module
+}
+
+func TestVitestGoGenerator(t *testing.T) {
+	s := setup(t)
+	p := vitestProject
+	checkout := func(llvm bool) string {
+		dir := vitestProject.checkout(t)
+		read := func(file string) string {
+			data, err := os.ReadFile(filepath.Join(dir, file))
+			if err != nil {
+				t.Fatal(err)
+			}
+			return string(data)
+		}
+		module := read("MODULE.bazel") + "\n" + goGeneratorModule(t, dir) + `
+bazel_dep(name="llvm", version="0.8.27")
+glibc = use_extension("@llvm//runtimes/glibc/extension:glibc.bzl", "glibc")
+use_repo(glibc, "glibc")
+register_toolchains("@glibc//:all")
+`
+		if llvm {
+			module += `register_toolchains("@llvm//toolchain:all")`
+		}
+		writeWorkspace(t, dir, map[string]string{
+			"MODULE.bazel":  module,
+			"BUILD":         strings.ReplaceAll(read("BUILD"), `data = [":lib",`, `data = [":schema", ":lib",`) + "\n" + schemaRule,
+			"case0.test.js": `test("generated OpenAPI schema", () => expect(require("./schema.json")).toEqual({openapi:"3.1.0"}));`,
+		})
+		return dir
+	}
+	// Compare the pure-Go path to Bazel without a compiler. Bazel eagerly
+	// fetches the LLVM source distribution if its registration is present.
+	ref := checkout(false)
+	flags := []string{"--jobs=8", "--repo_env=BAZEL_DO_NOT_DETECT_CPP_TOOLCHAIN=1",
+		"--spawn_strategy=processwrapper-sandbox", "--shell_executable=" + os.Getenv("EXAMPLES_SHELL")}
+	run(t, ref, os.Getenv("BAZEL_9"), bazel9Args(t.TempDir(), "build", append(flags, p.targets...)...)...)
+	p.src = goGenerator.src
+	p.count += 395 // pure-Go generator and schema
+	want := p.products(t, filepath.Join(ref, "bazel-bin"))
+	local := t.TempDir()
+	for _, version := range []string{"9.3.3", ""} {
+		t.Setenv("USE_BAZEL_VERSION", version)
+		dir := checkout(true)
+		s.testVitest(t, dir, local, append([]string{"--repository_disable_download"}, p.targets...))
+		if version != "" {
+			compareProducts(t, want, p.products(t, filepath.Join(dir, "fazel-bin")))
+		}
+		// Probe and then require the very same configured toolchain.
+		writeWorkspace(t, dir, map[string]string{
+			"required/BUILD": `load(":defs.bzl", "probe", "require")
+probe(name="optional")
+require(name="mandatory", dep=":optional")`,
+			"required/defs.bzl": `cc = Label("@bazel_tools//tools/cpp:toolchain_type")
+def _probe(ctx):
+    if ctx.toolchains[cc] != None:
+        fail("unexpected compiler")
+probe = rule(implementation=_probe, toolchains=[config_common.toolchain_type(cc, mandatory=False)])
+require = rule(implementation=_probe, attrs={"dep":attr.label()}, toolchains=[cc])`,
+		})
+		cmd := exec.CommandContext(t.Context(), s.binary, "build", "--cache-dir="+local, "--repository_disable_download", "//required:mandatory")
+		cmd.Dir = dir
+		if log, err := cmd.CombinedOutput(); err == nil || !bytes.Contains(log, []byte("linux_x86_64_cc_toolchain:")) {
+			t.Fatalf("expected mandatory LLVM diagnostic: %v %s", err, log)
+		}
+	}
+	t.Logf("eight Vitest cases passed in both modes; %d pure-Go and JS products matched Bazel 9", len(want))
 }
 
 func editGoAPI(t testing.TB, dir string) {

@@ -1,6 +1,7 @@
 package build
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path"
@@ -83,9 +84,10 @@ var platformCommon = record("platform_common", starlark.StringDict{
 // A toolchain type resolves to a configured implementation. Keep its
 // identity for aspects, but expose only ToolchainInfo through ctx.toolchains.
 type resolvedToolchain struct {
-	info   starlark.Value
-	impl   label
-	target target
+	info        starlark.Value
+	impl        label
+	target      target
+	unavailable error
 }
 
 // The toolchains attribute can name concrete provider targets or types.
@@ -138,9 +140,16 @@ func (a *analyzer) requiredToolchain(l label) (*resolvedToolchain, error) {
 	if err != nil {
 		return nil, err
 	}
+	return a.mandatoryToolchain(r, want)
+}
+
+func (a *analyzer) mandatoryToolchain(r *resolver, want label) (*resolvedToolchain, error) {
 	selected, err := a.toolchain(r, want)
 	if err == nil && selected == nil {
 		return nil, a.missingToolchain(want)
+	}
+	if selected != nil && selected.unavailable != nil {
+		return nil, selected.unavailable
 	}
 	return selected, err
 }
@@ -332,12 +341,9 @@ func (a *analyzer) resolveToolchains(pkg string, types toolchainRequirements, ac
 			return nil, err
 		}
 		if req.mandatory {
-			value, err := a.toolchain(r, want)
+			value, err := a.mandatoryToolchain(r, want)
 			if err != nil {
 				return nil, err
-			}
-			if value == nil {
-				return nil, a.missingToolchain(want)
 			}
 			// A selected toolchain contributes Make variables even without
 			// an explicit toolchains attribute on the target.
@@ -587,17 +593,27 @@ candidate:
 				continue candidate
 			}
 		}
+		impl, err := a.parseLabel(l.pkg, rule.actual)
+		if err != nil {
+			return nil, err
+		}
 		t, err := a.resolve(l, l.pkg)
 		if err != nil {
+			// An unavailable C++ implementation cannot provide a compiler
+			// for optional consumers (e.g. rules_go's cgo probe). Preserve
+			// the selected registration and error for mandatory consumers.
+			// Never mask errors inside a supported rule or pick host GCC
+			// instead of the explicitly registered toolchain.
+			var unsupported unsupportedDeclaration
+			if want == cppToolchainType && errors.As(err, &unsupported) &&
+				a.files[impl.pkg] != nil && a.files[impl.pkg].rules[impl.name] == unsupported.rule {
+				return &resolvedToolchain{impl: impl, info: starlark.None, unavailable: err}, nil
+			}
 			return nil, err
 		}
 		info := t.providers[toolchainInfo.key]
 		if info == nil {
 			return nil, fmt.Errorf("%s does not provide ToolchainInfo", text)
-		}
-		impl, err := a.parseLabel(l.pkg, rule.actual)
-		if err != nil {
-			return nil, err
 		}
 		return &resolvedToolchain{info: info, impl: impl, target: t}, nil
 	}
