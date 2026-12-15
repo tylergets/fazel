@@ -1217,7 +1217,9 @@ Switching modes keeps the other modes' outputs available for reuse.
 selection, `BINDIR` and `TARGET_CPU` for the host and the `rules_go`
 `linux_amd64` and `linux_arm64` platforms against Bazel 9. Registrations
 can use `rules_go` CPU aliases in both execution and target constraints.
-Target constraints also respect `constraint_setting` defaults. The C++
+Fazel checks `exec_compatible_with` on rules, targets and named execution
+groups against the host, including when the target is ARM64. Target
+constraints also respect `constraint_setting` defaults. The C++
 toolchain only targets Linux x86-64.
 
 `ctx.actions.run` passes arguments directly to the executable. Tool runfiles

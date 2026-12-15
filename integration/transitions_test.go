@@ -209,7 +209,13 @@ def _report(ctx):
     out = ctx.actions.declare_file("selected")
     ctx.actions.write(out, "%s %s %s %s\n" % (ctx.toolchains["//:kind"].which, ctx.var["BINDIR"], ctx.var["TARGET_CPU"], ctx.attr.goarch))
     return [DefaultInfo(files = depset([out]))]
-report = rule(implementation = _report, toolchains = ["//:kind"], attrs = {"goarch": attr.string()})`,
+report = rule(
+    implementation = _report,
+    toolchains = ["//:kind"],
+    exec_compatible_with = ["@io_bazel_rules_go//go/toolchain:amd64"],
+    exec_groups = {"tools": exec_group(exec_compatible_with = ["@io_bazel_rules_go//go/toolchain:linux"])},
+    attrs = {"goarch": attr.string()},
+)`,
 			"BUILD": `load("@libtools//lib:transitions.bzl", "platform_transition_filegroup")
 load(":types.bzl", "impl", "report")
 exports_files(["bash.patch"])
@@ -225,11 +231,12 @@ toolchain(name = "arm", toolchain_type = ":kind", toolchain = ":cross_arm",
 toolchain(name = "intel", toolchain_type = ":kind", toolchain = ":cross_intel",
           exec_compatible_with = ["@host_constraints//cpu:x86_64"], target_compatible_with = ["@io_bazel_rules_go//go/toolchain:amd64"])
 toolchain(name = "zz_fallback", toolchain_type = ":kind", toolchain = ":host")
-report(name = "generate", target_compatible_with = [":selected_cpu"], goarch = select({
+report(name = "generate", target_compatible_with = [":selected_cpu"], exec_compatible_with = [":host_cpu"], goarch = select({
     "@io_bazel_rules_go//go/platform:linux_amd64": "amd64",
     "@io_bazel_rules_go//go/platform:linux_arm64": "arm64",
 }))
 alias(name = "selected_cpu", actual = "//constraints:cpu")
+alias(name = "host_cpu", actual = "@host_constraints//cpu:x86_64")
 platform_transition_filegroup(name = "amd64", target_platform = "@io_bazel_rules_go//go/toolchain:linux_amd64", srcs = [":generate"])
 platform_transition_filegroup(name = "arm64", target_platform = "@io_bazel_rules_go//go/toolchain:linux_arm64", srcs = [":generate"])
 genrule(name = "compare", srcs = [":amd64", ":arm64", ":generate"], outs = ["combined"], cmd = "cat $(SRCS) > $@",

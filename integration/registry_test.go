@@ -594,7 +594,8 @@ def _misnamed(ctx):
 misnamed = rule(implementation=_misnamed, attrs={"out": attr.output()}, exec_groups={"link": exec_group()})`,
 		"BUILD": `load(":defs.bzl", "cross", "linux", "misnamed", "windows")
 linux(name="host", exec_compatible_with=["@platforms//cpu:x86_64"])
-linux(name="wrong_cpu", exec_compatible_with=["@platforms//cpu:aarch64"])
+linux(name="wrong_cpu", exec_compatible_with=[":other_cpu"])
+alias(name="other_cpu", actual="@platforms//cpu:aarch64")
 cross(name="wrong_group_cpu")
 misnamed(name="unknown_group", out="ignored")
 windows(name="wrong_os", exec_compatible_with=["@platforms//cpu:x86_64"])`,

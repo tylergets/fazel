@@ -232,8 +232,8 @@ func (a *analyzer) resolveExecGroups(thread *starlark.Thread, pkg string, groups
 	result := starlark.NewDict(groups.declared.Len())
 	for name, v := range groups.declared.Entries() {
 		group := v.(*execGroup)
-		if !compatible(group.constraints) {
-			return fmt.Errorf("execution group %s has incompatible rule constraints", name)
+		if err := a.requireHost(pkg, group.constraints); err != nil {
+			return fmt.Errorf("execution group %s has %w", name, err)
 		}
 		tools, err := a.resolveToolchains(thread, pkg, group.types, actions)
 		if err != nil {
@@ -558,20 +558,43 @@ func (a *analyzer) registrationType(pkg string, r *rule) (label, error) {
 			return label{}, err
 		}
 	}
-	for _, constraint := range r.execConstraints {
+	if match, err := a.execCompatible(pkg, r.execConstraints); err != nil || !match {
+		return label{}, err
+	}
+	return a.followAliases(typ)
+}
+
+// Execution stays on the local host even when a transition selects a
+// different target CPU. Resolve aliases in the declaring package first.
+func (a *analyzer) execCompatible(pkg string, constraints []string) (bool, error) {
+	for _, constraint := range constraints {
 		if platformMatches(constraint) {
 			continue
 		}
 		dep, err := a.parseLabelMode(pkg, constraint, true)
 		if err != nil {
-			return label{}, err
+			return false, err
 		}
 		dep, err = a.followAliases(dep)
 		if err != nil || !hostHas(constraintLabel(dep)) {
-			return label{}, err
+			return false, err
 		}
 	}
-	return a.followAliases(typ)
+	return true, nil
+}
+
+func (a *analyzer) requireHost(pkg string, constraints []string) error {
+	if len(constraints) == 0 {
+		return nil
+	}
+	match, err := a.execCompatible(pkg, constraints)
+	if err != nil {
+		return err
+	}
+	if !match {
+		return fmt.Errorf("incompatible rule constraints")
+	}
+	return nil
 }
 
 func (a *analyzer) registeredPackage(l label, text string, want label, recursive bool) (*resolvedToolchain, error) {
@@ -664,13 +687,4 @@ func (a *analyzer) selectRegistration(pkg string, f *packageFile, rule *rule, wa
 		return nil, fmt.Errorf("%s does not provide ToolchainInfo", impl)
 	}
 	return &resolvedToolchain{info: info, impl: impl, target: t}, nil
-}
-
-func compatible(constraints []string) bool {
-	for _, c := range constraints {
-		if !platformMatches(c) {
-			return false
-		}
-	}
-	return true
 }

@@ -26,6 +26,7 @@ type customRule struct {
 	incoming   *ruleTransition
 	setting    starlark.Value
 	toolchains toolchainRequirements
+	defExec    labelList
 	groups     execGroups
 	provides   *starlark.List
 	impl       starlark.Callable
@@ -735,7 +736,10 @@ func (p *loader) defineRule(thread *starlark.Thread, _ *starlark.Builtin, args s
 			c.values["size"], c.values["timeout"] = starlark.String(size), starlark.String(timeout)
 			c.values["flaky"], c.values["local"] = starlark.Bool(flaky), starlark.Bool(local)
 		}
-		if len(environments) > 0 || !compatible(execConstraints) || !compatible(r.execConstraints) {
+		// A constraint can be an alias declared later in this package.
+		// Keep rule() labels in their defining repository's mapping.
+		c.defExec = execConstraints
+		if len(environments) > 0 {
 			r.selectErr = fmt.Errorf("incompatible rule constraints")
 		} else if requests, err := parseFeatures(features); err != nil {
 			r.selectErr = err
@@ -1483,6 +1487,12 @@ func (a *analyzer) configureContext(thread *starlark.Thread, l label, r *rule, c
 
 func (a *analyzer) resolveCustom(l label, r *rule) (target, error) {
 	c := r.custom
+	if err := a.requireHost(c.defPkg, c.defExec); err != nil {
+		return target{}, err
+	}
+	if err := a.requireHost(l.pkg, r.execConstraints); err != nil {
+		return target{}, err
+	}
 	ctx := &ruleContext{
 		fragments: c.fragments, features: a.featureRequests(l.pkg, c.features),
 		actions: &ruleActions{analyzer: a, owner: l},
