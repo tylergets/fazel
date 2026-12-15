@@ -163,12 +163,7 @@ func (p workspacePath) Attr(name string) (starlark.Value, error) {
 		if err != nil && !os.IsNotExist(err) {
 			return nil, err
 		}
-		p.work.dynamicInputs = true
-		g := &p.work.a.graph
-		if g.RepoExists == nil {
-			g.RepoExists = map[string]bool{}
-		}
-		g.RepoExists[p.name] = err == nil
+		p.work.trackExistence(p.name, err == nil)
 		return starlark.Bool(err == nil), nil
 	case "get_child":
 		return starlark.NewBuiltin(name, getChild).BindReceiver(p), nil
@@ -186,6 +181,11 @@ func getChild(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwa
 	}
 	if p, ok := fn.Receiver().(workspacePath); ok {
 		return p.work.workspacePath(filepath.Join(p.name, child))
+	}
+	if p, ok := fn.Receiver().(repoSource); ok {
+		l := p.label
+		l.name = filepath.Join(l.name, child)
+		return p.work.source(l)
 	}
 	p := fn.Receiver().(repoPath)
 	p.name = filepath.Join(p.name, child)

@@ -120,3 +120,73 @@ genrule(name="version", srcs=[WASM], outs=["version.txt"],
 		}
 	}
 }
+
+// go_deps follows go.work to both modules and probes a sibling checksum
+// file via path.dirname. Gazelle itself contributes another go.work.
+func TestGazelleGoDeps(t *testing.T) {
+	s := setup(t)
+	const sum = "github.com/google/uuid v1.6.0 h1:NIvaJDMOsjHA8n1jAhLSgzrAzy1Hgr+hNrb57e+94F0=\n"
+	checkout := func() string {
+		dir := t.TempDir()
+		writeWorkspace(t, dir, map[string]string{
+			"MODULE.bazel": `module(name="demo")
+bazel_dep(name="gazelle", version="0.51.3")
+bazel_dep(name="rules_go", version="0.65.0")
+bazel_dep(name="rules_cc", version="0.2.30")
+bazel_dep(name="rules_shell", version="0.10.0")
+bazel_dep(name="bazel_skylib", version="1.9.2")
+bazel_dep(name="package_metadata", version="0.0.7")
+bazel_dep(name="platforms", version="1.1.0")
+go_deps = use_extension("@gazelle//:extensions.bzl", "go_deps")
+go_deps.from_file(go_work="//:go.work")
+go_deps.config(go_env={"GOWORK":"off"})
+use_repo(go_deps, "bazel_gazelle_go_repository_config", "com_github_google_uuid")`,
+			"go.work":      "go 1.26.0\nuse (\n ./api\n ./tools\n)\n",
+			"api/BUILD":    `exports_files(["go.mod", "go.sum"])`,
+			"api/go.mod":   "module example.org/api\ngo 1.26.0\nrequire github.com/google/uuid v1.6.0\n",
+			"api/go.sum":   sum,
+			"tools/BUILD":  `exports_files(["go.mod"])`,
+			"tools/go.mod": "module example.org/tools\ngo 1.26.0\n",
+			"BUILD": `exports_files(["go.work"])
+[genrule(name="copy_" + f, srcs=["@bazel_gazelle_go_repository_config//:" + f],
+         outs=["metadata/" + f], cmd="cat $< > $@")
+ for f in ["config.json", "go_env.bzl", "go_tools.bzl", "WORKSPACE"]]`,
+		})
+		return dir
+	}
+	p := project{name: "Gazelle go_deps", count: 4}
+	for _, version := range []string{"", "9.3.3"} {
+		t.Setenv("USE_BAZEL_VERSION", version)
+		// Generated WORKSPACE entries contain version-specific canonical
+		// names. Compare with each Bazel rather than rewriting its output.
+		ref := checkout()
+		shell := "--shell_executable=" + os.Getenv("EXAMPLES_SHELL")
+		if version == "" {
+			// rules_go declares >=7.7.0; only run the Gazelle extension on 7.6.
+			flags := []string{"--enable_bzlmod", "--check_bazel_compatibility=off",
+				"--registry=file://" + os.Getenv("BAZEL_REGISTRY"), shell}
+			for _, patches := range filepath.SplitList(os.Getenv("BAZEL_9_PATCHES")) {
+				flags = append(flags, "--distdir="+patches)
+			}
+			s.bazel(t, ref, append(flags, "//:all")...)
+		} else {
+			run(t, ref, os.Getenv("BAZEL_9"), bazel9Args(t.TempDir(), "build", shell, "//:all")...)
+		}
+		want := p.products(t, filepath.Join(ref, "bazel-bin"))
+		dir, local := checkout(), t.TempDir()
+		check := func(hit bool, restored int) {
+			t.Helper()
+			st := s.build(t, dir, local, "--repository_disable_download", "//:all")
+			if st.Hit != hit || st.Restored != restored || st.Executed+st.Restored != 4 {
+				t.Fatalf("version=%q: %+v", version, st)
+			}
+			compareProducts(t, want, p.products(t, filepath.Join(dir, "fazel-bin")))
+			t.Logf("version=%q: four Gazelle products match Bazel: %+v", version, st)
+		}
+		check(false, 0)
+		check(true, 4)
+		writeWorkspace(t, dir, map[string]string{"go.work.sum": sum})
+		check(false, 4)
+		check(true, 4)
+	}
+}

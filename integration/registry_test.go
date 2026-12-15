@@ -889,7 +889,7 @@ unpack(name="nested", digest="%x")`, sum, sum),
 			"local.bzl": `def _generate(ctx):
     ctx.file("BUILD", 'exports_files(["name"])')
     ctx.file("data/name", ctx.name + "\n")
-    ctx.symlink(ctx.path("data/name"), "name")
+    ctx.symlink(ctx.path(".").get_child("data/name"), "name")
     if ctx.read("name") != ctx.name + "\n":
         fail("missing name")
 generate = repository_rule(implementation=_generate)
@@ -898,7 +898,7 @@ def _unpack(ctx):
     result = ctx.download_and_extract(
         url=["https://example.invalid/sample.tar"], output="sdk/lib", sha256=ctx.attr.digest, canonical_id="sample")
     src = ctx.path("sdk/lib/alias")
-    if not src.exists or ctx.read(src) != "from archive\n":
+    if not src.exists or ctx.read(src.dirname.get_child("data")) != "from archive\n":
         fail("missing primary archive")
     ctx.download_and_extract(url="https://example.invalid/sample.tar", output="sdk/extra", sha256=ctx.attr.digest)
     ctx.file("sdk/extra/scratch", "temporary")

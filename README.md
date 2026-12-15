@@ -269,6 +269,13 @@ also load `aspect_gazelle_js` 2.0.0, `aspect_rules_lint` 2.9.1 and `rules_go`
 `@default_rust_toolchains//...`, `@sarif_parser_toolchains//:all` and
 `@go_toolchains//:all` without fetching a Rust or Go SDK or the SARIF parser.
 
+`TestGazelleGoDeps` runs Gazelle 0.51.3's `go_deps` on a two-module
+`go.work`. It compares `config.json`, `go_env.bzl`, `go_tools.bzl` and
+`WORKSPACE` with Bazel 7.6 and 9.3.3 separately because their canonical
+repository names differ. The Bazel 7 check disables the version gate for
+`rules_go` 0.65.0, which declares Bazel 7.7 or later. Adding `go.work.sum`
+invalidates analysis and reuses all four actions when the inputs agree.
+
 In the [TypeScript 7 benchmark](benchmarks/TYPESCRIPT_BENCHMARKS.md),
 streaming directory outputs cut cold peak RSS from **411 to 135 MiB**.
 With other Nix checks running, the eight targets built in 6.680 s cold,

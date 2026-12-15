@@ -24,11 +24,31 @@ func (s repoSource) String() string        { return s.filename }
 func (s repoSource) Freeze()               {}
 func (s repoSource) Truth() starlark.Bool  { return true }
 func (s repoSource) Hash() (uint32, error) { return starlark.String(s.filename).Hash() }
-func (s repoSource) AttrNames() []string   { return []string{"basename", "exists"} }
+func (s repoSource) AttrNames() []string {
+	return []string{"basename", "dirname", "exists", "get_child"}
+}
 func (s repoSource) Attr(name string) (starlark.Value, error) {
 	switch name {
 	case "basename":
 		return starlark.String(filepath.Base(s.filename)), nil
+	case "dirname":
+		// Gazelle locates GOROOT from an SDK's ROOT label and reads
+		// siblings of go.mod. Keep the logical repository identity so
+		// subsequent reads are tracked under the same canonical name.
+		repo, rel := splitRepository(path.Join(s.label.pkg, s.label.name))
+		if rel == "" {
+			return parentPath(s.filename).Attr(name)
+		}
+		if repo == "" {
+			return workspacePath{s.work, rel}.Attr(name)
+		}
+		dir := path.Dir(rel)
+		if dir == "." {
+			dir = ""
+		}
+		return s.work.source(labelValue{label{"external/" + repo, dir}})
+	case "get_child":
+		return starlark.NewBuiltin(name, getChild).BindReceiver(s), nil
 	case "exists":
 		return s.observe()
 	}
@@ -79,6 +99,15 @@ func (w *repoWork) trackSource(name, digest string) {
 	}
 }
 
+func (w *repoWork) trackExistence(name string, exists bool) {
+	w.dynamicInputs = true
+	g := &w.a.graph
+	if g.RepoExists == nil {
+		g.RepoExists = map[string]bool{}
+	}
+	g.RepoExists[name] = exists
+}
+
 func (s repoSource) observe() (starlark.Bool, error) {
 	w := s.work
 	name := path.Join(s.label.pkg, s.label.name)
@@ -93,6 +122,16 @@ func (s repoSource) observe() (starlark.Bool, error) {
 		return false, nil
 	}
 	if err != nil {
+		if info, statErr := os.Stat(s.filename); statErr == nil && info.IsDir() {
+			// Track local directory existence without reading its contents.
+			// Pinned directories follow their repository recipe.
+			if src := g.Repositories.sourcePath(name); !filepath.IsAbs(src) {
+				w.trackExistence(src, true)
+			} else {
+				w.dynamicInputs = true
+			}
+			return true, nil
+		}
 		return false, err
 	}
 	w.trackSource(name, cache.Digest(data))
@@ -103,6 +142,9 @@ func (w *repoWork) watch(_ *starlark.Thread, fn *starlark.Builtin, args starlark
 	var value starlark.Value
 	if err := starlark.UnpackArgs(fn.Name(), args, kwargs, "path", &value); err != nil {
 		return nil, err
+	}
+	if p, ok := value.(workspacePath); ok && p.name != "" {
+		value = labelValue{label{"", p.name}}
 	}
 	src, ok := value.(repoSource)
 	if l, label := value.(labelValue); label {
