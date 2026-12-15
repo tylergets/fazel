@@ -48,7 +48,7 @@ type ruleField struct {
 	exec        bool
 	sortLabels  bool
 	skipOutputs bool
-	required    []*provider
+	required    *starlark.List
 	allowed     *starlark.List
 	compute     *starlark.Function
 	nonempty    bool
@@ -68,7 +68,7 @@ type inputAttr struct {
 	exec        bool
 	sortLabels  bool
 	skipOutputs bool
-	required    []*provider
+	required    *starlark.List
 }
 
 // Bazel checks each label separately. A filegroup with one matching
@@ -406,20 +406,7 @@ func (p *loader) ruleFields(impl starlark.Callable, attrs *starlark.Dict, groups
 			f.allowed = allowed.(*starlark.List)
 		}
 		if providers, _ := attr.Attr("providers"); providers != nil {
-			for item := range providers.(*starlark.List).Elements() {
-				if _, ok := item.(*starlark.List); ok {
-					f.unsupported = "alternative provider lists"
-					continue
-				}
-				if item == defaultInfoBuiltin {
-					continue // all configured targets supply DefaultInfo
-				}
-				provider, ok := item.(*provider)
-				if !ok {
-					return nil, fmt.Errorf("expected a list of providers on %s", name)
-				}
-				f.required = append(f.required, provider)
-			}
+			f.required = providers.(*starlark.List)
 		}
 		if v, _ := attr.Attr("aspects"); v != nil {
 			for item := range v.(*starlark.List).Elements() {
@@ -468,7 +455,13 @@ func (p *loader) ruleFields(impl starlark.Callable, attrs *starlark.Dict, groups
 				}
 			}
 			if v, ok := f.def.(*starlarkstruct.Struct); ok && v.Constructor() == starlark.String("configuration_field") {
-				f.unsupported = "configuration_field"
+				fragment, _ := v.Attr("fragment")
+				field, _ := v.Attr("name")
+				if fragment == starlark.String("cpp") && field == starlark.String("custom_malloc") {
+					f.def = starlark.None
+				} else {
+					f.unsupported = "configuration_field"
+				}
 			}
 		}
 		if name == "_allowlist_function_transition" {
@@ -526,9 +519,8 @@ func (p *loader) defineRule(thread *starlark.Thread, _ *starlark.Builtin, args s
 	if analysisTest {
 		return starlark.NewBuiltin("analysis_test", p.unsupportedRule), nil
 	}
-	// Language rule sets export toolchain helpers alongside rules with
-	// initializers and implicit outputs.
-	if initializer != nil || outputs != nil || subrules != nil || cfg != nil && cfg != noneTransition && cfg.impl == nil {
+	implicit, ok := outputs.(*starlark.Dict)
+	if outputs != nil && !ok || subrules != nil || cfg != nil && cfg != noneTransition && cfg.impl == nil {
 		return starlark.NewBuiltin(impl.Name(), p.unsupportedRule), nil
 	}
 	if attrs == nil {
@@ -545,15 +537,38 @@ func (p *loader) defineRule(thread *starlark.Thread, _ *starlark.Builtin, args s
 		}
 		groups.declared.SetKey(starlark.String("test"), group)
 	}
-	defPkg, _ := thread.Local("package").(string)
+	defPkg := p.definingPackage(thread)
 	fields, err := p.ruleFields(impl, attrs, groups)
 	if err != nil {
 		return nil, err
 	}
+	var init *ruleInitializer
+	if initializer != nil {
+		init = &ruleInitializer{initializer, fields, attrs, make(map[string]int, len(fields))}
+		for i := range fields {
+			if !strings.HasPrefix(fields[i].name, "_") {
+				init.index[fields[i].name] = i
+			}
+		}
+	}
+	var templates [][2]string
+	if implicit != nil {
+		for _, pair := range implicit.Items() {
+			key, validKey := starlark.AsString(pair[0])
+			template, valid := starlark.AsString(pair[1])
+			if !validKey || !valid || strings.Contains(strings.ReplaceAll(template, "%{name}", ""), "%{") {
+				return starlark.NewBuiltin(impl.Name(), p.unsupportedRule), nil
+			}
+			if _, exists, _ := attrs.Get(pair[0]); exists {
+				return nil, fmt.Errorf("implicit output %q conflicts with an attribute", key)
+			}
+			templates = append(templates, [2]string{key, template})
+		}
+	}
 	// The common toolchains attribute exposes configured provider targets
 	// on ctx.attr, separate from toolchain types declared by rule().
 	_, declaresTools, _ := attrs.Get(starlark.String("toolchains"))
-	ruleFn := starlark.NewBuiltin(impl.Name(), func(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+	ruleFn := starlark.NewBuiltin(impl.Name(), func(thread *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 		if len(args) != 0 {
 			return nil, fmt.Errorf("rules require named arguments")
 		}
@@ -608,6 +623,18 @@ func (p *loader) defineRule(thread *starlark.Thread, _ *starlark.Builtin, args s
 		}
 		if err := starlark.UnpackArgs(fn.Name(), args, omitNone(kwargs), params...); err != nil {
 			return nil, err
+		}
+		if init != nil {
+			if err := init.apply(p, thread, r, values); err != nil {
+				return nil, err
+			}
+		}
+		for _, pair := range templates {
+			key, name := pair[0], strings.ReplaceAll(pair[1], "%{name}", r.name)
+			if err := r.bindAttr(p, &ruleField{name: key, kind: "output"}, starlark.String(name)); err != nil {
+				return nil, err
+			}
+			delete(c.values, key) // implicit outputs appear only in ctx.outputs
 		}
 		if r.templateDeps != nil {
 			if err := r.bindAttr(p, &ruleField{name: "toolchains", kind: "label_list"}, r.templateDeps.list()); err != nil {
@@ -695,6 +722,67 @@ func (p *loader) defineRule(thread *starlark.Thread, _ *starlark.Builtin, args s
 	})
 	p.saveSchema(ruleFn, attrs)
 	return ruleFn, nil
+}
+
+type ruleInitializer struct {
+	starlark.Callable
+	fields []ruleField
+	attrs  *starlark.Dict
+	index  map[string]int
+}
+
+// Initializers see only explicitly supplied public attributes, before
+// defaults or selects. New labels are relative to the rule definition;
+// labels passed through from the BUILD file retain their original package.
+func (init *ruleInitializer) apply(p *loader, thread *starlark.Thread, r *rule, values []starlark.Value) error {
+	convert := func(from string, f *ruleField, v starlark.Value) (starlark.Value, error) {
+		if _, selected := v.(*selectExpr); selected {
+			return v, nil
+		}
+		switch f.kind {
+		case "output", "output_list":
+			return v, nil
+		}
+		attr, _, _ := init.attrs.Get(starlark.String(f.name))
+		return p.a.typedAttribute(from, init.Name(), f.name, attr.(*starlarkstruct.Struct), v)
+	}
+	call := []starlark.Tuple{{starlark.String("name"), starlark.String(r.name)}}
+	for i, value := range values {
+		if value != nil {
+			v, err := convert(p.pkg, &init.fields[i], value)
+			if err != nil {
+				return err
+			}
+			call = append(call, starlark.Tuple{starlark.String(init.fields[i].name), v})
+		}
+	}
+	result, err := starlark.Call(thread, init.Callable, nil, call)
+	if err != nil || result == starlark.None {
+		return err
+	}
+	updates, ok := result.(*starlark.Dict)
+	if !ok {
+		return fmt.Errorf("%s: rule initializer must return a dict or None", init.Name())
+	}
+	for _, pair := range updates.Items() {
+		if pair[0] == starlark.String("name") && pair[1] == starlark.String(r.name) {
+			continue
+		}
+		name, _ := starlark.AsString(pair[0])
+		i, ok := init.index[name]
+		if !ok {
+			return fmt.Errorf("%s: initializer cannot set %s", init.Name(), pair[0])
+		}
+		if pair[1] == starlark.None {
+			values[i] = nil
+			continue
+		}
+		values[i], err = convert(r.custom.defPkg, &init.fields[i], pair[1])
+		if err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (r *rule) bindAttr(p *loader, f *ruleField, supplied starlark.Value) error {
@@ -1007,13 +1095,20 @@ func (a *analyzer) configureContext(l label, r *rule, ctx *ruleContext) ([]label
 					if err != nil {
 						return nil, err
 					}
-					if len(in.allowRules) != 0 && !slices.Contains(in.allowRules, child.class) {
-						return nil, fmt.Errorf("%s: %s must be one of %v", key, dep, in.allowRules)
-					}
 					d := cfg.dependency(dep, child)
-					for _, p := range in.required {
-						if d.providers[p.key] == nil {
-							return nil, fmt.Errorf("%s: %s lacks required provider %s", key, dep, p)
+					// Bazel accepts a matching rule class OR a complete set
+					// of required providers, including custom implementations.
+					if !slices.Contains(in.allowRules, child.class) {
+						if in.required != nil && in.required.Len() != 0 {
+							match, err := (target{providers: d.providers}).satisfies(in.required, nil)
+							if err != nil {
+								return nil, err
+							}
+							if !match {
+								return nil, fmt.Errorf("%s: %s lacks required providers %s", key, dep, in.required)
+							}
+						} else if len(in.allowRules) != 0 {
+							return nil, fmt.Errorf("%s: %s must be one of %v", key, dep, in.allowRules)
 						}
 					}
 					set := d.files
@@ -1111,20 +1206,20 @@ func (a *analyzer) configureContext(l label, r *rule, ctx *ruleContext) ([]label
 		if c.values[key] == starlark.None {
 			outputs[key] = starlark.None
 		}
-		if names, ok := c.outputs[key]; ok {
-			var files []starlark.Value
-			for _, out := range names {
-				f, err := actions.declare(out, "declare_file")
-				if err != nil {
-					return nil, err
-				}
-				files = append(files, f)
+	}
+	for key, names := range c.outputs {
+		var files []starlark.Value
+		for _, out := range names {
+			f, err := actions.declare(out, "declare_file")
+			if err != nil {
+				return nil, err
 			}
-			if _, list := c.values[key].(*starlark.List); list {
-				outputs[key] = starlark.NewList(files)
-			} else {
-				outputs[key] = files[0]
-			}
+			files = append(files, f)
+		}
+		if _, list := c.values[key].(*starlark.List); list {
+			outputs[key] = starlark.NewList(files)
+		} else {
+			outputs[key] = files[0]
 		}
 	}
 	c.values.Freeze()

@@ -72,6 +72,7 @@ func (a *analyzer) gccConfiguration(fields, providers starlark.StringDict) error
 	fields["_stamp_binaries"] = starlark.False
 	fields["_supports_param_files"] = starlark.True
 	fields["_ar_files"], fields["_linker_files"] = fields["all_files"], fields["all_files"]
+	fields["_strip_files"] = fields["all_files"]
 	fields["_solib_dir"] = starlark.String("_solib_k8")
 	fields["_build_variables_dict"] = starlark.NewDict(0)
 	fields["_if_so_builder"] = starlark.None
@@ -178,7 +179,7 @@ func ccVariableSet(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple
 		"source_file?", &v.source, "output_file?", &v.output, "dependency_file?", &v.depfile, "pic?", &pic, "user_compile_flags?", &v.flags,
 		"includes?", &p.includes, "preprocessor_defines?", &p.defines,
 		"quote_include_paths?", &p.quote, "include_paths?", &p.normal, "system_include_paths?", &p.system,
-		"framework_include_paths?", &framework, "stripopts?", &strip); err != nil {
+		"framework_include_paths?", &framework, "stripopts?", &strip, "input_file?", &v.stripInput); err != nil {
 		return nil, err
 	}
 	v.pic = pic != nil
@@ -212,6 +213,9 @@ func combineCCVariables(_ *starlark.Thread, fn *starlark.Builtin, args starlark.
 		}
 		if v.depfile != "" {
 			out.depfile = v.depfile
+		}
+		if v.stripInput != "" {
+			out.stripInput = v.stripInput
 		}
 		if v.flags != nil {
 			out.flags = v.flags

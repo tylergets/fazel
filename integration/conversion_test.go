@@ -150,16 +150,18 @@ func TestModernCC(t *testing.T) {
 	t.Setenv("USE_BAZEL_VERSION", "9.3.3")
 	p := project{"rules_cc 0.2.30", "CC_API_9_SRC", []string{
 		"--repository_disable_download", "//examples/my_c_compile:foo", "//examples/my_c_archive:bar",
-		"//:compiler", "//:plain", "//cc/private/rules_impl:catalog", "//:client",
-	}, 10}
+		"//examples/my_c_archive:main", "//:compiler", "//:plain", "//cc/private/rules_impl:catalog", "//:client",
+	}, 14}
 	oracle := p.checkout(t)
-	args := bazel9Args(t.TempDir(), "build")
+	args := bazel9Args(t.TempDir(), "build", "--dynamic_mode=off")
 	build := func(flags ...string) map[string]fingerprint {
 		t.Helper()
 		run(t, oracle, os.Getenv("BAZEL_9"), append(append(args, flags...), p.targets...)...)
 		return p.products(t, filepath.Join(oracle, "bazel-bin"))
 	}
 	dir, local, _ := s.checkProjectCaches(t, p, build())
+	const main = "examples/my_c_archive/main"
+	run(t, dir, "fazel-bin/"+main)
 	// Both sources receive all headers. Only file.cc reads internal.h.
 	for _, root := range []string{oracle, dir} {
 		editArchiveSource(t, filepath.Join(root, "internal.h"), "value = 42", "value = 19")
@@ -172,7 +174,7 @@ func TestModernCC(t *testing.T) {
 	for _, root := range []string{oracle, dir} {
 		editArchiveSource(t, filepath.Join(root, "examples/my_c_archive/BUILD"), `name = "bar",`, `name = "bar", linkopts = ["-Wl,--defsym,exported=9"],`)
 	}
-	if st := s.build(t, dir, local, p.targets...); st.Hit || st.Executed != 1 || st.Restored != p.actions()-1 {
+	if st := s.build(t, dir, local, p.targets...); st.Hit || st.Executed != 2 || st.Restored != p.actions()-2 {
 		t.Fatalf("link option edit: %+v", st)
 	}
 	compareProducts(t, build(), p.products(t, filepath.Join(dir, "fazel-bin")))
@@ -195,6 +197,15 @@ func TestModernCC(t *testing.T) {
 		t.Fatalf("action name edit: %+v", st)
 	}
 	compareProducts(t, changed, p.products(t, filepath.Join(dir, "fazel-bin")))
+	// The default build excludes both implicit outputs. Requesting them
+	// directly reuses main and its full compilation and link closure.
+	p.targets = append(p.targets, "//examples/my_c_archive:main.stripped", "//examples/my_c_archive:main.dwp")
+	p.count += 2
+	if st := s.build(t, dir, local, append(flags, p.targets...)...); st.Executed != 2 || st.Restored != p.actions()-2 {
+		t.Fatalf("implicit outputs: %+v", st)
+	}
+	compareProducts(t, build(flags...), p.products(t, filepath.Join(dir, "fazel-bin")))
+	run(t, dir, "fazel-bin/"+main+".stripped")
 	// SKIP_ANALYSIS_TIME_FILETYPE_CHECK permits the filegroup's outputs,
 	// but a direct file label still has to satisfy the extension list.
 	editArchiveSource(t, filepath.Join(dir, "BUILD"), `deps = [":headers"]`, `deps = ["public.h"]`)

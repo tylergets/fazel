@@ -15,9 +15,13 @@ var ccToolchainInfo = &provider{key: "CcToolchainInfo"}
 func (a *analyzer) cppFragment() starlark.Value {
 	return record("cpp", starlark.StringDict{
 		"copts": starlark.NewList(nil), "conlyopts": starlark.NewList(nil),
-		"cxxopts":       stringList(a.opts.Cxxopts).list(),
-		"linkopts":      starlark.NewList(nil),
-		"start_end_lib": constantBuiltin("start_end_lib", starlark.True),
+		"cxxopts":            stringList(a.opts.Cxxopts).list(),
+		"linkopts":           starlark.NewList(nil),
+		"custom_malloc":      starlark.None,
+		"generate_llvm_lcov": constantBuiltin("generate_llvm_lcov", starlark.False),
+		"dynamic_mode":       constantBuiltin("dynamic_mode", starlark.String("OFF")),
+		"strip_opts":         constantBuiltin("strip_opts", starlark.NewList(nil)),
+		"start_end_lib":      constantBuiltin("start_end_lib", starlark.True),
 		"incompatible_remove_legacy_whole_archive":    constantBuiltin("incompatible_remove_legacy_whole_archive", starlark.True),
 		"should_strip_binaries":                       constantBuiltin("should_strip_binaries", starlark.Bool(a.opts.Mode == "fastbuild" || a.isExec())),
 		"compilation_mode":                            constantBuiltin("compilation_mode", starlark.String(a.opts.Mode)),
@@ -206,6 +210,7 @@ func ccEnabled(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kw
 
 type toolchainVariables struct {
 	source, output, depfile string
+	stripInput              string
 	flags                   stringList
 	pic, archive            bool
 	preprocessor            *ccPreprocessor
@@ -329,7 +334,8 @@ func ccAction(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwa
 	}
 	archive := action == "c++-link-static-library"
 	link := action == "c++-link-nodeps-dynamic-library" || action == "c++-link-dynamic-library" || action == "c++-link-executable"
-	known := archive || link || action == "c-compile" || action == "c++-compile"
+	strip := action == "strip" && c.paths != nil
+	known := archive || link || strip || action == "c-compile" || action == "c++-compile"
 	if fn.Name() == "action_is_enabled" {
 		return starlark.Bool(known), nil
 	}
@@ -344,6 +350,8 @@ func ccAction(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwa
 			tool := "gcc"
 			if archive {
 				tool = "ar"
+			} else if strip {
+				tool = "strip"
 			}
 			path, _, err := c.paths.Get(starlark.String(tool))
 			return path, err
@@ -353,7 +361,11 @@ func ccAction(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwa
 		}
 		return c.toolchain.Attr("compiler_executable")
 	}
-	if v.link != nil && !archive && !link || v.link == nil && (link || v.archive != archive) {
+	valid := v.archive == archive && !link
+	if v.link != nil {
+		valid = archive || link
+	}
+	if !valid || strip != (v.stripInput != "") {
 		return nil, fmt.Errorf("wrong variables for %s", action)
 	}
 	if fn.Name() == "get_environment_variables" {
@@ -364,6 +376,9 @@ func ccAction(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwa
 		return env, nil
 	}
 	var flags stringList
+	if strip {
+		return stringList{"-S", "-p", "-o", v.output, v.stripInput}.list(), nil
+	}
 	if v.link != nil {
 		flags, err := v.link.flags(c, action)
 		if err != nil {

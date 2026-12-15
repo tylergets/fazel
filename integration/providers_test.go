@@ -42,7 +42,7 @@ def _consume(ctx):
     ctx.actions.run_shell(inputs=dep[Files].inputs, outputs=[ctx.outputs.out], arguments=[args],
         use_default_shell_env=True, command='echo "$2 $3" > "$1"; cat "$4" >> "$1"')
 consume = rule(implementation=_consume, attrs={
-    "dep": attr.label(providers=[Files], aspects=[inspect]),
+    "dep": attr.label(providers=[[Inspected], [Files]], aspects=[inspect]),
     "plain": attr.label(default="//lib:data"),
     "empty": attr.label(default="//:empty", aspects=[inspect]),
     "out": attr.output(),
