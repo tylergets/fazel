@@ -152,6 +152,9 @@ func (p project) usesVenv() bool {
 }
 
 func (p project) buildArgs() []string {
+	if p.src == modernConversionProject.src {
+		return append([]string{"--jobs=8", "--repository_disable_download", "--features=-supports_start_end_lib"}, p.targets...)
+	}
 	if p.src == ccAPIProject.src || p.usesVenv() {
 		return append([]string{"--jobs=8", "--repository_disable_download"}, p.targets...)
 	}
@@ -1519,7 +1522,8 @@ func BenchmarkExec(b *testing.B) {
 func benchmarkProjects(b *testing.B, projects []project, scope string) {
 	s := setup(b)
 	bazel, version := "bazel", "7.6.0"
-	modern := projects[0].src == vitestProject.src || projects[0].src == npmProject.src || projects[0].name == tarProject.name || projects[0].usesVenv()
+	modernCC := projects[0].src == modernConversionProject.src
+	modern := modernCC || projects[0].src == vitestProject.src || projects[0].src == npmProject.src || projects[0].name == tarProject.name || projects[0].usesVenv()
 	if modern {
 		bazel, version = os.Getenv("BAZEL_9"), "9.3.3"
 	}
@@ -1547,7 +1551,7 @@ func benchmarkProjects(b *testing.B, projects []project, scope string) {
 	cacheableActions, rerun := projects[0].actions(), 3
 	if len(projects) == 1 {
 		switch projects[0].src {
-		case conversionProject.src:
+		case conversionProject.src, modernConversionProject.src:
 			editSource, checkArchive, changedProduct = editConversion, checkConversion, "cctest"
 		case ccAPIProject.src:
 			editSource, changedProduct = editCCAPI, "examples/my_c_archive/main"
@@ -1561,18 +1565,26 @@ func benchmarkProjects(b *testing.B, projects []project, scope string) {
 	}
 	var bazelRemote, fazelRemote *httptest.Server
 	var seed map[string]fingerprint
+	modernArgs := func(p project, flags ...string) []string {
+		if modernCC {
+			flags = append(flags, "--dynamic_mode=off", "--features=-supports_start_end_lib")
+		}
+		return append(bazel9Args(install, "build", flags...), p.targets...)
+	}
 	remoteArgs := func(p project) []string {
 		flags := []string{"--remote_cache=" + bazelRemote.URL, "--repository_cache=" + b.TempDir(), "--profile=" + profile}
 		if modern {
 			flags = append(flags, "--remote_download_outputs=all", "--repo_contents_cache="+b.TempDir(), "--jobs=8")
-			return append(bazel9Args(install, "build", flags...), p.targets...)
+			return modernArgs(p, flags...)
 		}
 		return append(bazelArgs(install, true, flags...), p.bazelTargets()...)
 	}
 	if editSource != nil {
 		p := projects[0]
 		same := "1 process: 1 internal"
-		if modern {
+		if modernCC {
+			same = "28 action cache hit" // 24 build actions plus Bazel's runfiles and response files
+		} else if modern {
 			same = fmt.Sprintf("%d action cache hit", p.actions())
 		}
 		tiers = []buildTier{
@@ -1664,9 +1676,9 @@ func benchmarkProjects(b *testing.B, projects []project, scope string) {
 						if state.http {
 							args = remoteArgs(p)
 						} else if modern {
-							args = append(bazel9Args(install, "build", "--remote_download_outputs=all", "--disk_cache="+bazelCache+"/actions",
-								"--repository_cache="+bazelCache+"/repos", "--profile="+profile), p.targets...)
-							if p.usesVenv() {
+							args = modernArgs(p, "--remote_download_outputs=all", "--disk_cache="+bazelCache+"/actions",
+								"--repository_cache="+bazelCache+"/repos", "--profile="+profile)
+							if p.usesVenv() || modernCC {
 								args = append(args, "--jobs=8", "--repo_contents_cache="+bazelCache+"/contents")
 							}
 						} else {
@@ -1769,6 +1781,9 @@ func benchmarkProjects(b *testing.B, projects []project, scope string) {
 	workspace := "uses a fresh workspace"
 	if checkArchive != nil {
 		title = "C++ archive linking with double-conversion 3.3.0"
+		if modernCC {
+			title, inputs = "Starlark C++ tests with double-conversion and Bazel 9", "Both tools use the upstream BUILD and rules_cc 0.2.30."
+		}
 		if projects[0].src == ccAPIProject.src {
 			title = "Starlark compilation and archive linking with rules_cc 0.0.14"
 		}

@@ -16,22 +16,22 @@ import (
 // Keep rule implementation functions in analysis only. The reusable graph
 // contains ordinary actions with fully resolved, workspace-relative paths.
 type customRule struct {
-	cpp, platform bool
-	features      featureRequests
-	class         string
-	defPkg        string
-	cfg           *transition
-	incoming      starlark.StringDict
-	setting       starlark.Value
-	toolchains    toolchainRequirements
-	groups        execGroups
-	provides      *starlark.List
-	impl          starlark.Callable
-	values        starlark.StringDict
-	files         fileAttributes
-	inputs        map[string]inputAttr
-	outputs       map[string][]string
-	deferred      []pendingAttr
+	cpp, platform, coverage bool
+	features                featureRequests
+	class                   string
+	defPkg                  string
+	cfg                     *transition
+	incoming                starlark.StringDict
+	setting                 starlark.Value
+	toolchains              toolchainRequirements
+	groups                  execGroups
+	provides                *starlark.List
+	impl                    starlark.Callable
+	values                  starlark.StringDict
+	files                   fileAttributes
+	inputs                  map[string]inputAttr
+	outputs                 map[string][]string
+	deferred                []pendingAttr
 }
 
 type pendingAttr struct {
@@ -457,7 +457,9 @@ func (p *loader) ruleFields(impl starlark.Callable, attrs *starlark.Dict, groups
 			if v, ok := f.def.(*starlarkstruct.Struct); ok && v.Constructor() == starlark.String("configuration_field") {
 				fragment, _ := v.Attr("fragment")
 				field, _ := v.Attr("name")
-				if fragment == starlark.String("cpp") && field == starlark.String("custom_malloc") {
+				if fragment == starlark.String("cpp") && field == starlark.String("custom_malloc") ||
+					fragment == starlark.String("coverage") && field == starlark.String("output_generator") {
+					// Neither custom malloc nor coverage is enabled.
 					f.def = starlark.None
 				} else {
 					f.unsupported = "configuration_field"
@@ -659,6 +661,8 @@ func (p *loader) defineRule(thread *starlark.Thread, _ *starlark.Builtin, args s
 			switch fragment {
 			case "cpp":
 				c.cpp = true
+			case "coverage":
+				c.coverage = true
 			case "platform":
 				c.platform = true
 			default:
@@ -1255,7 +1259,7 @@ func (a *analyzer) configureContext(l label, r *rule, ctx *ruleContext) ([]label
 func (a *analyzer) resolveCustom(l label, r *rule) (target, error) {
 	c := r.custom
 	ctx := &ruleContext{
-		cpp: c.cpp, platform: c.platform, features: a.featureRequests(l.pkg, c.features),
+		cpp: c.cpp, platform: c.platform, coverage: c.coverage, features: a.featureRequests(l.pkg, c.features),
 		actions: &ruleActions{analyzer: a, owner: l},
 	}
 	dataLabels, err := a.configureContext(l, r, ctx)

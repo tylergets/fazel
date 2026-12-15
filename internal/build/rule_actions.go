@@ -460,6 +460,20 @@ func (r *runAction) addRunfiles(g *graph, program string, files runfileManifest)
 	return nil
 }
 
+func environmentEntries(env *starlark.Dict) ([]string, error) {
+	entries := make([]string, 0, env.Len())
+	for key, value := range env.Entries() {
+		k, kok := starlark.AsString(key)
+		v, vok := starlark.AsString(value)
+		if !kok || !vok || k == "" || strings.ContainsAny(k, "=\x00") || strings.ContainsRune(v, 0) {
+			return nil, fmt.Errorf("invalid environment entry %s", key)
+		}
+		entries = append(entries, k+"="+v)
+	}
+	slices.Sort(entries)
+	return entries, nil
+}
+
 func (s *ruleActions) run(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 	var executable starlark.Value
 	var inputs, tools starlark.Value = starlark.Tuple{}, starlark.Tuple{}
@@ -487,15 +501,11 @@ func (s *ruleActions) run(_ *starlark.Thread, _ *starlark.Builtin, args starlark
 		return nil, err
 	}
 	if env != nil {
-		for _, pair := range env.Items() {
-			k, kok := starlark.AsString(pair[0])
-			v, vok := starlark.AsString(pair[1])
-			if !kok || !vok || k == "" || strings.ContainsAny(k, "=\x00") || strings.ContainsRune(v, 0) {
-				return nil, fmt.Errorf("invalid action environment entry %s", pair[0])
-			}
-			act.Run.Env = append(act.Run.Env, k+"="+v)
+		entries, err := environmentEntries(env)
+		if err != nil {
+			return nil, err
 		}
-		slices.Sort(act.Run.Env)
+		act.Run.Env = entries
 	}
 	files, err := sequence(inputs)
 	if err != nil {

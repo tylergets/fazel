@@ -11,6 +11,48 @@ import (
 )
 
 var instrumentedFilesInfo = &provider{key: "InstrumentedFilesInfo"}
+var runEnvironmentInfo = &provider{key: "RunEnvironmentInfo"}
+
+// Keep declared values and inherited names, never the invoking shell's
+// values, in the reusable graph. An inherited value overrides a declaration.
+type runEnvironment struct {
+	*starlarkstruct.Struct
+	entries []string
+}
+
+func newRunEnvironment(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+	name, param := runEnvironmentInfo.Name(), "environment?"
+	if fn != nil {
+		name, param = fn.Name(), "environment"
+	}
+	env := emptyDict
+	var inherited starlark.Value = starlark.Tuple{}
+	if err := starlark.UnpackArgs(name, args, kwargs, param, &env, "inherited_environment?", &inherited); err != nil {
+		return nil, err
+	}
+	entries, err := environmentEntries(env)
+	if err != nil {
+		return nil, err
+	}
+	switch inherited.(type) {
+	case *starlark.List, starlark.Tuple:
+	default:
+		return nil, fmt.Errorf("%s: expected a sequence of environment names", name)
+	}
+	var names stringList
+	for key := range starlark.Elements(inherited.(starlark.Iterable)) {
+		k, ok := starlark.AsString(key)
+		if !ok || k == "" || strings.ContainsAny(k, "=\x00") {
+			return nil, fmt.Errorf("invalid inherited environment name %s", key)
+		}
+		names = append(names, k)
+	}
+	info := starlarkstruct.FromStringDict(runEnvironmentInfo, starlark.StringDict{
+		"environment": env.Union(emptyDict), "inherited_environment": names.list(),
+	})
+	info.Freeze()
+	return &runEnvironment{info, append(entries, names...)}, nil
+}
 
 // Fazel builds without coverage instrumentation. Rules still propagate
 // InstrumentedFilesInfo, with empty instrumented and metadata file sets.
@@ -167,7 +209,7 @@ func (p *loader) defineAspect(thread *starlark.Thread, _ *starlark.Builtin, args
 	switch {
 	case def.tools == nil && propagated != nil && bool(propagated.Truth()):
 		def.unsupported = "toolchains_aspects"
-	case slices.ContainsFunc(def.fragments, func(s string) bool { return s != "cpp" && s != "platform" }):
+	case slices.ContainsFunc(def.fragments, func(s string) bool { return s != "cpp" && s != "platform" && s != "coverage" }):
 		def.unsupported = "fragments"
 	}
 	return def, nil
@@ -647,6 +689,7 @@ func (a *analyzer) aspectProviders(l label, child target, scope aspectScope) (*a
 	ctx := &ruleContext{
 		rule: underlying, actions: &actions,
 		cpp: slices.Contains(def.fragments, "cpp"), platform: slices.Contains(def.fragments, "platform"),
+		coverage: slices.Contains(def.fragments, "coverage"),
 	}
 	// ctx.rule holds the visited target; ctx.attr and ctx.toolchains belong
 	// to the aspect and resolve relative to the aspect's defining package.
@@ -723,6 +766,9 @@ func (p *provider) CallInternal(thread *starlark.Thread, args starlark.Tuple, kw
 }
 
 func (p *provider) construct(args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+	if p == runEnvironmentInfo {
+		return newRunEnvironment(nil, nil, args, kwargs)
+	}
 	if p == ccInfoProvider {
 		return newCcInfo(args, kwargs)
 	}

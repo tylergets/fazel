@@ -13,6 +13,55 @@ import (
 )
 
 var conversionProject = project{"double-conversion 3.3.0", "DOUBLE_CONVERSION_SRC", []string{"//:cctest"}, 24}
+var modernConversionProject = project{"double-conversion 3.3.0 + rules_cc 0.2.30", "DOUBLE_CONVERSION_9_SRC", []string{"//:cctest"}, 24}
+
+func TestModernConversion(t *testing.T) {
+	s := setup(t)
+	t.Setenv("USE_BAZEL_VERSION", "9.3.3")
+	p := modernConversionProject
+	oracle := p.checkout(t)
+	install := t.TempDir()
+	args := bazel9Args(install, "test", "--dynamic_mode=off", "--test_output=errors")
+	run(t, oracle, os.Getenv("BAZEL_9"), append(args, p.buildArgs()...)...)
+	want := p.products(t, filepath.Join(oracle, "bazel-bin"))
+	p.targets = p.buildArgs()
+	dir, local, _ := s.checkProjectCaches(t, p, want)
+	out := run(t, dir, s.binary, append([]string{"test", "--cache-dir=" + local}, p.targets...)...)
+	if !bytes.Contains(out, []byte("Ran 84 tests.")) {
+		t.Fatalf("unexpected cctest result: %s", out)
+	}
+	// In a new checkout the default link uses object groups, so there
+	// should be no archive or new compilations.
+	p = modernConversionProject
+	p.count--
+	oracle, dir = p.checkout(t), p.checkout(t)
+	args = bazel9Args(install, "build", "--dynamic_mode=off", "--jobs=8")
+	run(t, oracle, os.Getenv("BAZEL_9"), append(args, p.targets...)...)
+	st := s.build(t, dir, local, append([]string{"--repository_disable_download", "--jobs=8"}, p.targets...)...)
+	if st.Hit || st.Executed != 1 || st.Restored != 22 {
+		t.Fatalf("switching back to object groups: %+v", st)
+	}
+	compareProducts(t, p.products(t, filepath.Join(oracle, "bazel-bin")), p.products(t, filepath.Join(dir, "fazel-bin")))
+	checkConversion(t, filepath.Join(dir, "fazel-bin"))
+}
+
+func BenchmarkConversion9(b *testing.B) {
+	benchmarkProjects(b, []project{modernConversionProject}, `- Reproduce with `+"`./scripts/benchmark.sh --conversion9 3`"+`. Nix adds the
+  [module manifest](../integration/cc9/MODULE.bazel) to double-conversion v3.3.0.
+  Both tools run the original BUILD through rules_cc 0.2.30, including the
+  Starlark cc_library and cc_test implementations. Disabling supports_start_end_lib
+  makes the link consume a static archive. Verification runs all 84 tests.
+- Cold starts with empty action caches. Same checkout and source edit reuse
+  the original workspace. Fresh checkout uses the warm disk cache. Fresh
+  worker uses a new local cache and a separately seeded loopback HTTP cache
+  for each tool. Both tools restore 24 actions from HTTP.
+- Inlining the offset in cached-powers.cc reruns one compile, the archive
+  and the final link. Both tools reuse the other 21 objects.
+- Both use eight jobs and offline dependencies. Bazel 9.3.3 uses batch mode,
+  local execution, --dynamic_mode=off and a pre-extracted installation.
+  Tool order alternates by round. Source copying and verification are untimed.
+`)
+}
 
 func editCCAPI(t testing.TB, dir string) {
 	t.Helper()

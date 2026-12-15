@@ -281,6 +281,13 @@
         '';
         BROTLI_SRC = "${brotli}";
         DOUBLE_CONVERSION_SRC = "${doubleConversion}";
+        # Keep Google's BUILD and all tests intact. Supply only the Bzlmod
+        # dependencies needed to run the modern Starlark C++ rules.
+        DOUBLE_CONVERSION_9_SRC = pkgs.runCommand "double-conversion-rules-cc-9" {} ''
+          mkdir "$out"
+          cp -R ${doubleConversion}/. "$out/"
+          cp ${./integration/cc9/MODULE.bazel} "$out/MODULE.bazel"
+        '';
         # Keep the BCR overlay and source patch. The library needs the split
         # rules_cc entry points, but not the executable's m4 runtime.
         FLEX_SRC = pkgs.runCommand "flex-library-2.6.4" {} ''

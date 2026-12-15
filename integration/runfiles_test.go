@@ -70,9 +70,25 @@ func TestRunfiles(t *testing.T) {
         data_runfiles=ctx.runfiles().merge(ctx.runfiles(files=[data])),
         default_runfiles=ctx.runfiles(files=[other]),
     )
-split = rule(implementation=_split)`,
-		"BUILD": `load(":defs.bzl", "split")
+split = rule(implementation=_split)
+
+def _env_test(ctx):
+    exe = ctx.outputs.executable
+    ctx.actions.write(exe, "#!` + bash + `\nset -eu\ntest \"$FIXED\" = declared\necho \"inherited=$FAZEL_ENV_TEST\"\n", is_executable=True)
+    provider = RunEnvironmentInfo if ctx.label.name == "program" else testing.TestEnvironment
+    env = {"FIXED": "declared", "FAZEL_ENV_TEST": "fallback"}
+    info = provider(environment=env, inherited_environment=("FAZEL_ENV_TEST",))
+    env["FIXED"] = "changed"
+    return [
+        DefaultInfo(executable=exe),
+        info,
+    ]
+env_test = rule(implementation=_env_test, test=True)
+env_binary = rule(implementation=_env_test, executable=True)`,
+		"BUILD": `load(":defs.bzl", "split", "env_test", "env_binary")
 split(name="dep")
+env_test(name="env")
+env_binary(name="program")
 genrule(name="text", outs=["out.txt"], cmd="echo answer > $@")
 sh_library(name="lib", srcs=["lib.sh"], data=[":text"])
 sh_binary(name="reader", srcs=["read.sh"], deps=[":lib"])
@@ -80,7 +96,7 @@ genrule(name="locations", srcs=["@assets//texts:message"], outs=["paths"],
     cmd="echo $(rootpath @assets//texts:message) $(rlocationpath @assets//texts:message) > $@")
 sh_test(name="read_test", srcs=["check.sh"], data=[":dep", ":reader", ":locations", "@assets//texts:message", "@assets//texts:input.txt"],
     args=["$(location :dep)", "$(execpath :dep)", "$(rlocationpath :dep)"])
-test_suite(name="suite", tests=[":read_test"])`,
+test_suite(name="suite", tests=[":read_test", ":env"])`,
 		"vendor/WORKSPACE":    `workspace(name="assets")`,
 		"vendor/MODULE.bazel": `module(name="assets")`,
 		"vendor/BUILD":        ``,
@@ -132,8 +148,21 @@ local_path_override(module_name="assets",path="vendor")`
 		if workspace == "_main" {
 			args = append(args, moduleFlags()...)
 		}
+		t.Setenv("FAZEL_ENV_TEST", "first")
 		run(t, dir, "bazel", append(args, "//:suite")...)
-		run(t, dir, s.binary, "test", "--cache-dir="+cache, "//:suite")
+		for _, value := range []string{"first", "second"} {
+			t.Setenv("FAZEL_ENV_TEST", value)
+			log := run(t, dir, s.binary, "test", "--cache-dir="+cache, "//:suite")
+			if !bytes.Contains(log, []byte("inherited="+value+"\n")) {
+				t.Fatalf("expected current shell environment: %s", log)
+			}
+		}
+		if err := os.Unsetenv("FAZEL_ENV_TEST"); err != nil {
+			t.Fatal(err)
+		}
+		if got := run(t, dir, s.binary, "run", "--cache-dir="+cache, "//:program"); string(got) != "inherited=fallback\n" {
+			t.Fatalf("unset shell variable: %s", got)
+		}
 		want, err := os.ReadFile(filepath.Join(dir, "bazel-bin", "paths"))
 		if err != nil {
 			t.Fatal(err)

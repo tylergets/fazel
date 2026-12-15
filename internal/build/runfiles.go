@@ -277,6 +277,13 @@ func (g *graph) runProgram(e *executor, name, program string, opts Options, stdo
 		cmd.Stdin = os.Stdin
 	}
 	cmd.Env = append(os.Environ(), "PWD="+repo, "RUNFILES_DIR="+root, "JAVA_RUNFILES="+root)
+	for _, entry := range g.ProgramEnv[program] {
+		if strings.Contains(entry, "=") {
+			cmd.Env = append(cmd.Env, entry)
+		} else if value, ok := os.LookupEnv(entry); ok {
+			cmd.Env = append(cmd.Env, entry+"="+value)
+		}
+	}
 	if opts.Command == "test" {
 		tmp := filepath.Join(dir, "tmp")
 		if err := os.Mkdir(tmp, 0700); err != nil {

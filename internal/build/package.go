@@ -279,10 +279,13 @@ func (a *analyzer) newLoader(pkg string) *loader {
 	env["macro"] = starlark.NewBuiltin("macro", p.defineMacro)
 	env["exec_group"] = starlark.NewBuiltin("exec_group", defineExecGroup)
 	env["aspect"] = starlark.NewBuiltin("aspect", p.defineAspect)
-	env["testing"] = record("testing", starlark.StringDict{"ExecutionInfo": &provider{key: "ExecutionInfo"}})
+	env["testing"] = record("testing", starlark.StringDict{
+		"ExecutionInfo":   &provider{key: "ExecutionInfo"},
+		"TestEnvironment": starlark.NewBuiltin("TestEnvironment", newRunEnvironment),
+	})
 	env["coverage_common"] = coverageCommon
 	env["InstrumentedFilesInfo"] = instrumentedFilesInfo
-	env["RunEnvironmentInfo"] = &provider{key: "RunEnvironmentInfo"}
+	env["RunEnvironmentInfo"] = runEnvironmentInfo
 	env["CcInfo"] = ccInfoProvider
 	for _, name := range []string{"AnalysisFailureInfo", "AnalysisTestResultInfo", "PyInfo", "PyRuntimeInfo", "PyCcLinkParamsProvider", "JavaInfo", "JavaPluginInfo", "ProtoInfo", "OutputGroupInfo", "CcToolchainConfigInfo", "CcSharedLibraryInfo", "CcSharedLibraryHintInfo", "PackageSpecificationInfo", "DebugPackageInfo"} {
 		env[name] = &provider{key: name}

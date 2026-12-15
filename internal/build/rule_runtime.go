@@ -15,18 +15,18 @@ import (
 // Provider-only libraries usually access just ctx.attr and ctx.files. Bind
 // the action methods only when an implementation actually uses ctx.actions.
 type ruleContext struct {
-	rule                   *starlarkstruct.Struct // underlying rule for an aspect
-	cpp, platform          bool
-	features               featureRequests
-	split                  *starlarkstruct.Struct
-	setting                starlark.Value
-	actions                *ruleActions
-	methods                starlark.Value
-	attr, file, executable *starlarkstruct.Struct
-	outputs                *ruleOutputs
-	files                  fileAttributes
-	locations              map[label][]locationSource
-	toolchains             starlark.Value
+	rule                    *starlarkstruct.Struct // underlying rule for an aspect
+	cpp, platform, coverage bool
+	features                featureRequests
+	split                   *starlarkstruct.Struct
+	setting                 starlark.Value
+	actions                 *ruleActions
+	methods                 starlark.Value
+	attr, file, executable  *starlarkstruct.Struct
+	outputs                 *ruleOutputs
+	files                   fileAttributes
+	locations               map[label][]locationSource
+	toolchains              starlark.Value
 }
 
 func (*ruleContext) Type() string          { return "ctx" }
@@ -55,6 +55,9 @@ func (c *ruleContext) Attr(name string) (starlark.Value, error) {
 		fragments := starlark.StringDict{}
 		if c.cpp {
 			fragments["cpp"] = a.cppFragment()
+		}
+		if c.coverage {
+			fragments["coverage"] = record("coverage", starlark.StringDict{"output_generator": starlark.None})
 		}
 		if c.platform {
 			var target starlark.Value = labelValue{hostPlatform}

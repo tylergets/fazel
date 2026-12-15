@@ -114,6 +114,7 @@ type graph struct {
 	Programs          []string
 	RunSiblings       []string                   `json:",omitempty"`
 	ProgramArgs       map[string][]string        `json:",omitempty"`
+	ProgramEnv        map[string][]string        `json:",omitempty"`
 	Runfiles          map[string]runfileManifest `json:",omitempty"`
 }
 
@@ -538,7 +539,7 @@ func analyze(targets []string, store cache.Store, stats *Stats, opts Options) (g
 	if err != nil {
 		return graph{}, err
 	}
-	keyParts := []string{"graph-v86", runtime.GOOS, runtime.GOARCH, version, opts.Mode, opts.Command, os.Getenv("FAZEL_SCRIPT_SHELL"), ignoreDigest}
+	keyParts := []string{"graph-v87", runtime.GOOS, runtime.GOARCH, version, opts.Mode, opts.Command, os.Getenv("FAZEL_SCRIPT_SHELL"), ignoreDigest}
 	// Worktrees often build identical labels with different SDK versions.
 	// Keep their analysis records side by side rather than overwriting the
 	// last graph whenever a checkout changes the root module.
@@ -839,6 +840,12 @@ func (a *analyzer) resolveConfigured(l label, r *rule) (target, error) {
 			t.class = r.kind
 		}
 		if a.opts.Command != "build" && len(t.programs) == 1 && r.kind != "alias" && r.kind != "test_suite" {
+			if info, ok := t.providers[runEnvironmentInfo.key].(*runEnvironment); ok && len(info.entries) != 0 {
+				if a.graph.ProgramEnv == nil {
+					a.graph.ProgramEnv = make(map[string][]string)
+				}
+				a.graph.ProgramEnv[t.programs[0]] = info.entries
+			}
 			if v := a.settings[testArgOption]; r.isTest() && v != nil {
 				var args stringList
 				if err := args.Unpack(v); err != nil {
