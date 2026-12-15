@@ -1560,8 +1560,9 @@ func benchmarkProjects(b *testing.B, projects []project, scope string) {
 	pyProto := projects[0].src == pyProtoProject.src
 	pyExec := projects[0].name == pyExecProject.name
 	goTool := projects[0].src == goGenerator.src
+	images := projects[0].src == imageProject.src
 	modernCC := projects[0].src == modernConversionProject.src
-	modern := descriptors || pyProto || goTool || modernCC || projects[0].src == vitestProject.src || projects[0].src == npmProject.src || projects[0].name == tarProject.name || projects[0].usesVenv()
+	modern := descriptors || pyProto || goTool || images || modernCC || projects[0].src == vitestProject.src || projects[0].src == npmProject.src || projects[0].name == tarProject.name || projects[0].usesVenv()
 	if modern {
 		bazel, version = os.Getenv("BAZEL_9"), "9.3.3"
 	}
@@ -1590,6 +1591,9 @@ func benchmarkProjects(b *testing.B, projects []project, scope string) {
 	strategy := "local"
 	if len(projects) == 1 {
 		switch projects[0].src {
+		case imageProject.src:
+			editSource, changedProduct = editImage, "maestro/otel_collector/image_oci_layout.tar"
+			cacheableActions = 8 // the shared labels file is an internal write
 		case goGenerator.src:
 			editSource, changedProduct, rerun = editGoAPI, "schema.json", 4
 			cacheableActions, strategy = 6, "processwrapper-sandbox"
@@ -1615,7 +1619,7 @@ func benchmarkProjects(b *testing.B, projects []project, scope string) {
 	modernArgs := func(p project, flags ...string) []string {
 		if modernCC {
 			flags = append(flags, "--dynamic_mode=off", "--features=-supports_start_end_lib")
-		} else if descriptors || pyProto || goTool {
+		} else if descriptors || pyProto || goTool || images {
 			flags = append(flags, "--shell_executable="+os.Getenv("EXAMPLES_SHELL"))
 		}
 		if goTool {
@@ -1844,6 +1848,10 @@ func benchmarkProjects(b *testing.B, projects []project, scope string) {
 			title = "Starlark compilation and archive linking with rules_cc 0.0.14"
 		}
 		workspace = "builds the upstream " + projects[0].targets[0] + " target"
+	} else if images {
+		title = "OCI image builds with rules_img and Bazel 9"
+		inputs = "Both tools use the [same fixture](../integration/image_test.go), upstream rules_img 0.3.28 and its pinned Linux tool."
+		workspace = "builds two image manifests and their OCI tarballs"
 	} else if goTool {
 		title = "Go OpenAPI generator with rules_go and Bazel 9"
 		inputs = "Both tools build the [same fixture](../integration/go_sdk_test.go) with upstream rules_go 0.65.0 and Go 1.27.4."

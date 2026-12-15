@@ -276,6 +276,28 @@ repository names differ. The Bazel 7 check disables the version gate for
 `rules_go` 0.65.0, which declares Bazel 7.7 or later. Adding `go.work.sum`
 invalidates analysis and reuses all four actions when the inputs agree.
 
+The [Go generator benchmark](benchmarks/GO-GENERATOR_BENCHMARKS.md)
+uses `rules_go` 0.65.0 and Go 1.27.4. A genrule runs a `go_binary` built
+from a small API library. All 397 products matched sandboxed Bazel 9.3.3,
+including the compiled standard library. Cold builds took 71.278 s with
+Fazel and 70.311 s with Bazel. Editing the library rebuilt four actions
+in 544 ms versus 5.633 s. A [fresh HTTP worker](benchmarks/FRESH_WORKER_BENCHMARKS.md#go-sdk)
+restores all nine actions without extracting the SDK.
+
+`TestVitestGoGenerator` adds the generated schema to eight Vitest targets.
+When the registered LLVM implementation is unsupported, `rules_go` sees
+an absent optional C++ toolchain and selects pure Go. The comparison
+uses Bazel without LLVM registration or host C++ detection. All 1,214
+products matched. A mandatory request for that LLVM toolchain still fails.
+
+The [OCI benchmark](benchmarks/OCI_BENCHMARKS.md) builds two small images
+with `rules_img` 0.3.28. All 17 products matched Bazel 9, including the
+compressed layers and OCI tarballs. Changing one configuration file reran
+only its layer, manifest and tarball in 82 ms. `TestOCIImages` also checks
+both unpacked layouts, including the relative links from blob digests to
+generated inputs. A fresh HTTP worker restored all 11 actions and matched
+all 27 products.
+
 In the [TypeScript 7 benchmark](benchmarks/TYPESCRIPT_BENCHMARKS.md),
 streaming directory outputs cut cold peak RSS from **411 to 135 MiB**.
 With other Nix checks running, the eight targets built in 6.680 s cold,
@@ -991,14 +1013,15 @@ With this file in `docs/BUILD`, `fazel build //docs:manual` writes
 | Root and dependency `register_toolchains` labels, `:all` and recursive `...` patterns, toolchain type aliases, Linux x86-64 constraints, `ToolchainInfo`, `ctx.toolchains` and named `ctx.exec_groups` for rules and aspects | Cross-compilation and automatic execution groups |
 | `toolchains` with `TemplateVariableInfo` in genrules and C++ `copts`, `ctx.var` for `COMPILATION_MODE`, `TARGET_CPU`, `BINDIR` and `GENDIR` | Full Make variable expansion |
 | Computed private label and label-list defaults, `values` constraints for strings and integers, forward references in `select` | Configurable attributes as inputs to rule transitions |
-| Starlark rule and attribute transitions, `config.none()`, named splits, `ctx.split_attr`, `ctx.build_setting_value`, `flag_values`, native `cpu`, `compilation_mode`, `platform_suffix`, `platforms` and `test_arg`, host settings and local host execution priority | Arbitrary execution platforms, command-line overrides for Starlark settings and changing native options other than `compilation_mode` inside exec configurations |
+| Starlark rule and attribute transitions, single-branch transitions on label dictionaries, `config.none()`, named splits, `ctx.split_attr`, `ctx.build_setting_value`, `flag_values`, native `cpu`, `compilation_mode`, `platform_suffix`, `platforms` and `test_arg`, host settings and local host execution priority | Multi-branch dictionary transitions, arbitrary execution platforms, command-line overrides for Starlark settings and changing native options other than `compilation_mode` inside exec configurations |
 | Custom `rule` implementations with label, label-keyed dictionary, output, string, string list, boolean and integer attributes, `allow_files` extension lists, `provider` fields and initializers, `DefaultInfo`, named output groups and transitive file, string or provider depsets (default, preorder, postorder and topological) | Arbitrary depset elements |
-| Aspects with `attr_aspects`, configured `ctx.rule.attr` and `ctx.rule.files`, private attributes, toolchains, actions, Make and location expansion, `required_providers`, `provides`, `requires`, `required_aspect_providers` and dynamic `toolchains_aspects` on genrules; `config_common.FeatureFlagInfo` in `flag_values` | Public aspect parameters, `apply_to_generating_rules` and complete native rule attribute inspection |
+| Aspects with list or callable `attr_aspects`, `apply_to_generating_rules`, configured `ctx.rule.attr` and `ctx.rule.files`, private attributes, toolchains, actions, Make and location expansion, `required_providers`, `provides`, `requires`, `required_aspect_providers` and dynamic `toolchains_aspects` on genrules; `config_common.FeatureFlagInfo` in `flag_values` | Public aspect parameters and complete native rule attribute inspection |
 | Starlark `executable` and `test` rules, `ctx.outputs.executable`, `args`, `DefaultInfo`, `ctx.runfiles`, `merge`, `merge_all` and `ctx.expand_location` with predeclared outputs, `srcs`, `deps`, `implementation_deps`, `tools`, aliases and explicit targets | Runfiles symlink maps and full test attributes |
 | `ctx.bin_dir.path`, `ctx.configuration.default_shell_env`, `ctx.actions.write`, `expand_template`, `declare_file`, `run_shell`, `run`, `FilesToRunProvider` tools and rule or aspect `_validation` outputs | Resource-aware scheduling and full action APIs |
 | `Args.use_param_file`, `set_param_file_format` and `ctx.actions.write` with `Args`, including generated directory inputs | Custom `--min_param_file_size` and persistent workers |
 | `Args.add`, `add_all` and `add_joined` with labels, scalar values, formatting, deduplication, automatic tree expansion, `map_each` with analysis-time closures and `DirectoryExpander.expand` | Closures and complex captured globals in tree callbacks |
-| `declare_directory` alongside files and other trees in one action, `declare_symlink` with a relative in-tree `target_path`, `symlink(target_file=…)` for files | Links inside tree artifacts and absolute unresolved links |
+| `declare_directory` alongside files and other trees in one action, tree members linking relatively to declared regular generated inputs, `declare_symlink` with a relative in-tree `target_path`, `symlink(target_file=…)` for files | Other tree links and absolute unresolved links |
+| Linux `rules_go` 0.65.0 `go_library`, `go_binary` and embedded `go_test`, including Go generators as exec tools | Mandatory LLVM toolchains and general cgo support |
 | Native `py_binary`, `py_library` and `py_test` with local Python 3, Bazel 7's launcher, the `rules_python` 0.25.0 `py_binary` macro and `rules_python` 2.5.2 `py_library` with runtime environment toolchains | Custom Python runtimes, zip launchers and full `rules_python` support |
 | Bzlmod `rules_java` 7.11.1 binaries, libraries and tests with `.java` sources, `deps`, `runtime_deps`, `exports`, `javacopts`, `jvm_flags`, JUnit or a test main, and Java binaries as genrule tools | Other Java toolchains, resources and deploy JARs |
 | `java_import` with upstream `ijar` for compilation and full runtime JARs, `java_plugin` with a processor class, `plugins` and `exported_plugins` | `generates_api` processors and full Starlark `JavaInfo` APIs |
@@ -1337,6 +1360,9 @@ nix develop -c go test -count=1 -v ./...          # Run tests with verbose outpu
 ./scripts/benchmark.sh --proto 3                  # OR-Tools descriptors, C++ and GLPK schema edit
 ./scripts/benchmark.sh --descriptors 3            # Protobuf 36.2 Starlark rules and official protoc
 ./scripts/benchmark.sh --pyproto 3                # Python bindings, type stubs and a MathOpt request
+./scripts/benchmark.sh --pyexec 3                 # MathOpt py_binary and py_test with rules_python
+./scripts/benchmark.sh --go-generator 3           # Go OpenAPI generator and API source edit
+./scripts/benchmark.sh --oci 3                    # rules_img layers, manifests and OCI tarballs
 ./scripts/benchmark.sh --glop 3                   # OR-Tools GLOP solver and objective edit
 ./scripts/benchmark.sh --cpsat 3                  # OR-Tools CP-SAT solver and runner edit
 ./scripts/benchmark.sh --vitest 3                 # Linked Vitest, source and toolchain edits
@@ -1344,7 +1370,7 @@ nix develop -c go test -count=1 -v ./...          # Run tests with verbose outpu
 ./scripts/benchmark.sh --tar 3                    # Brotli sources via upstream tar.bzl and bsdtar
 ./scripts/benchmark.sh --typescript 3             # TypeScript 7 SDK, warm RSS and compiler change
 ./scripts/benchmark.sh --compiler-change 10       # Isolate the switch to 5.8.2, including CPU time
-./scripts/benchmark.sh --fresh-worker 10          # HTTP restores: tar, Vitest, C++, Ruff and Protobuf
+./scripts/benchmark.sh --fresh-worker 10          # HTTP restores: tar, JS, C++, Ruff, Protobuf and Go
 ./scripts/benchmark.sh --bazel-env 4              # Node SDK, formatter and upstream bazel_env launchers
 ./scripts/benchmark.sh --npm 3                    # Imports, lockfile translation, linking and TypeScript
 ./scripts/benchmark.sh --transitions 3            # C++ variants, wrapped test and split transitions

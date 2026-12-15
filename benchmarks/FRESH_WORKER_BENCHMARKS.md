@@ -1,5 +1,30 @@
 # Fresh workers with a shared HTTP cache
 
+## Go SDK
+
+Across seven alternating pairs, deferring Go SDK extraction until an action
+miss reduced median fresh-worker wall time from 2.603 s to 772 ms. Most of
+the remaining time went to restoring and publishing outputs. All 14 builds
+restored nine actions, evaluated zero BUILD files and matched all 397
+[generator products](GO-GENERATOR_BENCHMARKS.md) from sandboxed Bazel 9.3.3.
+
+| Revision | Wall (ms) | Analysis | Inputs | Execution |
+| --- | ---: | ---: | ---: | ---: |
+| Before SDK packing | 2,603 | 1,815 | 52.14 | 756.4 |
+| `1641b64` | 771.6 | 11.96 | 2.429 | 748.4 |
+
+The graph stores each member's mode and SHA-256 in 36 bytes. A fresh
+worker can calculate action keys without the archive. On the first miss
+it verifies the archive and staged inputs before running the action.
+
+```sh
+FAZEL_BENCHMARK_BASELINE=/absolute/path/to/old/fazel nix develop -c go test \
+  -run '^$' -bench '^BenchmarkFreshWorker$/^rules_go' \
+  -benchtime=7x -count=1 -timeout=25m -v ./integration
+```
+
+## Analysis-only archives
+
 Fazel now skips pinned archives used only during analysis. In ten alternating
 pairs, this reduced median wall time by 82% for Brotli packaging and 48% for
 eight Vitest targets. Both builds finished faster in every pair.

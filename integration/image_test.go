@@ -53,6 +53,23 @@ func editImage(t testing.TB, dir string) {
 	writeWorkspace(t, dir, map[string]string{"maestro/otel_collector/config.yaml": "receivers: {otlp: {}}\n"})
 }
 
+func BenchmarkOCI(b *testing.B) {
+	imageWorkspace(b)
+	benchmarkProjects(b, []project{imageProject}, `- Reproduce with `+"`./scripts/benchmark.sh --oci 3`"+`. Each image has a generated
+  entrypoint, a configuration file, a symlink and its own environment.
+  Compare the two compressed layers, metadata, image JSON, digests, OCI
+  tarballs, entrypoints and shared labels file. TestOCIImages separately
+  checks the unpacked layouts and their relative blob links.
+- Eight jobs, pinned offline inputs and alternating tool order. Bazel 9.3.3
+  runs in batch mode with a pre-extracted installation. Checkout and
+  verification are untimed. Fresh checkouts share disk caches; HTTP workers
+  have empty disk caches and independently primed loopback servers.
+- Editing only the collector configuration must change its tarball and rerun
+  just its layer, manifest and tarball. Both entrypoints and the other image
+  remain cached.
+`)
+}
+
 func TestOCIImages(t *testing.T) {
 	s := setup(t)
 	imageWorkspace(t)
