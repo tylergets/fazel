@@ -976,9 +976,21 @@ func TestGofumpt(t *testing.T) {
 // Stress one upstream :all registration with many distinct types, keeping
 // the payload constant so reanalysis doesn't benchmark 256 downloads.
 func BenchmarkMultitoolRegistrations(b *testing.B) {
+	benchmarkMultitool(b, false)
+}
+
+func BenchmarkMultitoolRecursive(b *testing.B) {
+	benchmarkMultitool(b, true)
+}
+
+func benchmarkMultitool(b *testing.B, recursive bool) {
 	s := setup(b)
 	b.Setenv("USE_BAZEL_VERSION", "9.3.3")
 	lintWorkspace(b)
+	if recursive {
+		editArchiveSource(b, filepath.Join(os.Getenv(lintProject.src), "MODULE.bazel"),
+			"@project_tools//toolchains:all", "@project_tools//...")
+	}
 	const count = 256
 	const tool = `{"binaries":[{"kind":"file","os":"linux","cpu":"x86_64",
  "url":"https://github.com/kormide/diffutils-prebuilt/releases/download/3.12/cmp_linux_amd64",

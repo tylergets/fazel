@@ -210,6 +210,7 @@ type analysisState struct {
 	repos             *resolver
 	listings          map[string][]fs.DirEntry
 	globResults       map[string]stringList
+	generatedHubs     map[string][]string // recursive registration roots, shared across configurations
 	ignored           map[string]bool
 	modules           map[string]*starlark.Program
 	buildModules      *loader           // frozen BUILD imports shared by packages and configurations

@@ -524,6 +524,11 @@ func (a *analyzer) registeredToolchain(parent, text string, want label) (*resolv
 func (a *analyzer) toolchainPackages(pkg string) ([]string, error) {
 	repo, rel := splitRepository(pkg)
 	if r := a.graph.Repositories[repo]; r != nil && r.Generated != nil {
+		// Every distinct toolchain type visits this pattern. The generated
+		// BUILD paths are fixed once the repository rule has finished.
+		if packages, ok := a.generatedHubs[pkg]; ok {
+			return packages, nil
+		}
 		if err := a.loadRepoDefaults(pkg); err != nil {
 			return nil, err
 		}
@@ -541,7 +546,12 @@ func (a *analyzer) toolchainPackages(pkg string) ([]string, error) {
 			}
 		}
 		slices.Sort(packages)
-		return slices.Compact(packages), nil
+		packages = slices.Compact(packages)
+		if a.generatedHubs == nil {
+			a.generatedHubs = make(map[string][]string)
+		}
+		a.generatedHubs[pkg] = packages
+		return packages, nil
 	}
 	base := path.Clean(pkg)
 	if packages, ok := a.graph.ToolchainPackages[base]; ok {
