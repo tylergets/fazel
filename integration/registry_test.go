@@ -586,19 +586,29 @@ func TestRuleExecutionConstraints(t *testing.T) {
 		"MODULE.bazel": `bazel_dep(name="platforms", version="1.1.0")`,
 		"defs.bzl": `def _impl(ctx):
     return []
-linux = rule(implementation=_impl, exec_compatible_with=[Label("@platforms//os:linux")])
+HOST = Label("@platforms//cpu:x86_64")
+linux = rule(implementation=_impl, exec_compatible_with=("@platforms//os:linux",))
 windows = rule(implementation=_impl, exec_compatible_with=["@platforms//os:windows"])
-cross = rule(implementation=_impl, exec_groups={"link": exec_group(exec_compatible_with=[Label("@platforms//cpu:aarch64")])})
+cross = rule(implementation=_impl, exec_groups={"link": exec_group(exec_compatible_with=("@platforms//cpu:aarch64",))})
 def _misnamed(ctx):
     ctx.actions.run(outputs=[ctx.outputs.out], executable="/bin/false", exec_group="compile")
 misnamed = rule(implementation=_misnamed, attrs={"out": attr.output()}, exec_groups={"link": exec_group()})`,
-		"BUILD": `load(":defs.bzl", "cross", "linux", "misnamed", "windows")
-linux(name="host", exec_compatible_with=["@platforms//cpu:x86_64"])
+		"BUILD": `load(":defs.bzl", "HOST", "cross", "linux", "misnamed", "windows")
+linux(name="host", exec_compatible_with=[HOST])
 linux(name="wrong_cpu", exec_compatible_with=[":other_cpu"])
 alias(name="other_cpu", actual="@platforms//cpu:aarch64")
 cross(name="wrong_group_cpu")
 misnamed(name="unknown_group", out="ignored")
 windows(name="wrong_os", exec_compatible_with=["@platforms//cpu:x86_64"])`,
+		// Label objects work on targets but not on declarations.
+		"bad_rule/BUILD": `load(":defs.bzl", "bad")
+bad(name="bad")`,
+		"bad_rule/defs.bzl": `def _impl(ctx):
+    return []
+bad = rule(implementation=_impl, exec_compatible_with=[Label("@platforms//os:linux")])`,
+		"bad_group/BUILD": `load(":defs.bzl", "group")
+filegroup(name="bad")`,
+		"bad_group/defs.bzl": `group = exec_group(exec_compatible_with=[Label("@platforms//os:linux")])`,
 	})
 	for _, version := range []string{"", "9.3.3"} {
 		t.Setenv("USE_BAZEL_VERSION", version)
@@ -608,6 +618,8 @@ windows(name="wrong_os", exec_compatible_with=["@platforms//cpu:x86_64"])`,
 			"//:wrong_os":        "incompatible rule constraints",
 			"//:wrong_group_cpu": `execution group "link" has incompatible rule constraints`,
 			"//:unknown_group":   `unknown execution group "compile"`,
+			"//bad_rule:bad":     "got element of type Label, want string",
+			"//bad_group:bad":    "got element of type Label, want string",
 		} {
 			cmd := exec.CommandContext(t.Context(), s.binary, "build", "--cache-dir="+local, target)
 			cmd.Dir = dir

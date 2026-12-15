@@ -26,7 +26,7 @@ type customRule struct {
 	incoming   *ruleTransition
 	setting    starlark.Value
 	toolchains toolchainRequirements
-	defExec    labelList
+	defExec    execConstraintList
 	groups     execGroups
 	provides   *starlark.List
 	impl       starlark.Callable
@@ -544,7 +544,7 @@ func (p *loader) defineRule(thread *starlark.Thread, _ *starlark.Builtin, args s
 	var provides *starlark.List
 	var toolchains toolchainRequirements
 	var fragments stringList
-	var execConstraints labelList
+	var execConstraints execConstraintList
 	var cfg *transition
 	var setting *settingType
 	var initializer starlark.Callable

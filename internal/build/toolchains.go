@@ -181,10 +181,32 @@ var configCommon = record("config_common", starlark.StringDict{
 	}),
 })
 
+// rule() and exec_group() take sequences of strings. Only the target
+// attribute also accepts Label objects supplied by a macro.
+type execConstraintList []string
+
+func (constraints *execConstraintList) Unpack(v starlark.Value) error {
+	switch v.(type) {
+	case *starlark.List, starlark.Tuple:
+	default:
+		return fmt.Errorf("expected list or tuple, got %s", v.Type())
+	}
+	list := v.(starlark.Indexable)
+	*constraints = make(execConstraintList, list.Len())
+	for i := range *constraints {
+		text, ok := starlark.AsString(list.Index(i))
+		if !ok {
+			return fmt.Errorf("at index %d of exec_compatible_with, got element of type %s, want string", i, list.Index(i).Type())
+		}
+		(*constraints)[i] = text
+	}
+	return nil
+}
+
 type execGroup struct {
 	*starlarkstruct.Struct
 	types       toolchainRequirements
-	constraints labelList
+	constraints execConstraintList
 }
 
 func defineExecGroup(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
