@@ -117,6 +117,9 @@ func (p project) usesJava() bool {
 }
 
 func (p project) actions() int {
+	if p.name == imageIndexProject.name {
+		return 13 // five per platform, then index, tarball and layout
+	}
 	if p.src == imageProject.src {
 		// Shared labels file, two entrypoints, layers, manifests and tarballs.
 		count := 9
@@ -285,7 +288,7 @@ func (p project) productsWithCache(t testing.TB, root, local string) map[string]
 	t.Helper()
 	workspace := filepath.Dir(root)
 	files := p.scan(t, root, workspace)
-	if p.compareExec() || p.src == transitionsProject.src {
+	if p.compareExec() || p.src == transitionsProject.src || p.name == imageIndexProject.name {
 		// Keep complete configuration names, including option fingerprints.
 		// Bazel's bin symlink points into bazel-out/<target config>/bin.
 		out := filepath.Join(filepath.Dir(root), "fazel-out")
@@ -303,6 +306,8 @@ func (p project) productsWithCache(t testing.TB, root, local string) map[string]
 		pattern, count := "*-exec*", 1 // Bazel 9 omits the default host suffix.
 		if p.src == transitionsProject.src {
 			pattern, count = "*-ST-*", 3
+		} else if p.name == imageIndexProject.name {
+			pattern, count = "*-ST-*", 2
 		}
 		dirs, err := filepath.Glob(filepath.Join(out, pattern, "bin"))
 		if err != nil || len(dirs) != count {
@@ -1569,6 +1574,7 @@ func benchmarkProjects(b *testing.B, projects []project, scope string) {
 	pyTool := projects[0].name == pyToolProject.name
 	goTool := projects[0].src == goGenerator.src
 	images := projects[0].src == imageProject.src
+	imageIndex := projects[0].name == imageIndexProject.name
 	modernCC := projects[0].src == modernConversionProject.src
 	modern := descriptors || pyProto || goTool || images || modernCC || projects[0].src == vitestProject.src || projects[0].src == npmProject.src || projects[0].name == tarProject.name || projects[0].usesVenv()
 	if modern {
@@ -1602,6 +1608,10 @@ func benchmarkProjects(b *testing.B, projects []project, scope string) {
 		case imageProject.src:
 			editSource, changedProduct = editImage, "maestro/otel_collector/image_oci_layout.tar"
 			cacheableActions = 8 // the shared labels file is an internal write
+			if imageIndex {
+				editSource, changedProduct, rerun = editImageIndex, "multi/image_oci_layout.tar", 6
+				cacheableActions = 9 // labels and repository mappings are internal
+			}
 		case goGenerator.src:
 			editSource, changedProduct, rerun = editGoAPI, "schema.json", 4
 			cacheableActions, strategy = 6, "processwrapper-sandbox"
@@ -1864,6 +1874,10 @@ func benchmarkProjects(b *testing.B, projects []project, scope string) {
 		title = "OCI image builds with rules_img and Bazel 9"
 		inputs = "Both tools use the [same fixture](../integration/image_test.go), upstream rules_img 0.3.28 and its pinned Linux tool."
 		workspace = "builds two image manifests and their OCI tarballs"
+		if imageIndex {
+			title = "Multi-platform OCI index with rules_img and Bazel 9"
+			workspace = "builds an AMD64 and ARM64 image index, OCI tarball and layout"
+		}
 	} else if goTool {
 		title = "Go OpenAPI generator with rules_go and Bazel 9"
 		inputs = "Both tools build the [same fixture](../integration/go_sdk_test.go) with upstream rules_go 0.65.0 and Go 1.27.4."

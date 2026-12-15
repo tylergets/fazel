@@ -11,6 +11,86 @@ var imageProject = project{"rules_img 0.3.28 OCI images", "OCI_IMAGES_SRC", []st
 	"//maestro/otel_collector:tarball", "//tools/oci/hermetic_python:tarball",
 }, 17}
 
+var imageIndexProject = project{"rules_img 0.3.28 OCI index", imageProject.src, []string{
+	"//multi:image", "//multi:tarball", "//multi:layout",
+}, 30}
+
+func imageIndexWorkspace(t testing.TB) {
+	t.Helper()
+	imageWorkspace(t)
+	writeWorkspace(t, os.Getenv(imageProject.src), map[string]string{
+		"multi/BUILD": `load("@rules_img//img:image.bzl", "image_from_binary")
+load(":app.bzl", "app")
+platform(name="linux_arm64", constraint_values=["@platforms//os:linux", "@platforms//cpu:aarch64"])
+platform(name="linux_amd64", constraint_values=["@platforms//os:linux", "@platforms//cpu:x86_64"])
+app(name="server", script=select({"@platforms//cpu:aarch64":"arm64.sh", "//conditions:default":"amd64.sh"}))
+image_from_binary(name="image", binary=":server", path="/app/server", platforms=[":linux_amd64", ":linux_arm64"])
+filegroup(name="tarball", srcs=[":image"], output_group="oci_tarball")
+filegroup(name="layout", srcs=[":image"], output_group="oci_layout")`,
+		"multi/app.bzl": `def _app(ctx):
+    out = ctx.actions.declare_file(ctx.label.name)
+    ctx.actions.run_shell(
+        inputs = [ctx.file.script],
+        outputs = [out],
+        arguments = [ctx.file.script.path, out.path],
+        command = 'cat "$1" > "$2" && chmod +x "$2"',
+        use_default_shell_env = True,
+    )
+    return [DefaultInfo(executable=out, runfiles=ctx.runfiles())]
+app = rule(implementation=_app, executable=True, attrs={"script":attr.label(allow_single_file=True)})`,
+		"multi/amd64.sh": "#!/bin/sh\necho amd64\n",
+		"multi/arm64.sh": "#!/bin/sh\necho arm64\n",
+	})
+}
+
+func editImageIndex(t testing.TB, dir string) {
+	t.Helper()
+	writeWorkspace(t, dir, map[string]string{"multi/arm64.sh": "#!/bin/sh\necho arm64-v2\n"})
+}
+
+func TestOCIIndex(t *testing.T) {
+	s := setup(t)
+	imageIndexWorkspace(t)
+	t.Setenv("USE_BAZEL_VERSION", "9.3.3")
+	p := imageIndexProject
+	ref, root := p.checkout(t), t.TempDir()
+	build := func() map[string]fingerprint {
+		t.Helper()
+		flags := append([]string{"--jobs=8", "--shell_executable=" + os.Getenv("EXAMPLES_SHELL")}, p.targets...)
+		run(t, ref, os.Getenv("BAZEL_9"), bazel9Args(root, "build", flags...)...)
+		return p.products(t, filepath.Join(ref, "bazel-bin"))
+	}
+	want := build()
+	p.targets = p.buildArgs()
+	dir, local, _ := s.checkProjectCaches(t, p, want)
+	editImageIndex(t, dir)
+	editImageIndex(t, ref)
+	edited := build()
+	if want["multi/image_digest"] == edited["multi/image_digest"] {
+		t.Fatal("ARM64 edit did not reach image index")
+	}
+	st := s.build(t, dir, local, p.targets...)
+	if !st.Hit || st.Executed != 6 || st.Restored != 7 {
+		t.Fatalf("expected ARM64 executable, layer, manifest, shared index, layout and tarball: %+v", st)
+	}
+	compareProducts(t, edited, p.products(t, filepath.Join(dir, "fazel-bin")))
+	t.Logf("ARM64 edit matched %d Bazel products: %+v", len(edited), st)
+}
+
+func BenchmarkOCIIndex(b *testing.B) {
+	imageIndexWorkspace(b)
+	benchmarkProjects(b, []project{imageIndexProject}, `- Reproduce with `+"`./scripts/benchmark.sh --oci-index 3`"+`. The upstream
+  image_from_binary macro builds a Linux AMD64 and ARM64 index. Each
+  platform selects its own script. Compare both configured output trees,
+  the index, OCI tarball, unpacked blobs and relative symlinks.
+- Eight jobs, offline inputs and alternating tool order. Bazel runs in batch
+  mode with a pre-extracted installation. Checkout and verification are
+  untimed. HTTP workers start with empty local caches.
+- Editing the ARM64 script reruns its executable, layer and manifest, then
+  the shared index, tarball and layout. The AMD64 branch stays cached.
+`)
+}
+
 func imageWorkspace(t testing.TB) {
 	t.Helper()
 	module, err := os.ReadFile("cc9/MODULE.bazel")
