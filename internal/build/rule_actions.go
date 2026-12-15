@@ -152,6 +152,7 @@ func (s *ruleActions) builtins() starlark.HasAttrs {
 	return record("actions", starlark.StringDict{
 		"write":                      starlark.NewBuiltin("write", s.text),
 		"expand_template":            starlark.NewBuiltin("expand_template", s.text),
+		"template_dict":              starlark.NewBuiltin("template_dict", newTemplateDict),
 		"declare_file":               starlark.NewBuiltin("declare_file", s.declareFile),
 		"declare_directory":          starlark.NewBuiltin("declare_directory", s.declareFile),
 		"declare_symlink":            starlark.NewBuiltin("declare_symlink", s.declareFile),
@@ -176,6 +177,16 @@ func (s *ruleActions) symlink(_ *starlark.Thread, _ *starlark.Builtin, args star
 		// that isn't built. Preserve its spelling and don't add an edge.
 		resolved := path.Join(path.Dir(output.name), relative)
 		inside := strings.HasPrefix(resolved, s.analyzer.binPrefix())
+		if !inside && !strings.HasPrefix(output.short, "../") {
+			// A virtual environment links from <workspace>/.../bin/ to
+			// a sibling repository inside the runfiles tree. Only allow
+			// a direct ascent followed by a known repository and member.
+			up := strings.Repeat("../", strings.Count(output.short, "/")+1)
+			if dest, ok := strings.CutPrefix(relative, up); ok && validTargetName(dest) {
+				repo, _, member := strings.Cut(dest, "/")
+				inside = member && s.analyzer.graph.Repositories[repo] != nil
+			}
+		}
 		if !inside {
 			repo := linkedRepository(output.name, relative)
 			r := s.analyzer.graph.Repositories[repo]

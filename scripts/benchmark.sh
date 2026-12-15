@@ -3,7 +3,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 mode=all
-if [[ ${1:-} =~ ^--(upstream|conversion|conversion9|ccapi|registry|generator|headers|exec|providers|venv|ruff|logging|runtime|extensions|sqlite|transitions|java|starlark|proto|descriptors|pyproto|glop|cpsat|vitest|npm|typescript|compiler-change|fresh-worker|bazel-env|format|tar)$ ]]; then
+if [[ ${1:-} =~ ^--(upstream|conversion|conversion9|ccapi|registry|generator|headers|exec|providers|venv|ruff|logging|runtime|extensions|sqlite|transitions|java|starlark|proto|descriptors|pyproto|pyexec|glop|cpsat|vitest|npm|typescript|compiler-change|fresh-worker|bazel-env|format|tar)$ ]]; then
     mode=${1#--}
     shift
 fi
@@ -11,7 +11,7 @@ samples=${1:-20}
 upstream=${2:-3}
 if [[ $mode != all ]]; then upstream=${1:-3}; fi
 if [[ ! $samples =~ ^[1-9][0-9]*$ || ! $upstream =~ ^[1-9][0-9]*$ ]]; then
-    echo "usage: $0 [fixture runs] [upstream runs] | {--upstream|--conversion|--conversion9|--ccapi|--registry|--generator|--headers|--exec|--providers|--venv|--ruff|--logging|--runtime|--extensions|--sqlite|--transitions|--java|--starlark|--proto|--descriptors|--pyproto|--glop|--cpsat|--vitest|--npm|--typescript|--compiler-change|--fresh-worker|--bazel-env|--format|--tar} [runs]" >&2
+    echo "usage: $0 [fixture runs] [upstream runs] | {--upstream|--conversion|--conversion9|--ccapi|--registry|--generator|--headers|--exec|--providers|--venv|--ruff|--logging|--runtime|--extensions|--sqlite|--transitions|--java|--starlark|--proto|--descriptors|--pyproto|--pyexec|--glop|--cpsat|--vitest|--npm|--typescript|--compiler-change|--fresh-worker|--bazel-env|--format|--tar} [runs]" >&2
     exit 2
 fi
 
@@ -39,6 +39,7 @@ if [[ $mode != all && $mode != upstream ]]; then
     if [[ $mode == sqlite ]]; then bench=SQLite; fi
     if [[ $mode == cpsat ]]; then bench=CPSAT; fi
     if [[ $mode == pyproto ]]; then bench=PyProto; fi
+    if [[ $mode == pyexec ]]; then bench=PyExec; fi
     if [[ $mode == ccapi ]]; then bench=CCAPI; fi
     if [[ $mode == typescript ]]; then bench=TypeScriptSDK; fi
     run "$bench" "$upstream"

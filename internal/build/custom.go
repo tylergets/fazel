@@ -1434,15 +1434,16 @@ func (s *ruleActions) finish() error {
 func (s *ruleActions) text(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 	var output, template *ruleFile
 	var substitutions *starlark.Dict
+	var computed *templateDict
 	act := action{Text: new(textAction)}
 	var content starlark.Value
 	params := []any{}
 	if fn.Name() == "write" {
-		params = append(params, "output", &output, "content", &content)
+		params = append(params, "output", &output, "content", &content, "is_executable?", &act.Text.executable)
 	} else {
 		params = append(params, "template", &template, "output", &output, "substitutions", &substitutions)
+		params = append(params, "is_executable?", &act.Text.executable, "computed_substitutions??", &computed)
 	}
-	params = append(params, "is_executable?", &act.Text.executable)
 	if err := starlark.UnpackArgs(fn.Name(), args, kwargs, params...); err != nil {
 		return nil, err
 	}
@@ -1479,6 +1480,9 @@ func (s *ruleActions) text(_ *starlark.Thread, fn *starlark.Builtin, args starla
 				return nil, fmt.Errorf("expected string substitutions")
 			}
 			act.Text.Substitutions = append(act.Text.Substitutions, [2]string{k, v})
+		}
+		if computed != nil {
+			act.Text.Substitutions = append(act.Text.Substitutions, computed.entries...)
 		}
 	}
 	return starlark.None, s.register(&act, starlark.Tuple{output}, "")

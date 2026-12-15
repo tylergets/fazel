@@ -15,6 +15,70 @@ import (
 var protoProject = project{"OR-Tools 9.11 protobuf", "MODULE_ORTOOLS_SRC", protoTargets(), 292}
 var descriptorProject = project{"OR-Tools 9.11 + Protobuf 36.2", "ORTOOLS_DESCRIPTORS_SRC", []string{"//:ortools"}, 55}
 var pyProtoProject = project{"OR-Tools 9.11 + rules_python 2.5.2", "ORTOOLS_PYTHON_SRC", []string{"//:request"}, 105}
+var pyExecProject = project{"OR-Tools 9.11 Python executables", "ORTOOLS_PYTHON_SRC", []string{"//:consumer", "//:consumer_test"}, 119}
+
+func TestPyExecutables(t *testing.T) {
+	s := setup(t)
+	t.Setenv("USE_BAZEL_VERSION", "9.3.3")
+	t.Setenv("PYTHONDONTWRITEBYTECODE", "1")
+	p := pyExecProject
+	oracle := p.checkout(t)
+	args := append(bazel9Args(t.TempDir(), "build", "--jobs=8", "--shell_executable="+os.Getenv("EXAMPLES_SHELL")), p.targets...)
+	run(t, oracle, os.Getenv("BAZEL_9"), args...)
+	want := p.products(t, filepath.Join(oracle, "bazel-bin"))
+	// Invoke Bazel's generated scripts with the same interpreter even in
+	// the Nix sandbox, where /usr/bin/env is unavailable.
+	python := os.Getenv("FAZEL_PYTHON")
+	binary := run(t, oracle, python, "bazel-bin/consumer", "MathOpt model")
+	test := run(t, oracle, python, "bazel-bin/consumer_test")
+	p.targets = p.buildArgs()
+	dir, local, _ := s.checkProjectCaches(t, p, want)
+	check := func() {
+		t.Helper()
+		if got := run(t, dir, s.binary, "run", "--cache-dir="+local, "--repository_disable_download", "//:consumer", "--", "MathOpt model"); !bytes.Equal(got, binary) {
+			t.Fatalf("py_binary: got %q, want %q", got, binary)
+		}
+		if got := run(t, dir, s.binary, "test", "--cache-dir="+local, "--repository_disable_download", "//:consumer_test"); !bytes.Equal(got, test) {
+			t.Fatalf("py_test: got %q, want %q", got, test)
+		}
+	}
+	check()
+	editProto(t, dir)
+	editProto(t, oracle)
+	run(t, oracle, os.Getenv("BAZEL_9"), args...)
+	if st := s.build(t, dir, local, p.targets...); !st.Hit || st.Executed != 4 || st.Restored != 64 {
+		t.Fatalf("GLPK edit invalidated launchers: %+v", st)
+	}
+	compareProducts(t, p.products(t, filepath.Join(oracle, "bazel-bin")), p.products(t, filepath.Join(dir, "fazel-bin")))
+	check()
+}
+
+func TestPythonInits(t *testing.T) {
+	s := setup(t)
+	t.Setenv("USE_BAZEL_VERSION", "9.3.3")
+	dir := pyExecProject.checkout(t)
+	writeWorkspace(t, dir, map[string]string{
+		"app/BUILD": `load("@rules_python//python:py_binary.bzl", "py_binary")
+py_binary(name = "probe", srcs = ["probe.py"], data = glob(["data/**"]))`,
+		"app/probe.py": `from pathlib import Path
+root = Path(__file__).parent
+for f in sorted(root.rglob("__init__.py")):
+    print(f.relative_to(root), f.read_text())
+`,
+		"app/data/module/__init__.py":         "# explicit",
+		"app/data/module/child/code.py":       "",
+		"app/data/native/extension.so":        "",
+		"app/data/stubs/types.pyi":            "",
+		"app/data/compiled/__init__.pyc":      "",
+		"app/data/compiled/__pycache__/a.pyc": "",
+	})
+	run(t, dir, os.Getenv("BAZEL_9"), bazel9Args(t.TempDir(), "build", "//app:probe")...)
+	want := run(t, dir, os.Getenv("FAZEL_PYTHON"), "bazel-bin/app/probe")
+	got := run(t, dir, s.binary, "run", "--cache-dir="+t.TempDir(), "--repository_disable_download", "//app:probe")
+	if !bytes.Contains(want, []byte("data/module/child/__init__.py")) || !bytes.Equal(want, got) {
+		t.Fatalf("implicit packages:\nBazel: %s\nFazel: %s", want, got)
+	}
+}
 
 func TestPyProto(t *testing.T) {
 	s := setup(t)
@@ -41,6 +105,25 @@ func TestPyProto(t *testing.T) {
 		t.Fatalf("GLPK edit after HTTP restore: %+v", st)
 	}
 	compareProducts(t, edited, p.products(t, filepath.Join(dir, "fazel-bin")))
+}
+
+func BenchmarkPyExec(b *testing.B) {
+	benchmarkProjects(b, []project{pyExecProject}, `- Reproduce with `+"`./scripts/benchmark.sh --pyexec 3`"+`. The [fixture](../integration/pyproto)
+  builds a py_binary and py_test using 51 generated Python module/stub pairs.
+  The test's data dependency serializes a MathOpt SolveRequest. The benchmark
+  times builds; TestPyExecutables separately runs both launchers.
+- Eight jobs, offline inputs, local execution and alternating tool order. Bazel
+  runs in batch mode with a pre-extracted installation. Checkout and product
+  verification are untimed. Workspace-specific runfiles trees and manifests
+  are excluded. Comparison includes both virtual environments, interpreter
+  symlinks, bootstraps and build data.
+- Cold caches start empty. The same checkout and GLPK edit reuse the cold
+  workspace. A fresh checkout reuses disk; a fresh HTTP worker starts with
+  empty disk caches and an independently primed loopback server.
+- Bazel caches 53 spawns on disk and HTTP. Fazel caches 68 actions including
+  the virtual import and launcher products. The GLPK field edit reruns three
+  protoc actions and the serializer, and must change the generated type stub.
+`)
 }
 
 func BenchmarkPyProto(b *testing.B) {

@@ -1537,6 +1537,7 @@ func benchmarkProjects(b *testing.B, projects []project, scope string) {
 	bazel, version := "bazel", "7.6.0"
 	descriptors := projects[0].src == descriptorProject.src
 	pyProto := projects[0].src == pyProtoProject.src
+	pyExec := projects[0].name == pyExecProject.name
 	modernCC := projects[0].src == modernConversionProject.src
 	modern := descriptors || pyProto || modernCC || projects[0].src == vitestProject.src || projects[0].src == npmProject.src || projects[0].name == tarProject.name || projects[0].usesVenv()
 	if modern {
@@ -1572,7 +1573,7 @@ func benchmarkProjects(b *testing.B, projects []project, scope string) {
 			editSource, changedProduct, rerun = editProto, "ortools.pb", 4
 		case pyProtoProject.src:
 			editSource, changedProduct, rerun = editProto, "ortools/math_opt/solvers/glpk_pb2.pyi", 4
-			cacheableActions-- // Bazel creates the virtual import symlink internally.
+			cacheableActions = pyProtoProject.actions() - 1 // Bazel creates virtual imports and launchers internally.
 		case ccAPIProject.src:
 			editSource, changedProduct = editCCAPI, "examples/my_c_archive/main"
 			checkArchive = func(t testing.TB, bin string) { run(t, bin, filepath.Join(bin, changedProduct)) }
@@ -1608,6 +1609,8 @@ func benchmarkProjects(b *testing.B, projects []project, scope string) {
 			count := p.actions()
 			if modernCC || descriptors {
 				count += 4 // Bazel also counts runfiles and response files for the C++ binary.
+			} else if pyExec {
+				count += 8 // Two launchers, each with four internal runfiles actions.
 			}
 			same = fmt.Sprintf("%d action cache hit", count)
 		}
@@ -1816,6 +1819,10 @@ func benchmarkProjects(b *testing.B, projects []project, scope string) {
 		title = "OR-Tools schema generation with Protobuf 36.2 and Bazel 9"
 		inputs = "Both tools use Protobuf's Starlark rules and prebuilt protoc toolchain."
 		workspace = "builds the same descriptor set"
+	} else if pyExec {
+		title = "OR-Tools Python executables with Bazel 9"
+		inputs = "Both tools use upstream rules_python 2.5.2 and the Protobuf 36.2 compiler toolchain."
+		workspace = "builds the MathOpt binary and test with their generated Python bindings"
 	} else if pyProto {
 		title = "OR-Tools Python bindings with Protobuf 36.2 and Bazel 9"
 		inputs = "Both tools use upstream py_proto_library, rules_python and the prebuilt protoc toolchain."

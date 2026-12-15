@@ -1,7 +1,9 @@
 load("@protobuf//bazel:py_proto_library.bzl", "py_proto_library")
 load("@protobuf//bazel:proto_library.bzl", "proto_library")
 load("@protobuf//bazel/toolchains:proto_lang_toolchain.bzl", "proto_lang_toolchain")
+load("@rules_python//python:py_binary.bzl", "py_binary")
 load("@rules_python//python:py_library.bzl", "py_library")
+load("@rules_python//python:py_test.bzl", "py_test")
 load(":roundtrip.bzl", "roundtrip")
 
 py_library(
@@ -22,4 +24,20 @@ roundtrip(
     lib = ":ortools",
     python = "@python@",
     script = "roundtrip.py",
+)
+
+# The wheel and generated well-known types share the google namespace.
+py_binary(
+    name = "consumer",
+    srcs = ["consumer.py"],
+    deps = [":ortools"],
+    legacy_create_init = False,
+)
+
+py_test(
+    name = "consumer_test",
+    srcs = ["consumer_test.py"],
+    deps = [":ortools"],
+    data = [":request"],
+    legacy_create_init = False,
 )

@@ -51,7 +51,7 @@ func relativeFile(file, prefix string) (string, bool) {
 	if isStatusFile(file) {
 		return path.Base(file), true
 	}
-	if rel, ok := strings.CutPrefix(file, prefix); ok {
+	if rel, ok := strings.CutPrefix(file, prefix); prefix != "" && ok {
 		return rel, true
 	}
 	if !strings.HasPrefix(file, "bazel-out/") {
@@ -146,7 +146,11 @@ type target struct {
 }
 
 func (t target) manifest() runfileManifest {
-	return runfileManifest{Files: t.runfiles, Roots: t.roots, shadowed: t.shadowed}
+	m := runfileManifest{Files: t.runfiles, Roots: t.roots, shadowed: t.shadowed}
+	if t.defaultSet != nil {
+		m.PythonInits, m.NoLegacy = t.defaultSet.pythonInits, t.defaultSet.noLegacy
+	}
+	return m
 }
 
 // Starlark rules can define separate actions for default and optional
@@ -540,7 +544,7 @@ func analyze(targets []string, store cache.Store, stats *Stats, opts Options) (g
 	if err != nil {
 		return graph{}, err
 	}
-	keyParts := []string{"graph-v94", runtime.GOOS, runtime.GOARCH, version, opts.Mode, opts.Command, os.Getenv("FAZEL_SCRIPT_SHELL"), ignoreDigest}
+	keyParts := []string{"graph-v95", runtime.GOOS, runtime.GOARCH, version, opts.Mode, opts.Command, os.Getenv("FAZEL_SCRIPT_SHELL"), ignoreDigest}
 	// Worktrees often build identical labels with different SDK versions.
 	// Keep their analysis records side by side rather than overwriting the
 	// last graph whenever a checkout changes the root module.
@@ -881,7 +885,10 @@ func (a *analyzer) resolveConfigured(l label, r *rule) (target, error) {
 			if a.graph.Runfiles == nil {
 				a.graph.Runfiles = make(map[string]runfileManifest)
 			}
-			a.graph.Runfiles[t.programs[0]] = runfileManifest{Files: unique(append(t.runfiles, t.programs[0])), Roots: t.roots}
+			m := t.manifest()
+			m.Files = unique(append(m.Files, t.programs[0]))
+			m.shadowed = nil
+			a.graph.Runfiles[t.programs[0]] = m
 		}
 	}
 	a.done[l] = t

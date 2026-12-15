@@ -33,8 +33,10 @@ func (links *rootLinks) merge(other rootLinks) error {
 }
 
 type runfileManifest struct {
-	Files []string
-	Roots rootLinks `json:",omitempty"`
+	Files       []string
+	Roots       rootLinks `json:",omitempty"`
+	PythonInits bool      `json:",omitempty"`
+	NoLegacy    bool      `json:",omitempty"`
 	// Analysis needs every producer, including files shadowed at the same
 	// runfiles path. Execution only needs the final symlink destinations.
 	shadowed []string
@@ -307,13 +309,24 @@ func (g *graph) runProgram(e *executor, name, program string, opts Options, stdo
 		n, _ := f.Read(buf[:])
 		f.Close()
 		header := string(buf[:n])
-		bash := strings.HasPrefix(header, "#!/bin/bash\n") || strings.HasPrefix(header, "#!/usr/bin/env bash\n")
-		if strings.ContainsRune(header, 0) || (errors.Is(err, os.ErrNotExist) && !bash) {
+		if strings.ContainsRune(header, 0) {
 			return err
 		}
 		shell := os.Getenv("FAZEL_SCRIPT_SHELL")
 		if shell == "" {
 			shell = "bash"
+		}
+		if errors.Is(err, os.ErrNotExist) {
+			switch {
+			case strings.HasPrefix(header, "#!/usr/bin/env python3\n"):
+				shell = os.Getenv("FAZEL_PYTHON")
+				if shell == "" {
+					shell = "python3"
+				}
+			case strings.HasPrefix(header, "#!/bin/bash\n"), strings.HasPrefix(header, "#!/usr/bin/env bash\n"):
+			default:
+				return err
+			}
 		}
 		script := exec.Command(shell, cmd.Args...)
 		script.Dir, script.Env = cmd.Dir, cmd.Env
@@ -357,7 +370,7 @@ func (e *executor) linkRunfiles(root, name string, manifest runfileManifest, sou
 			dest = filepath.Join(root, external, tail)
 			// Bazel 7 enables legacy_external_runfiles by default. One
 			// directory link per repository serves all of its rootpaths.
-			if !linked[external] {
+			if !manifest.NoLegacy && !linked[external] {
 				legacy := filepath.Join(repo, "external")
 				if err := os.MkdirAll(legacy, 0755); err != nil {
 					return err
@@ -385,7 +398,7 @@ func (e *executor) linkRunfiles(root, name string, manifest runfileManifest, sou
 			return err
 		}
 	}
-	if len(manifest.Roots) > 0 {
+	if len(manifest.Roots) > 0 || manifest.PythonInits {
 		// A root entry must never traverse a directory symlink into
 		// the workspace or a previously staged repository.
 		tree, err := os.OpenRoot(root)
@@ -393,6 +406,21 @@ func (e *executor) linkRunfiles(root, name string, manifest runfileManifest, sou
 			return err
 		}
 		defer tree.Close()
+		if manifest.PythonInits {
+			for _, file := range pythonInitFiles(manifest.Files) {
+				dest := filepath.Join(name, file)
+				if external, tail := splitRepository(file); external != "" {
+					dest = filepath.Join(external, tail)
+				}
+				f, err := tree.OpenFile(dest, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0444)
+				if err != nil {
+					return err
+				}
+				if err := f.Close(); err != nil {
+					return err
+				}
+			}
+		}
 		for dest, file := range manifest.Roots {
 			rel, generated := relativeFile(file, e.binPrefix)
 			if !validTargetName(dest) || !validTargetName(rel) {

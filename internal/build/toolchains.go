@@ -140,9 +140,18 @@ func (a *analyzer) requiredToolchain(l label) (*resolvedToolchain, error) {
 	}
 	selected, err := a.toolchain(r, want)
 	if err == nil && selected == nil {
-		return nil, fmt.Errorf("no compatible registered toolchain for %s", want)
+		return nil, a.missingToolchain(want)
 	}
 	return selected, err
+}
+
+func (a *analyzer) missingToolchain(want label) error {
+	if f := a.files[want.pkg]; f != nil {
+		if r := f.rules[want.name]; r != nil && r.kind == "toolchain_type" && r.message != "" {
+			return fmt.Errorf("no compatible registered toolchain for %s: %s", want, r.message)
+		}
+	}
+	return fmt.Errorf("no compatible registered toolchain for %s", want)
 }
 
 var configCommon = record("config_common", starlark.StringDict{
@@ -328,7 +337,7 @@ func (a *analyzer) resolveToolchains(pkg string, types toolchainRequirements, ac
 				return nil, err
 			}
 			if value == nil {
-				return nil, fmt.Errorf("no compatible registered toolchain for %s", want)
+				return nil, a.missingToolchain(want)
 			}
 			// A selected toolchain contributes Make variables even without
 			// an explicit toolchains attribute on the target.

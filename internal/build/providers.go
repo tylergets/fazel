@@ -954,6 +954,7 @@ func (d *dependency) defaultRunfiles() *ruleRunfiles {
 			// native consumer needs the paths.
 			files.transitive = []*fileSet{r.defaults.files}
 			result.roots = r.defaults.roots
+			result.pythonInits, result.noLegacy = r.defaults.pythonInits, r.defaults.noLegacy
 		} else {
 			result.roots = r.manifest.Roots
 			files.transitive = []*fileSet{d.files}

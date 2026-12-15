@@ -2,10 +2,163 @@ package build
 
 import (
 	"fmt"
+	"maps"
 	"os"
 	"path"
+	"regexp"
+	"slices"
 	"strings"
+
+	"go.starlark.net/starlark"
 )
+
+func pythonInternal(packageInfo starlark.Value) starlark.Value {
+	fields := starlark.StringDict{
+		"PackageSpecificationInfo": packageInfo,
+		"is_singleton_depset":      starlark.NewBuiltin("is_singleton_depset", isSingletonDepset),
+		"cc_helper": record("cc_helper", starlark.StringDict{
+			"is_valid_shared_library_artifact": starlark.NewBuiltin("is_valid_shared_library_artifact", pythonSharedLibrary),
+		}),
+		"make_runfiles_respect_legacy_external_runfiles":           starlark.NewBuiltin("make_runfiles_respect_legacy_external_runfiles", pythonRunfiles),
+		"merge_runfiles_with_generated_inits_empty_files_supplier": starlark.NewBuiltin("merge_runfiles_with_generated_inits_empty_files_supplier", pythonRunfiles),
+		"create_repo_mapping_manifest":                             starlark.NewBuiltin("create_repo_mapping_manifest", pythonRepoMapping),
+		"get_label_repo_runfiles_path": starlark.NewBuiltin("get_label_repo_runfiles_path", func(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+			var l labelValue
+			if err := starlark.UnpackPositionalArgs(fn.Name(), args, kwargs, 1, &l); err != nil {
+				return nil, err
+			}
+			return starlark.String(shortPath(l.pkg)), nil
+		}),
+	}
+	for _, name := range []string{"is_tool_configuration", "stamp_binaries", "get_legacy_external_runfiles", "is_bzlmod_enabled"} {
+		fields[name] = starlark.NewBuiltin(name, pythonConfig)
+	}
+	return record("py_internal", fields)
+}
+
+var versionedLibrary = regexp.MustCompile(`^.+\.(so|dylib)(\.\d\w*)+$`)
+
+func pythonSharedLibrary(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+	var f *ruleFile
+	if err := starlark.UnpackPositionalArgs(fn.Name(), args, kwargs, 1, &f); err != nil {
+		return nil, err
+	}
+	switch path.Ext(f.name) {
+	case ".so", ".dll", ".dylib", ".pyd", ".wasm", ".xll":
+		return starlark.True, nil
+	}
+	return starlark.Bool(versionedLibrary.MatchString(path.Base(f.name))), nil
+}
+
+func pythonConfig(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+	var ctx *ruleContext
+	if err := starlark.UnpackPositionalArgs(fn.Name(), args, kwargs, 1, &ctx); err != nil {
+		return nil, err
+	}
+	a := ctx.actions.analyzer
+	switch fn.Name() {
+	case "stamp_binaries":
+		return starlark.False, nil // --nostamp
+	case "get_legacy_external_runfiles":
+		return starlark.Bool(!strings.HasPrefix(a.bazelVersion, "9.")), nil
+	case "is_bzlmod_enabled":
+		_, err := a.resolver()
+		return starlark.Bool(a.graph.Modules["MODULE.bazel"] != ""), err
+	}
+	return starlark.Bool(a.isExec()), nil
+}
+
+func pythonRunfiles(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+	var ctx *ruleContext
+	var files *ruleRunfiles
+	if err := starlark.UnpackArgs(fn.Name(), args, kwargs, "ctx", &ctx, "runfiles", &files); err != nil {
+		return nil, err
+	}
+	result := *files
+	if fn.Name() == "make_runfiles_respect_legacy_external_runfiles" {
+		result.noLegacy = strings.HasPrefix(ctx.actions.analyzer.bazelVersion, "9.")
+	} else {
+		result.pythonInits = true
+	}
+	return &result, nil
+}
+
+// Bazel's empty-file supplier runs over the final merged runfiles, including
+// files added after the supplier (e.g. the venv's site initialization).
+func pythonInitFiles(files []string) []string {
+	dirs := make(map[string]bool)
+	var explicit []string
+	for _, file := range files {
+		rel, _ := relativeFile(file, "")
+		switch path.Ext(rel) {
+		case ".py", ".pyc", ".so":
+		default:
+			continue
+		}
+		repo, tail := splitRepository(rel)
+		prefix := ""
+		if repo != "" {
+			prefix = "external/" + repo + "/"
+		}
+		if base := path.Base(tail); base == "__init__.py" || base == "__init__.pyc" {
+			explicit = append(explicit, prefix+path.Dir(tail)+"/__init__.py")
+		}
+		for dir := path.Dir(tail); dir != "." && dir != "/"; dir = path.Dir(dir) {
+			if path.Base(dir) == "__pycache__" {
+				continue
+			}
+			init := prefix + dir + "/__init__.py"
+			if dirs[init] {
+				break
+			}
+			dirs[init] = true
+		}
+	}
+	for _, name := range explicit {
+		delete(dirs, name)
+	}
+	return slices.Sorted(maps.Keys(dirs))
+}
+
+func pythonRepoMapping(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+	var ctx *ruleContext
+	var files *ruleRunfiles
+	var output *ruleFile
+	if err := starlark.UnpackArgs(fn.Name(), args, kwargs, "ctx", &ctx, "runfiles", &files, "output", &output); err != nil {
+		return nil, err
+	}
+	s := ctx.actions
+	r, err := s.analyzer.resolver()
+	if err != nil {
+		return nil, err
+	}
+	// Only emit mappings to repositories represented in the zip's runfiles.
+	// Don't force unrelated module extensions to run to enumerate aliases.
+	owner, _ := splitRepository(s.owner.pkg)
+	repos := map[string]bool{owner: true}
+	for _, item := range files.files.flatten() {
+		file := item.(*ruleFile)
+		rel, _ := relativeFile(file.name, s.analyzer.binPrefix())
+		repo, _ := splitRepository(rel)
+		repos[repo] = true
+	}
+	var rows []string
+	for from := range repos {
+		for alias, imp := range r.imports[from] {
+			if imp.ext != nil || imp.rootAlias != "" || !repos[imp.name] {
+				continue
+			}
+			dest := imp.name
+			if dest == "" {
+				dest = "_main"
+			}
+			rows = append(rows, from+","+alias+","+dest+"\n")
+		}
+	}
+	slices.Sort(rows)
+	act := &action{Text: &textAction{Content: strings.Join(rows, "")}}
+	return starlark.None, s.register(act, starlark.Tuple{output}, "")
+}
 
 // Use Bazel 7's non-zip launcher with a local Python 3 interpreter. The
 // launcher depends on the template and entry point name; it is the action

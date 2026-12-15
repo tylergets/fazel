@@ -66,6 +66,8 @@ let
       echo 'register_toolchains("//:lang_toolchain", "@rules_python//python/runtime_env_toolchains:all")' >> MODULE.bazel
       cp ${./pyproto/roundtrip.bzl} roundtrip.bzl
       cp ${./pyproto/roundtrip.py} roundtrip.py
+      cp ${./pyproto/consumer.py} consumer.py
+      cp ${./pyproto/consumer_test.py} consumer_test.py
       substitute ${./pyproto/BUILD} BUILD --replace-fail '@python@' '${pkgs.python3}/bin/python3'
     ''}
     ${pkgs.python3}/bin/python3 - <<'PY' >> BUILD

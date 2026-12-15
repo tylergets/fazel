@@ -152,6 +152,52 @@ status = rule(implementation=_impl, attrs={"src":attr.label(allow_single_file=Tr
 	compare(t, s.bazel(t, dir, "//pkg:stamp"), dir, "pkg")
 }
 
+// Python launchers use computed substitutions over transitive imports.
+// Ordinary substitutions run first, and a later edit to the input template
+// must be able to reuse the graph without recreating map_each callbacks.
+func TestTemplateDict(t *testing.T) {
+	s := setup(t)
+	t.Setenv("USE_BAZEL_VERSION", "9.3.3")
+	files := map[string]string{
+		"MODULE.bazel": `module(name = "demo")
+bazel_dep(name = "platforms", version = "1.1.0")`,
+		"BUILD": `load(":defs.bzl", "render")
+render(name = "report", template = "input")`,
+		"input": "%start% %empty%\n",
+		"defs.bzl": `def _map(item):
+    return None if item == "skip" else [item, "common"]
+
+def _render(ctx):
+    values = depset(["last"], transitive = [depset(["first", "skip"])])
+    subs = ctx.actions.template_dict().add("%alias%", "%items%")
+    subs.add_joined("%items%", values, join_with = ":", map_each = _map,
+                    format_joined = "[%s]", uniquify = True)
+    subs.add_joined("%empty%", depset(), join_with = "", map_each = _map, format_joined = "{%s}")
+    out = ctx.actions.declare_file("rendered")
+    ctx.actions.expand_template(template = ctx.file.template, output = out,
+        substitutions = {"%start%": "%alias%"}, computed_substitutions = subs)
+    return [DefaultInfo(files = depset([out]))]
+render = rule(implementation = _render, attrs = {"template": attr.label(allow_single_file = True)})`,
+	}
+	ref, dir, local := t.TempDir(), t.TempDir(), t.TempDir()
+	writeWorkspace(t, ref, files)
+	writeWorkspace(t, dir, files)
+	args := bazel9Args(t.TempDir(), "build", "//:report")
+	p := project{name: "computed template", count: 1}
+	for _, edit := range []bool{false, true} {
+		if edit {
+			for _, root := range []string{ref, dir} {
+				writeWorkspace(t, root, map[string]string{"input": "%empty% %items% %alias%\n"})
+			}
+		}
+		run(t, ref, os.Getenv("BAZEL_9"), args...)
+		if st := s.build(t, dir, local, "//:report"); st.Hit != edit || st.Executed != 1 {
+			t.Fatalf("edit=%v: %+v", edit, st)
+		}
+		compareProducts(t, p.products(t, filepath.Join(ref, "bazel-bin")), p.products(t, filepath.Join(dir, "fazel-bin")))
+	}
+}
+
 // Exercise a source executable, explicit tool files and argument boundaries.
 // The upstream Python generator instead uses an executable target with runfiles.
 func TestRunAction(t *testing.T) {

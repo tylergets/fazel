@@ -13,7 +13,7 @@ import (
 )
 
 type ruleFragments struct {
-	cpp, platform, coverage, proto, py bool
+	cpp, platform, coverage, proto, py, bazelPy bool
 }
 
 // Without --protocopt or suffix overrides these values are identical in
@@ -34,6 +34,11 @@ var pyFragment = record("py", starlark.StringDict{
 	"default_to_explicit_init_py": starlark.False,
 })
 
+var bazelPyFragment = record("bazel_py", starlark.StringDict{
+	"python_path":                    starlark.String("python"),
+	"python_import_all_repositories": starlark.True,
+})
+
 func parseFragments(names stringList) (ruleFragments, bool) {
 	var f ruleFragments
 	for _, name := range names {
@@ -48,6 +53,8 @@ func parseFragments(names stringList) (ruleFragments, bool) {
 			f.proto = true
 		case "py":
 			f.py = true
+		case "bazel_py":
+			f.bazelPy = true
 		default:
 			return ruleFragments{}, false
 		}
@@ -105,8 +112,15 @@ func (c *ruleContext) Attr(name string) (starlark.Value, error) {
 		if c.fragments.proto {
 			fragments["proto"] = protoFragment
 		}
-		if c.fragments.py {
-			fragments["py"] = pyFragment
+		// Bazel 9 accepts both declarations but leaves these flags to
+		// Starlark build settings in rules_python.
+		if !strings.HasPrefix(a.bazelVersion, "9.") {
+			if c.fragments.py {
+				fragments["py"] = pyFragment
+			}
+			if c.fragments.bazelPy {
+				fragments["bazel_py"] = bazelPyFragment
+			}
 		}
 		if c.fragments.platform {
 			var target starlark.Value = labelValue{hostPlatform}
@@ -279,8 +293,9 @@ func (c *ruleContext) checkExecutable(t *target) error {
 
 type ruleRunfiles struct {
 	*starlarkstruct.Struct
-	files *fileSet
-	roots rootLinks
+	files                 *fileSet
+	roots                 rootLinks
+	pythonInits, noLegacy bool
 }
 
 func (*ruleRunfiles) Type() string { return "runfiles" }
@@ -291,15 +306,26 @@ func runfilesValue(set *fileSet) *ruleRunfiles {
 
 func (r *ruleRunfiles) merge(other *ruleRunfiles) error {
 	r.files.transitive = append(r.files.transitive, other.files)
+	r.pythonInits = r.pythonInits || other.pythonInits
+	r.noLegacy = r.noLegacy || other.noLegacy
 	return r.roots.merge(other.roots)
 }
 
 func (*ruleRunfiles) AttrNames() []string {
-	return []string{"files", "merge", "merge_all", "root_symlinks", "symlinks"}
+	return []string{"empty_filenames", "files", "merge", "merge_all", "root_symlinks", "symlinks"}
 }
 
 func (r *ruleRunfiles) Attr(name string) (starlark.Value, error) {
 	switch name {
+	case "empty_filenames":
+		empty := new(fileSet)
+		if r.pythonInits {
+			for _, name := range pythonInitFiles(r.files.appendNames(nil)) {
+				empty.direct = append(empty.direct, starlark.String(name))
+				empty.elementType = "string"
+			}
+		}
+		return empty, nil
 	case "symlinks":
 		return new(fileSet), nil
 	case "root_symlinks":
