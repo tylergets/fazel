@@ -78,7 +78,7 @@ func (t *tarSnapshot) finish(s *archiveSource, c repositoryCache, verified bool)
 	}
 }
 
-func (s *archiveSource) restoreSnapshot(dest string, c repositoryCache, digest string) (bool, error) {
+func (s *archiveSource) restoreSnapshot(dest string, c repositoryCache, digest string, prefetch *tarPrefetch) (bool, error) {
 	if c.progress != nil {
 		defer c.progress.Activity("Restoring " + s.File)()
 	}
@@ -107,8 +107,12 @@ func (s *archiveSource) restoreSnapshot(dest string, c repositoryCache, digest s
 		stream = f
 	}
 	cmd := exec.Command("zstd", "--decompress", "--stdout", "--memory=64MB")
-	if s.extractCommand(cmd, stream, dest, nil) != nil {
+	if s.extractCommand(cmd, stream, dest, nil, prefetch) != nil {
 		// No overlays, patches or other archives have been applied yet.
+		if prefetch != nil {
+			prefetch.finish(c.store.Dir, false)
+			*prefetch = tarPrefetch{final: prefetch.final}
+		}
 		if err := os.RemoveAll(dest); err != nil {
 			return false, err
 		}
@@ -124,7 +128,7 @@ func (s *archiveSource) restoreSnapshot(dest string, c repositoryCache, digest s
 
 // Both encodings use the same confined tar reader. Wait for the decoder's
 // checksum and stdin copier before the caller resumes hashing source bytes.
-func (s *archiveSource) extractCommand(cmd *exec.Cmd, stream io.Reader, dir string, snapshot *tarSnapshot) error {
+func (s *archiveSource) extractCommand(cmd *exec.Cmd, stream io.Reader, dir string, snapshot *tarSnapshot, prefetch *tarPrefetch) error {
 	var stderr bytes.Buffer
 	cmd.Env, cmd.Stdin, cmd.Stderr = []string{}, stream, &stderr
 	out, err := cmd.StdoutPipe()
@@ -138,7 +142,7 @@ func (s *archiveSource) extractCommand(cmd *exec.Cmd, stream io.Reader, dir stri
 	if snapshot != nil {
 		tar = io.TeeReader(out, snapshot)
 	}
-	extractErr := s.extractTar(bufio.NewReaderSize(tar, 64<<10), dir)
+	extractErr := s.extractTar(bufio.NewReaderSize(tar, 64<<10), dir, prefetch)
 	out.Close()
 	err = cmd.Wait()
 	if extractErr != nil {
@@ -148,4 +152,46 @@ func (s *archiveSource) extractCommand(cmd *exec.Cmd, stream io.Reader, dir stri
 		return fmt.Errorf("%s %s: %w: %s", path.Base(cmd.Path), s.File, err, &stderr)
 	}
 	return nil
+}
+
+// SDK archives often start with the runtime, followed by thousands of
+// headers and package manager files. Hash one large executable while those
+// members are extracted. Renaming the enclosing directory preserves the
+// file's identity; an overlay, patch or competing publisher won't match it.
+type tarPrefetch struct {
+	final, key, digest string
+	done               chan struct{}
+}
+
+func (p *tarPrefetch) start(root *os.Root, name string) {
+	f, err := root.Open(name)
+	if err != nil {
+		return
+	}
+	final := path.Join(p.final, name)
+	if info, err := f.Stat(); err == nil {
+		p.key = archiveDigestKey(final, info)
+	}
+	if p.key == "" {
+		f.Close()
+		return
+	}
+	p.done = make(chan struct{})
+	go func() {
+		defer close(p.done)
+		defer f.Close()
+		digest, err := copyDigest(f, nil)
+		if after, statErr := f.Stat(); err == nil && statErr == nil && archiveDigestKey(final, after) == p.key {
+			p.digest = digest
+		}
+	}()
+}
+
+func (p *tarPrefetch) finish(dir string, verified bool) {
+	if p.done != nil {
+		<-p.done
+		if verified && p.digest != "" {
+			cache.Store{Dir: dir}.Put(p.key, []byte(p.digest))
+		}
+	}
 }

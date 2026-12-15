@@ -411,7 +411,7 @@ func (r *repository) populate(temp string, c repositoryCache) error {
 // reads have already published the verified primary archive. Copy it into
 // the private tree rather than decompressing it a second time. The final
 // recipe is still self-contained for a worker without that snapshot.
-func (r *repository) unpackPrimary(dest string, c repositoryCache) error {
+func (r *repository) unpackPrimary(dest string, c repositoryCache) (err error) {
 	src := r.Archive
 	if (len(src.Files) != 0 || len(src.Additional) != 0) && len(src.Patches) == 0 && src.Override == nil && len(src.Overlay) == 0 {
 		base := *src
@@ -424,12 +424,19 @@ func (r *repository) unpackPrimary(dest string, c repositoryCache) error {
 			return os.CopyFS(dest, os.DirFS(path.Join(snapshot.localRoot, base.Output)))
 		}
 	}
-	if r.TarZstd != "" && src.isXZ() {
-		if ok, err := src.restoreSnapshot(dest, c, r.TarZstd); ok || err != nil {
-			return err
+	var prefetch *tarPrefetch
+	if src.isXZ() {
+		if c.jobs > 1 && r.localRoot != "" {
+			prefetch = &tarPrefetch{final: path.Join(r.localRoot, src.Output)}
+			defer func() { prefetch.finish(c.store.Dir, err == nil) }()
+		}
+		if r.TarZstd != "" {
+			if ok, err := src.restoreSnapshot(dest, c, r.TarZstd, prefetch); ok || err != nil {
+				return err
+			}
 		}
 	}
-	return src.unpack(dest, c)
+	return src.unpack(dest, c, prefetch)
 }
 
 // A rules_ts repository adds one archive per native platform. Reserve
@@ -463,11 +470,11 @@ func (src *archiveSource) unpackAdditional(dir string, c repositoryCache) error 
 	c.jobs /= workers
 	return parallelInputs(len(src.Additional), workers, func(i int) error {
 		part := src.Additional[i]
-		return part.unpack(path.Join(dir, part.Output), c)
+		return part.unpack(path.Join(dir, part.Output), c, nil)
 	})
 }
 
-func (src *archiveSource) unpack(dest string, c repositoryCache) error {
+func (src *archiveSource) unpack(dest string, c repositoryCache, prefetch *tarPrefetch) error {
 	file, err := c.archivePath(src)
 	if err != nil {
 		return err
@@ -504,7 +511,7 @@ func (src *archiveSource) unpack(dest string, c repositoryCache) error {
 				snapshot = startSnapshot(c.store)
 			}
 			cmd := exec.Command("xz", "--decompress", "--stdout", "--format=xz", "--memlimit-decompress=256MiB")
-			extractErr = src.extractCommand(cmd, stream, dest, snapshot)
+			extractErr = src.extractCommand(cmd, stream, dest, snapshot, prefetch)
 		} else {
 			extractErr = src.extract(stream, dest, c.jobs > 1 && info.Size() >= 512<<10)
 		}
@@ -663,10 +670,10 @@ func (s *archiveSource) extract(stream io.Reader, dir string, pipeline bool) err
 	default:
 		return fmt.Errorf("unsupported archive type: %s", s.File)
 	}
-	return s.extractTar(stream, dir)
+	return s.extractTar(stream, dir, nil)
 }
 
-func (s *archiveSource) extractTar(stream io.Reader, dir string) error {
+func (s *archiveSource) extractTar(stream io.Reader, dir string, prefetch *tarPrefetch) error {
 	root, err := os.OpenRoot(dir)
 	if err != nil {
 		return err
@@ -739,6 +746,9 @@ func (s *archiveSource) extractTar(stream io.Reader, dir string) error {
 			}
 			if err := writeMember(parent, path.Base(name), os.FileMode(h.Mode), tr, buf); err != nil {
 				return err
+			}
+			if prefetch != nil && prefetch.done == nil && h.Size >= 16<<20 && h.Mode&0111 != 0 {
+				prefetch.start(root, name)
 			}
 			files++
 		default:
