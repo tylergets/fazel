@@ -79,3 +79,55 @@ the first edit rejects a corrupt release before retrying with the right one.
 FAZEL_BENCHMARK_BASELINE=/absolute/path/to/old/fazel nix develop -c go test \
   -run '^$' -bench '^BenchmarkFreshWorker$/Ruff' -benchtime=15x -count=1 -v ./integration
 ```
+
+## Starlark C++ and Protobuf archives
+
+The [C++ test](CONVERSION9_BENCHMARKS.md) loads a coverage script from
+`rules_cc`, but with coverage off no action reads it. The [descriptor
+build](DESCRIPTORS_BENCHMARKS.md) compiles one small source file from the
+Protobuf archive. On a cache hit neither worker needs to extract the
+archive. The descriptor worker verifies `file_concat/main.cc` if a compile
+miss actually needs it.
+
+| Workload | Revision | Wall (ms) | Analysis | Inputs | Execution |
+| --- | --- | ---: | ---: | ---: | ---: |
+| double-conversion | `6318e59` | 119.6 | 42.78 | 15.07 | 53.51 |
+| double-conversion | `e027d2a` | 79.16 | 6.614 | 14.12 | 50.71 |
+| OR-Tools descriptors | `fb86dcf` | 229.8 | 213.5 | 1.355 | 9.788 |
+| OR-Tools descriptors | `d2c096e` | 22.21 | 7.056 | 1.522 | 10.72 |
+
+Both changes reduced wall time in all 15 alternating pairs. Each C++ build
+restored 24 actions and matched 24 products. Each descriptor build restored
+55 actions and matched 55 products.
+
+## Pinned package downloads
+
+A worker restoring an npm package tree from the action cache no longer
+needs the tarball. The verified pin and mode replace the generated
+repository's analysis-only files. Excluding the 32-byte cache checksum,
+the Vitest analysis record shrank from 510,656 to 232,296 bytes and linked
+TypeScript from 2,724,031 to 236,455 bytes. With all tarballs already in
+the distdir, the main saving was in input verification.
+
+| Workload | Revision | Wall (ms) | Analysis | Inputs | Execution |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Vitest | `d2c096e` | 180.1 | 126.1 | 4.377 | 44.40 |
+| Vitest | `770827d` | 176.3 | 125.6 | 0.702 | 45.43 |
+| Linked TypeScript | `d2c096e` | 193.7 | 126.3 | 3.052 | 56.16 |
+| Linked TypeScript | `770827d` | 182.8 | 121.5 | 0.222 | 55.50 |
+
+Vitest finished faster in 11 of 15 pairs and linked TypeScript in 13 of 15.
+Each restored 149 or 20 actions and matched 819 or 323 products respectively.
+The [generator test](../integration/node_test.go) also removes the tarballs
+and checks that a source edit still works offline.
+
+These four comparisons used independently primed servers on a shared Linux
+host. The tables report stage and wall medians in milliseconds. All 120
+builds matched Bazel 9.3.3, evaluated no BUILD files and ran no actions.
+To reproduce a comparison, build the baseline revision separately, check
+out the second revision and select `rules_cc`, `Protobuf` or `rules_js`:
+
+```sh
+FAZEL_BENCHMARK_BASELINE=/absolute/path/to/old/fazel nix develop -c go test \
+  -run '^$' -bench '^BenchmarkFreshWorker$/rules_js' -benchtime=15x -count=1 -v ./integration
+```

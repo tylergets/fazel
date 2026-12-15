@@ -31,7 +31,7 @@ func httpRules(archive, file builtinFunc) starlark.StringDict {
 	}
 }
 
-// The input phase verifies the declared digest on every build, including graph hits.
+// Keep the digest in the recipe so a worker can verify the file when needed.
 func (r *resolver) httpFile(prefix string) builtinFunc {
 	return func(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 		var name, digest, integrity, single, canonical string

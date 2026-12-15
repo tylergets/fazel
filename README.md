@@ -100,6 +100,12 @@ All 22 objects, `libdouble-conversion.a` and `cctest` match Bazel. The binary
 passes all 84 tests. Switching back to the default link reuses all 22 objects.
 Editing `cached-powers.cc` reruns one compile, the archive and the link.
 
+The [Bazel 9 benchmark](benchmarks/CONVERSION9_BENCHMARKS.md) uses the same
+BUILD file with `rules_cc` 0.2.30. Its Starlark `cc_library` and `cc_test`
+implementations select the objects, archive and link inputs. All 24 products
+match Bazel 9.3.3 and all 84 tests pass. A fresh HTTP worker can rebuild the
+edit without the `rules_cc` archive because coverage is disabled.
+
 Flex 2.6.4 uses the Bazel Central Registry BUILD overlay and source patch.
 Nix pins `rules_cc` 0.0.14 in a standalone WORKSPACE for `//:flex_lib`.
 The 20 C objects and both libraries match Bazel. This target requests
@@ -221,8 +227,9 @@ runtime for `//architect/composer/concept_sdk:file_runtime_build`. A second
 `js_run_binary` expands `$(execpath :file_runtime_script_dist/file_runtime.js)`
 from its own `outs` and Vitest loads the generated module. The test compares
 829 products with Bazel 9, including the transitioned directory.
-A fresh HTTP worker restores 159 actions. Editing the generator input
-reruns only its copy and the generator.
+A fresh HTTP worker restores 159 actions with downloads disabled and all
+npm tarballs removed. Editing the generator input reruns only its copy and
+the generator.
 
 `TestPatchedVite` also loads `@npm//:vite/package_json.bzl` and patches
 Vite 7.3.8 through `npm_translate_lock`. The upstream `aspect_rules_ts`
@@ -434,6 +441,21 @@ cp -R "$MODULE_ORTOOLS_SRC" "$demo/ortools"
 chmod u+w "$demo/ortools"
 (cd "$demo/ortools" && "$fazel" build --stats //ortools/math_opt:rpc_cc_proto)
 (cd "$demo/ortools" && "$fazel" run //:roundtrip)
+```
+
+The [Bazel 9 descriptor benchmark](benchmarks/DESCRIPTORS_BENCHMARKS.md)
+uses Protobuf 36.2's `proto_library` and `proto_descriptor_set` rules.
+Nix derives BUILD declarations from the imports in all 49 OR-Tools schemas
+and two well-known types. The upstream toolchain selects the official
+Linux `protoc` and checks its version. `rules_cc` builds Protobuf's
+`file_concat` tool in the exec configuration. Both builds produce the same
+128,173-byte `ortools.pb`. Adding a GLPK field reruns three descriptor
+actions and the merge. Both tools reject an undeclared direct import.
+
+```sh
+cp -R "$ORTOOLS_DESCRIPTORS_SRC" "$demo/descriptors"
+chmod u+w "$demo/descriptors"
+(cd "$demo/descriptors" && USE_BAZEL_VERSION=9.3.3 "$fazel" build --stats //:ortools)
 ```
 
 The [GLOP example](https://github.com/google/or-tools/blob/v9.11/ortools/glop/samples/simple_glop_program.cc)
@@ -949,14 +971,17 @@ With this file in `docs/BUILD`, `fazel build //docs:manual` writes
 | `java_import` with upstream `ijar` for compilation and full runtime JARs, `java_plugin` with a processor class, `plugins` and `exported_plugins` | `generates_api` processors and full Starlark `JavaInfo` APIs |
 | `cc_library`, `cc_binary`, `cc_test` with Nix GCC; `include_prefix`, `strip_include_prefix`, `copts`, `--cxxopt`, `-c fastbuild`, `-c opt`, `-c dbg` | Custom C++ toolchains and full C++ rule attributes |
 | Package and target `features` and repeatable `--features` for `default_compile_flags`, `default_link_libs`, `no_copts_tokenization`, `random_seed`, `supports_start_end_lib` and `treat_warnings_as_errors`, including `alwayslink` archives | Arbitrary toolchain feature graphs |
-| Local GCC `cc_common.configure_features`, `is_enabled`, C/C++ compile and static archive command lines and environments, static `CcInfo` creation and merging, `rules_cc` 0.2.30 `cc_common.compile`, Starlark `cc_library` and statically linked `cc_binary` dependencies | Custom C++ toolchains, header modules, full `CcInfo` inspection and general `cc_common.link` |
-| `proto_library` descriptor sets, direct import checks, `import_prefix`, `strip_import_prefix` and `cc_proto_library` with Nix protobuf 21.12 or 27.5 | Other proto toolchains, Java/Python proto generation and Starlark `ProtoInfo` APIs |
+| Local GCC `cc_common.configure_features`, `is_enabled`, C/C++ compile and static archive command lines and environments, static `CcInfo` creation and merging, `rules_cc` 0.2.30 `cc_common.compile`, Starlark `cc_library` and statically linked `cc_binary` and `cc_test` targets | Custom C++ toolchains, header modules, full `CcInfo` inspection and general `cc_common.link` |
+| `proto_library` descriptor sets, direct import checks, `import_prefix`, `strip_import_prefix`, `cc_proto_library` with Nix protobuf 21.12 or 27.5, and Protobuf 36.2 Starlark descriptor generation and merging | Other proto toolchains, Java/Python proto generation and full `ProtoInfo` APIs |
 | `filegroup`, multi-output `genrule`, `tools`, `cmd_bash`, `$(location)`, `$(execpath)`, `$(rootpath)`, `$(rlocationpath)` | Windows command variants |
 | Shell rules, `test_suite`, `package_group` package patterns, cross-package `config_setting`, `select` and the default Linux exec transition | Nested package groups and other language rulesets |
 
 `test` runs independent tests concurrently up to `--jobs`. Each test has
 its own runfiles and temporary directory. For multiple tests, Fazel buffers
 logs on disk and prints them in target order, including failures.
+Starlark executables can return `RunEnvironmentInfo` or `testing.TestEnvironment`.
+Fazel reads inherited variables at launch, including on analysis hits.
+If a variable is unset, the provider's explicit value applies.
 
 `run` and `test` start programs in the workspace directory of a temporary
 runfiles tree. `run` also exposes sibling default outputs beside the launcher.
@@ -1053,10 +1078,9 @@ and applies them before the ordered, checksummed patches. It publishes
 verified trees under the local cache’s `repositories/` directory. On an HTTP
 analysis hit, a fresh worker skips pinned archives used only to load rules
 and toolchains. It checks their declarations and registry inputs, including
-patches and overlays. It still restores archives that supply action inputs
-or repository executables, or have override patches or commands. For
-`http_file` and `http_jar`, Fazel checks the SHA-256 of the input on every
-build. Both accept hex `sha256` or `sha256-…` integrity pins. `http_jar`
+patches and overlays. Repository executables and override patches or commands
+can still require the archive. `http_file` and `http_jar` accept hex
+`sha256` or `sha256-…` integrity pins. `http_jar`
 exposes the JAR as `//jar:file` and a Java import as `//jar:jar`. The default
 filename is `downloaded.jar`; set `downloaded_file_name` to change it.
 
@@ -1155,12 +1179,19 @@ Toolchains can expose thousands of optional files. For SDKs extracted by
 repository rules, Fazel hashes just the files needed by requested outputs,
 actions and runtime trees.
 
-If the only input from a pinned archive is a large executable, a fresh
+If the only input from a pinned archive is a regular file, a fresh
 worker can check action keys using the digest and mode in the analysis
-graph. Fazel unpacks and verifies the tool on the first action miss.
+graph. Fazel unpacks and verifies the file on the first action miss.
 Published links and runtime trees still get physical files. This cut
 [Ruff's fresh-worker median](benchmarks/FRESH_WORKER_BENCHMARKS.md#pinned-executable-archives)
 from 218.9 to 11.86 ms in 15 alternating pairs.
+
+When a generated repository supplies just one unmodified download to an
+action, Fazel can reuse its verified pin and mode. A fresh worker can
+restore cached npm packages without fetching their tarballs. On a miss,
+Fazel verifies the downloaded bytes before the action runs. Omitting
+analysis-only package declarations reduced the [linked TypeScript graph](benchmarks/FRESH_WORKER_BENCHMARKS.md#pinned-package-downloads)
+from 2,724,031 to 236,455 bytes.
 
 Single-file actions stream local cache hits of 64 KiB or more through
 reusable buffers. Cache writes and HTTP transfers use a 1 MiB streaming
@@ -1254,6 +1285,7 @@ nix develop -c go test -count=1 -v ./...          # Run tests with verbose outpu
 ./scripts/benchmark.sh 20                         # Regenerate benchmarks/BENCHMARKS.md
 ./scripts/benchmark.sh --upstream 3               # Upstream projects and generators
 ./scripts/benchmark.sh --conversion 3             # C++ archive links, HTTP restore and a source edit
+./scripts/benchmark.sh --conversion9 3            # Upstream rules_cc 0.2.30 cc_test with Bazel 9
 ./scripts/benchmark.sh --ccapi 3                  # rules_cc Starlark compile, archive and native link
 ./scripts/benchmark.sh --registry 3               # RE2 and glog with transitive dependencies
 ./scripts/benchmark.sh --logging 3                # glog and gflags only
@@ -1261,6 +1293,7 @@ nix develop -c go test -count=1 -v ./...          # Run tests with verbose outpu
 ./scripts/benchmark.sh --java 3                   # Java tutorial, toolchain and launcher
 ./scripts/benchmark.sh --starlark 3               # Bazel interpreter, JUnit and processor edits
 ./scripts/benchmark.sh --proto 3                  # OR-Tools descriptors, C++ and GLPK schema edit
+./scripts/benchmark.sh --descriptors 3            # Protobuf 36.2 Starlark rules and official protoc
 ./scripts/benchmark.sh --glop 3                   # OR-Tools GLOP solver and objective edit
 ./scripts/benchmark.sh --cpsat 3                  # OR-Tools CP-SAT solver and runner edit
 ./scripts/benchmark.sh --vitest 3                 # Linked Vitest, source and toolchain edits
@@ -1268,7 +1301,7 @@ nix develop -c go test -count=1 -v ./...          # Run tests with verbose outpu
 ./scripts/benchmark.sh --tar 3                    # Brotli sources via upstream tar.bzl and bsdtar
 ./scripts/benchmark.sh --typescript 3             # TypeScript 7 SDK, warm RSS and compiler change
 ./scripts/benchmark.sh --compiler-change 10       # Isolate the switch to 5.8.2, including CPU time
-./scripts/benchmark.sh --fresh-worker 10          # Empty disk cache, HTTP restore of tar and Vitest
+./scripts/benchmark.sh --fresh-worker 10          # HTTP restores: tar, Vitest, C++, Ruff and Protobuf
 ./scripts/benchmark.sh --bazel-env 4              # Node SDK, formatter and upstream bazel_env launchers
 ./scripts/benchmark.sh --npm 3                    # Imports, lockfile translation, linking and TypeScript
 ./scripts/benchmark.sh --transitions 3            # C++ variants, wrapped test and split transitions
