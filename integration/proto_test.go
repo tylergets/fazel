@@ -10,6 +10,50 @@ import (
 )
 
 var protoProject = project{"OR-Tools 9.11 protobuf", "MODULE_ORTOOLS_SRC", protoTargets(), 292}
+var descriptorProject = project{"OR-Tools 9.11 + Protobuf 36.2", "ORTOOLS_DESCRIPTORS_SRC", []string{"//:ortools"}, 55}
+
+func TestProtoDescriptors(t *testing.T) {
+	s := setup(t)
+	t.Setenv("USE_BAZEL_VERSION", "9.3.3")
+	p := descriptorProject
+	oracle := p.checkout(t)
+	bazel := os.Getenv("BAZEL_9")
+	args := bazel9Args(t.TempDir(), "build", "--jobs=8", "--shell_executable="+os.Getenv("EXAMPLES_SHELL"), "//:ortools")
+	build := func() map[string]fingerprint {
+		t.Helper()
+		run(t, oracle, bazel, args...)
+		return p.products(t, filepath.Join(oracle, "bazel-bin"))
+	}
+	want := build()
+	p.targets = p.buildArgs()
+	dir, local, _ := s.checkProjectCaches(t, p, want)
+	editProto(t, oracle)
+	editProto(t, dir)
+	edited := build()
+	if edited["ortools.pb"] == want["ortools.pb"] {
+		t.Fatal("GLPK field did not reach the merged descriptor set")
+	}
+	// GLPK, parameters and RPC use the edited schema. The merge consumes
+	// the new descriptor; the exec-configured C++ tool is unchanged.
+	if st := s.build(t, dir, local, p.targets...); !st.Hit || st.Executed != 4 || st.Restored != 51 {
+		t.Fatalf("fresh worker schema edit: %+v", st)
+	}
+	compareProducts(t, edited, p.products(t, filepath.Join(dir, "fazel-bin")))
+
+	// rpc.proto can see GLPK transitively but has no direct edge to it.
+	for _, tool := range []struct {
+		dir, binary string
+		args        []string
+	}{{oracle, bazel, args}, {dir, s.binary, append([]string{"build", "--cache-dir=" + local}, p.targets...)}} {
+		editArchiveSource(t, filepath.Join(tool.dir, "ortools/math_opt/rpc.proto"), `import "ortools/math_opt/parameters.proto";`,
+			"import \"ortools/math_opt/solvers/glpk.proto\";\nimport \"ortools/math_opt/parameters.proto\";")
+		cmd := exec.CommandContext(t.Context(), tool.binary, tool.args...)
+		cmd.Dir = tool.dir
+		if out, err := cmd.CombinedOutput(); err == nil || !bytes.Contains(out, []byte("glpk.proto is imported, but")) {
+			t.Fatalf("%s: expected strict import failure, got %v: %s", tool.binary, err, out)
+		}
+	}
+}
 
 // Each of the 48 upstream libraries has a corresponding C++ wrapper.
 // Request both: C++ generation alone doesn't build descriptor sets.
@@ -58,6 +102,27 @@ func editProto(t testing.TB, dir string) {
 	if err := os.WriteFile(file, data, 0644); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func BenchmarkDescriptors(b *testing.B) {
+	benchmarkProjects(b, []project{descriptorProject}, `- Reproduce with `+"`./scripts/benchmark.sh --descriptors 3`"+`. Nix copies all 49
+  OR-Tools 9.11 schemas and two well-known types from the protoc 36.2 ZIP.
+  It generates Bazel 9 declarations from the import edges. The original
+  OR-Tools BUILD files run separately in the [Bazel 7 suite](PROTO_BENCHMARKS.md).
+- The upstream proto_library and proto_descriptor_set rules select protoc,
+  validate its version and compile the C++ file_concat tool in exec mode.
+  Comparison includes 51 descriptors, the merged ortools.pb, the validation
+  output and both the object and binary for file_concat.
+- Cold starts with empty action caches. Same checkout and the source edit
+  reuse that workspace. Fresh checkout reuses the disk cache. Fresh worker
+  has an empty local cache and a separately seeded loopback HTTP cache.
+  Both tools restore all 55 actions. Adding a field to GlpkParametersProto
+  reruns GLPK, parameters, RPC and the final merge.
+- Both use eight jobs and offline dependencies. Bazel runs in batch mode
+  with local execution, a pre-extracted installation and a Nix shell with
+  grep for the compiler version check. Tool order alternates by round.
+  Checkout creation and product comparisons are untimed.
+`)
 }
 
 func BenchmarkProto(b *testing.B) {

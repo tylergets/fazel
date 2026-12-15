@@ -12,21 +12,56 @@ import (
 	"go.starlark.net/starlarkstruct"
 )
 
+type ruleFragments struct {
+	cpp, platform, coverage, proto bool
+}
+
+// Without --protocopt or suffix overrides these values are identical in
+// every configuration. Starlark receives immutable lists, not tuples.
+var protoFragment = func() starlark.Value {
+	f := record("proto", starlark.StringDict{
+		"experimental_protoc_opts":         starlark.NewList(nil),
+		"cc_proto_library_header_suffixes": stringList{".pb.h"}.list(),
+		"cc_proto_library_source_suffixes": stringList{".pb.cc"}.list(),
+	})
+	f.Freeze()
+	return f
+}()
+
+func parseFragments(names stringList) (ruleFragments, bool) {
+	var f ruleFragments
+	for _, name := range names {
+		switch name {
+		case "cpp":
+			f.cpp = true
+		case "platform":
+			f.platform = true
+		case "coverage":
+			f.coverage = true
+		case "proto":
+			f.proto = true
+		default:
+			return ruleFragments{}, false
+		}
+	}
+	return f, true
+}
+
 // Provider-only libraries usually access just ctx.attr and ctx.files. Bind
 // the action methods only when an implementation actually uses ctx.actions.
 type ruleContext struct {
-	rule                    *starlarkstruct.Struct // underlying rule for an aspect
-	cpp, platform, coverage bool
-	features                featureRequests
-	split                   *starlarkstruct.Struct
-	setting                 starlark.Value
-	actions                 *ruleActions
-	methods                 starlark.Value
-	attr, file, executable  *starlarkstruct.Struct
-	outputs                 *ruleOutputs
-	files                   fileAttributes
-	locations               map[label][]locationSource
-	toolchains              starlark.Value
+	rule                   *starlarkstruct.Struct // underlying rule for an aspect
+	fragments              ruleFragments
+	features               featureRequests
+	split                  *starlarkstruct.Struct
+	setting                starlark.Value
+	actions                *ruleActions
+	methods                starlark.Value
+	attr, file, executable *starlarkstruct.Struct
+	outputs                *ruleOutputs
+	files                  fileAttributes
+	locations              map[label][]locationSource
+	toolchains             starlark.Value
 }
 
 func (*ruleContext) Type() string          { return "ctx" }
@@ -53,13 +88,16 @@ func (c *ruleContext) Attr(name string) (starlark.Value, error) {
 	case "fragments":
 		a := c.actions.analyzer
 		fragments := starlark.StringDict{}
-		if c.cpp {
+		if c.fragments.cpp {
 			fragments["cpp"] = a.cppFragment()
 		}
-		if c.coverage {
+		if c.fragments.coverage {
 			fragments["coverage"] = record("coverage", starlark.StringDict{"output_generator": starlark.None})
 		}
-		if c.platform {
+		if c.fragments.proto {
+			fragments["proto"] = protoFragment
+		}
+		if c.fragments.platform {
 			var target starlark.Value = labelValue{hostPlatform}
 			if platforms, ok := a.settings[platformsOption].(*starlark.List); ok && platforms.Len() != 0 {
 				target = platforms.Index(0)

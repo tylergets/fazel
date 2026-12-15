@@ -1,4 +1,4 @@
-{ pkgs, ortools }:
+{ pkgs, ortools, protoc36 }:
 let
   # Bind Bazel's default @com_google_protobuf labels to one Nix build of
   # protoc, its matching schemas, headers and C++ runtime.
@@ -46,6 +46,36 @@ let
   '';
 in rec {
   toolchain = mkToolchain pkgs.protobuf_21 false;
+  # OR-Tools 9.11 uses older native proto rules. Derive the Bazel 9
+  # declarations from the imports, including the service without a target.
+  # Both builders load the actual compiler toolchain from Protobuf's module.
+  descriptors = pkgs.runCommand "ortools-descriptors-9.11" {} ''
+    mkdir "$out"
+    cd ${ortools}
+    find ortools -name '*.proto' | tar -cT - | tar -xC "$out"
+    cd "$out"
+    cp ${./cc9/MODULE.bazel} MODULE.bazel
+    mkdir -p google/protobuf
+    ${pkgs.unzip}/bin/unzip -qj ${protoc36.path} include/google/protobuf/{duration,wrappers}.proto -d google/protobuf
+    ${pkgs.python3}/bin/python3 - <<'PY' > BUILD
+    import re
+    from pathlib import Path
+
+    def label(src):
+        return src.replace("/", "_").removesuffix(".proto") + "_proto"
+
+    print('load("@protobuf//bazel:proto_library.bzl", "proto_library")')
+    print('load("@protobuf//bazel:proto_descriptor_set.bzl", "proto_descriptor_set")')
+    roots = []
+    for path in sorted(Path(".").rglob("*.proto")):
+        src = str(path)
+        deps = [label(dep) for dep in re.findall(r'^import "([^"]+)";', path.read_text(), re.M)]
+        print(f'proto_library(name={label(src)!r}, srcs=[{src!r}], deps={deps!r})')
+        if src.startswith("ortools/"):
+            roots.append(label(src))
+    print(f'proto_descriptor_set(name="ortools", deps={roots!r})')
+    PY
+  '';
   # OR-Tools' text-format error collector uses the newer RecordError API.
   glopToolchain = mkToolchain pkgs.protobuf_27 true;
   glop = pkgs.runCommand "ortools-glop-9.11" {} ''

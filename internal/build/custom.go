@@ -16,22 +16,22 @@ import (
 // Keep rule implementation functions in analysis only. The reusable graph
 // contains ordinary actions with fully resolved, workspace-relative paths.
 type customRule struct {
-	cpp, platform, coverage bool
-	features                featureRequests
-	class                   string
-	defPkg                  string
-	cfg                     *transition
-	incoming                starlark.StringDict
-	setting                 starlark.Value
-	toolchains              toolchainRequirements
-	groups                  execGroups
-	provides                *starlark.List
-	impl                    starlark.Callable
-	values                  starlark.StringDict
-	files                   fileAttributes
-	inputs                  map[string]inputAttr
-	outputs                 map[string][]string
-	deferred                []pendingAttr
+	fragments  ruleFragments
+	features   featureRequests
+	class      string
+	defPkg     string
+	cfg        *transition
+	incoming   starlark.StringDict
+	setting    starlark.Value
+	toolchains toolchainRequirements
+	groups     execGroups
+	provides   *starlark.List
+	impl       starlark.Callable
+	values     starlark.StringDict
+	files      fileAttributes
+	inputs     map[string]inputAttr
+	outputs    map[string][]string
+	deferred   []pendingAttr
 }
 
 type pendingAttr struct {
@@ -570,6 +570,7 @@ func (p *loader) defineRule(thread *starlark.Thread, _ *starlark.Builtin, args s
 	// The common toolchains attribute exposes configured provider targets
 	// on ctx.attr, separate from toolchain types declared by rule().
 	_, declaresTools, _ := attrs.Get(starlark.String("toolchains"))
+	requested, supported := parseFragments(fragments)
 	ruleFn := starlark.NewBuiltin(impl.Name(), func(thread *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 		if len(args) != 0 {
 			return nil, fmt.Errorf("rules require named arguments")
@@ -657,19 +658,11 @@ func (p *loader) defineRule(thread *starlark.Thread, _ *starlark.Builtin, args s
 		}
 		// A toolchain registration package may also declare unrelated
 		// validation targets. Only requested targets need their fragments.
-		for _, fragment := range fragments {
-			switch fragment {
-			case "cpp":
-				c.cpp = true
-			case "coverage":
-				c.coverage = true
-			case "platform":
-				c.platform = true
-			default:
-				r.selectErr = fmt.Errorf("unsupported rule fragments %v", fragments)
-				return starlark.None, p.add(r.name, r)
-			}
+		if !supported {
+			r.selectErr = fmt.Errorf("unsupported rule fragments %v", fragments)
+			return starlark.None, p.add(r.name, r)
 		}
+		c.fragments = requested
 		if r.executable {
 			c.values["testonly"] = starlark.Bool(test || testonly != nil && bool(testonly.Truth()))
 		}
@@ -1259,7 +1252,7 @@ func (a *analyzer) configureContext(l label, r *rule, ctx *ruleContext) ([]label
 func (a *analyzer) resolveCustom(l label, r *rule) (target, error) {
 	c := r.custom
 	ctx := &ruleContext{
-		cpp: c.cpp, platform: c.platform, coverage: c.coverage, features: a.featureRequests(l.pkg, c.features),
+		fragments: c.fragments, features: a.featureRequests(l.pkg, c.features),
 		actions: &ruleActions{analyzer: a, owner: l},
 	}
 	dataLabels, err := a.configureContext(l, r, ctx)

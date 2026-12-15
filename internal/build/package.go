@@ -306,7 +306,10 @@ func (a *analyzer) newLoader(pkg string) *loader {
 		}
 		return starlark.NewBuiltin("subrule", unsupportedBuiltin), nil
 	})
-	env["proto_common_do_not_use"] = record("proto_common", starlark.StringDict{"ProtoLangToolchainInfo": &provider{key: "ProtoLangToolchainInfo"}})
+	env["proto_common_do_not_use"] = record("proto_common", starlark.StringDict{
+		"ProtoLangToolchainInfo":                         &provider{key: "ProtoLangToolchainInfo"},
+		"INCOMPATIBLE_ENABLE_PROTO_TOOLCHAIN_RESOLUTION": starlark.Bool(strings.HasPrefix(a.bazelVersion, "9.")),
+	})
 	env["java_common"] = record("java_common", starlark.StringDict{
 		"JavaRuntimeInfo": &provider{key: "JavaRuntimeInfo"},
 		"internal_DO_NOT_USE": constantBuiltin("internal_DO_NOT_USE", record("java_internal", starlark.StringDict{
@@ -1110,8 +1113,12 @@ func (p *loader) builtin(thread *starlark.Thread, fn *starlark.Builtin, args sta
 					match = match && value == "gcc"
 				case "compilation_mode":
 					match = match && value == p.a.opts.Mode
-				case "stamp":
+				case "stamp", "experimental_proto_descriptor_sets_include_source_info":
 					match = match && (value == "0" || value == "false")
+				case "strict_proto_deps":
+					match = match && value == "error"
+				case "strict_public_imports":
+					match = match && value == "off"
 				case "enable_runfiles":
 					match = match && value == "auto"
 				case "define":

@@ -90,8 +90,11 @@
         inherit pkgs download vitestSDK;
         rulesJS = (moduleArchive "aspect_rules_js/3.6.1").path;
       };
+      protoc36 = download "https://github.com/protocolbuffers/protobuf/releases/download/v36.2/protoc-36.2-linux-x86_64.zip"
+        "sha256-Eh9sev4dTQ4+pqq5QyA4WZJQE0y/RHTLEWfSx97NQng=";
       distdir = pkgs.linkFarm "bazel-distdir" ([
         javaArchive
+        protoc36
         (download "https://github.com/google/google-java-format/releases/download/v1.17.0/google-java-format-1.17.0-all-deps.jar"
           "sha256-MwaLu9zhCZmC7BFx9eICiY6zXykZz0hhQeQ5/G46QgM=")
         # rules_lint brings in rules_buf, whose registration downloads
@@ -226,7 +229,7 @@
         export PATH=${toolPath}
         exec ${pkgs.bash}/bin/bash "$@"
       '';
-      proto = import ./integration/proto.nix { inherit pkgs ortools; };
+      proto = import ./integration/proto.nix { inherit pkgs ortools protoc36; };
       env = {
         CGO_ENABLED = "0";
         BAZEL_SH = "${pkgs.bash}/bin/bash";
@@ -245,6 +248,7 @@
         FAZEL_PROTOBUF = proto.toolchain;
         FAZEL_PROTOBUF_27 = proto.glopToolchain;
         MODULE_ORTOOLS_SRC = proto.workspace;
+        ORTOOLS_DESCRIPTORS_SRC = proto.descriptors;
         MODULE_GLOP_SRC = proto.glop;
         MODULE_CPSAT_SRC = proto.cpsat;
         MODULE_JS_SRC = import ./integration/js.nix { inherit pkgs; };

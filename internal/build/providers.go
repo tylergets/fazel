@@ -127,7 +127,8 @@ func (t target) hasProviders(required, advertised *starlark.List) (bool, error) 
 type aspect struct {
 	key, defPkg        string
 	impl               starlark.Callable
-	attrs, fragments   stringList
+	attrs              stringList
+	fragments          ruleFragments
 	defaults           []pendingAttr
 	toolchains         toolchainRequirements
 	groups             execGroups
@@ -169,12 +170,13 @@ func (d *aspect) Freeze() {
 
 func (p *loader) defineAspect(thread *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 	def := &aspect{defPkg: p.definingPackage(thread)}
+	var fragments stringList
 	var propagated starlark.Value
 	var fields *starlark.Dict
 	var requires *starlark.List
 	var doc string
 	if err := starlark.UnpackArgs("aspect", args, kwargs, "implementation", &def.impl, "attr_aspects?", &def.attrs, "doc?", &doc,
-		"fragments?", &def.fragments, "toolchains_aspects?", &propagated, "exec_groups?", &def.groups,
+		"fragments?", &fragments, "toolchains_aspects?", &propagated, "exec_groups?", &def.groups,
 		"required_aspect_providers?", &def.aspectProviders, "requires?", &requires,
 		"attrs?", &fields, "required_providers?", &def.required, "provides?", &def.provides, "toolchains?", &def.toolchains); err != nil {
 		return nil, err
@@ -205,11 +207,13 @@ func (p *loader) defineAspect(thread *starlark.Thread, _ *starlark.Builtin, args
 		}
 	}
 	def.tools, _ = propagated.(starlark.Callable)
+	var supported bool
+	def.fragments, supported = parseFragments(fragments)
 	// Unsupported options only matter on targets satisfying required_providers.
 	switch {
 	case def.tools == nil && propagated != nil && bool(propagated.Truth()):
 		def.unsupported = "toolchains_aspects"
-	case slices.ContainsFunc(def.fragments, func(s string) bool { return s != "cpp" && s != "platform" && s != "coverage" }):
+	case !supported:
 		def.unsupported = "fragments"
 	}
 	return def, nil
@@ -688,8 +692,7 @@ func (a *analyzer) aspectProviders(l label, child target, scope aspectScope) (*a
 	actions := ruleActions{analyzer: a, owner: l}
 	ctx := &ruleContext{
 		rule: underlying, actions: &actions,
-		cpp: slices.Contains(def.fragments, "cpp"), platform: slices.Contains(def.fragments, "platform"),
-		coverage: slices.Contains(def.fragments, "coverage"),
+		fragments: def.fragments,
 	}
 	// ctx.rule holds the visited target; ctx.attr and ctx.toolchains belong
 	// to the aspect and resolve relative to the aspect's defining package.

@@ -109,7 +109,7 @@ func (p project) usesPython() bool {
 }
 
 func (p project) compareExec() bool {
-	return p.usesPython() || p.src == flatbuffersProject.src || p.src == variablesProject.src || p.src == filtersProject.src || p.src == "EXEC_FIXTURE" || p.src == "SHELLCHECK_SRC" || p.name == javaToolProject.name || p.src == starlarkProject.src
+	return p.usesPython() || p.src == descriptorProject.src || p.src == flatbuffersProject.src || p.src == variablesProject.src || p.src == filtersProject.src || p.src == "EXEC_FIXTURE" || p.src == "SHELLCHECK_SRC" || p.name == javaToolProject.name || p.src == starlarkProject.src
 }
 
 func (p project) usesJava() bool {
@@ -155,7 +155,7 @@ func (p project) buildArgs() []string {
 	if p.src == modernConversionProject.src {
 		return append([]string{"--jobs=8", "--repository_disable_download", "--features=-supports_start_end_lib"}, p.targets...)
 	}
-	if p.src == ccAPIProject.src || p.usesVenv() {
+	if p.src == ccAPIProject.src || p.src == descriptorProject.src || p.usesVenv() {
 		return append([]string{"--jobs=8", "--repository_disable_download"}, p.targets...)
 	}
 	if p.src == conversionProject.src {
@@ -1522,8 +1522,9 @@ func BenchmarkExec(b *testing.B) {
 func benchmarkProjects(b *testing.B, projects []project, scope string) {
 	s := setup(b)
 	bazel, version := "bazel", "7.6.0"
+	descriptors := projects[0].src == descriptorProject.src
 	modernCC := projects[0].src == modernConversionProject.src
-	modern := modernCC || projects[0].src == vitestProject.src || projects[0].src == npmProject.src || projects[0].name == tarProject.name || projects[0].usesVenv()
+	modern := descriptors || modernCC || projects[0].src == vitestProject.src || projects[0].src == npmProject.src || projects[0].name == tarProject.name || projects[0].usesVenv()
 	if modern {
 		bazel, version = os.Getenv("BAZEL_9"), "9.3.3"
 	}
@@ -1553,6 +1554,8 @@ func benchmarkProjects(b *testing.B, projects []project, scope string) {
 		switch projects[0].src {
 		case conversionProject.src, modernConversionProject.src:
 			editSource, checkArchive, changedProduct = editConversion, checkConversion, "cctest"
+		case descriptorProject.src:
+			editSource, changedProduct, rerun = editProto, "ortools.pb", 4
 		case ccAPIProject.src:
 			editSource, changedProduct = editCCAPI, "examples/my_c_archive/main"
 			checkArchive = func(t testing.TB, bin string) { run(t, bin, filepath.Join(bin, changedProduct)) }
@@ -1568,6 +1571,8 @@ func benchmarkProjects(b *testing.B, projects []project, scope string) {
 	modernArgs := func(p project, flags ...string) []string {
 		if modernCC {
 			flags = append(flags, "--dynamic_mode=off", "--features=-supports_start_end_lib")
+		} else if descriptors {
+			flags = append(flags, "--shell_executable="+os.Getenv("EXAMPLES_SHELL"))
 		}
 		return append(bazel9Args(install, "build", flags...), p.targets...)
 	}
@@ -1582,10 +1587,12 @@ func benchmarkProjects(b *testing.B, projects []project, scope string) {
 	if editSource != nil {
 		p := projects[0]
 		same := "1 process: 1 internal"
-		if modernCC {
-			same = "28 action cache hit" // 24 build actions plus Bazel's runfiles and response files
-		} else if modern {
-			same = fmt.Sprintf("%d action cache hit", p.actions())
+		if modern {
+			count := p.actions()
+			if modernCC || descriptors {
+				count += 4 // Bazel also counts runfiles and response files for the C++ binary.
+			}
+			same = fmt.Sprintf("%d action cache hit", count)
 		}
 		tiers = []buildTier{
 			{name: "Cold", reanalyze: true, summary: fmt.Sprintf("%d local", cacheableActions)},
@@ -1678,7 +1685,7 @@ func benchmarkProjects(b *testing.B, projects []project, scope string) {
 						} else if modern {
 							args = modernArgs(p, "--remote_download_outputs=all", "--disk_cache="+bazelCache+"/actions",
 								"--repository_cache="+bazelCache+"/repos", "--profile="+profile)
-							if p.usesVenv() || modernCC {
+							if editSource != nil {
 								args = append(args, "--jobs=8", "--repo_contents_cache="+bazelCache+"/contents")
 							}
 						} else {
@@ -1788,6 +1795,10 @@ func benchmarkProjects(b *testing.B, projects []project, scope string) {
 			title = "Starlark compilation and archive linking with rules_cc 0.0.14"
 		}
 		workspace = "builds the upstream " + projects[0].targets[0] + " target"
+	} else if descriptors {
+		title = "OR-Tools schema generation with Protobuf 36.2 and Bazel 9"
+		inputs = "Both tools use Protobuf's Starlark rules and prebuilt protoc toolchain."
+		workspace = "builds the same descriptor set"
 	} else if projects[0].src == ruffProject.src {
 		workspace = "checks the same Python library"
 	} else if editSource != nil {
