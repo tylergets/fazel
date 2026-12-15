@@ -2,11 +2,14 @@ package integration_test
 
 import (
 	"bytes"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"fazel/internal/cache"
 )
 
 var protoProject = project{"OR-Tools 9.11 protobuf", "MODULE_ORTOOLS_SRC", protoTargets(), 292}
@@ -26,7 +29,8 @@ func TestProtoDescriptors(t *testing.T) {
 	}
 	want := build()
 	p.targets = p.buildArgs()
-	dir, local, _ := s.checkProjectCaches(t, p, want)
+	_, _, primed := s.checkProjectCaches(t, p, want)
+	dir, local := p.checkout(t), t.TempDir()
 	editProto(t, oracle)
 	editProto(t, dir)
 	edited := build()
@@ -35,9 +39,15 @@ func TestProtoDescriptors(t *testing.T) {
 	}
 	// GLPK, parameters and RPC use the edited schema. The merge consumes
 	// the new descriptor; the exec-configured C++ tool is unchanged.
-	if st := s.build(t, dir, local, p.targets...); !st.Hit || st.Executed != 4 || st.Restored != 51 {
-		t.Fatalf("fresh worker schema edit: %+v", st)
-	}
+	t.Run("edit without protobuf source archive", func(t *testing.T) {
+		omitDistFiles(t, "protobuf-", ".bazel.tar.gz")
+		remote := httptest.NewServer(cache.Store{Dir: primed}.Handler())
+		defer remote.Close()
+		st := s.build(t, dir, local, append([]string{"--remote-cache=" + remote.URL}, p.targets...)...)
+		if !st.Hit || st.Evaluations != 0 || st.Executed != 4 || st.Restored != 51 {
+			t.Fatalf("fresh worker schema edit: %+v", st)
+		}
+	})
 	compareProducts(t, edited, p.products(t, filepath.Join(dir, "fazel-bin")))
 
 	// rpc.proto can see GLPK transitively but has no direct edge to it.

@@ -25,16 +25,16 @@ type repository struct {
 	Root             string              `json:",omitempty"`
 	Archive          *archiveSource      `json:",omitempty"`
 	TarZstd          string              `json:",omitempty"` // optional transport, not part of the recipe
-	Tool             *archiveTool        `json:",omitempty"`
+	Deferred         *archiveInput       `json:",omitempty"`
 	Generated        map[string]repoFile `json:",omitempty"`
 	localRoot        string              // local to this cache, never serialized
 	Build            map[string]string   `json:",omitempty"`
 	Download, SHA256 string              `json:",omitempty"`
 }
 
-// A fresh worker can compute action keys for a pinned tool without
-// downloading or extracting it. A miss still stages the verified bytes.
-type archiveTool struct {
+// A fresh worker can compute action keys for a pinned archive member
+// without extracting it. A miss still stages the verified bytes.
+type archiveInput struct {
 	Path, Digest string
 	Mode         os.FileMode
 	unpack       func() error
@@ -119,13 +119,13 @@ func (repos repositories) restore(c repositoryCache) error {
 		if src := repo.Archive; src != nil {
 			if repo.archiveReady(c.store.Dir) {
 				// Revalidate the actual file on an existing worker.
-				repo.Tool = nil
+				repo.Deferred = nil
 				continue
 			}
-			if repo.Tool != nil {
+			if repo.Deferred != nil {
 				// archiveReady has fixed localRoot. Parallel consumers may
 				// need the same tool, including in separate execution trees.
-				repo.Tool.unpack = sync.OnceValue(func() error { return repo.extractArchive(c) })
+				repo.Deferred.unpack = sync.OnceValue(func() error { return repo.extractArchive(c) })
 				continue
 			}
 			// Start the largest archives first so other workers can finish
@@ -257,11 +257,11 @@ func (g *graph) finishRepositories(c repositoryCache, requested []string) error 
 		delete(g.Repositories, name)
 	}
 	if len(single) != 0 {
-		if err := g.recordArchiveTools(c, single, requested); err != nil {
+		if err := g.recordArchiveInputs(c, single, requested); err != nil {
 			return err
 		}
 		for repo := range single {
-			if g.Repositories[repo].Tool != nil {
+			if g.Repositories[repo].Deferred != nil {
 				ephemeral[repo] = true
 			}
 		}
@@ -280,9 +280,10 @@ func (g *graph) finishRepositories(c repositoryCache, requested []string) error 
 	return nil
 }
 
-// Only defer an archive with one large executable input. Published links,
-// top-level files and runfiles can require a physical path even on a hit.
-func (g *graph) recordArchiveTools(c repositoryCache, single map[string]string, requested []string) error {
+// Even a tiny source can be the only input from a large archive, e.g.
+// Protobuf's file_concat/main.cc. Published links, top-level files and
+// runfiles can require a physical path even on a hit.
+func (g *graph) recordArchiveInputs(c repositoryCache, single map[string]string, requested []string) error {
 	keep := func(files []string) {
 		for _, file := range files {
 			repo, _ := splitRepository(file)
@@ -299,23 +300,23 @@ func (g *graph) recordArchiveTools(c repositoryCache, single map[string]string, 
 			keep(act.Inputs)
 		}
 	}
-	tools := slices.Collect(maps.Keys(single))
-	return parallelInputs(len(tools), min(c.jobs, 8), func(i int) error {
-		repo := tools[i]
+	repos := slices.Collect(maps.Keys(single))
+	return parallelInputs(len(repos), min(c.jobs, 8), func(i int) error {
+		repo := repos[i]
 		name := single[repo]
 		filename := g.Repositories.sourcePath(name)
 		info, err := os.Stat(filename)
 		if err != nil {
 			return err
 		}
-		if !info.Mode().IsRegular() || info.Mode()&0111 == 0 || info.Size() <= smallSource {
+		if !info.Mode().IsRegular() {
 			return nil
 		}
 		digest, err := fileDigest(filename, info, c.store.Dir)
 		if err != nil {
 			return err
 		}
-		g.Repositories[repo].Tool = &archiveTool{Path: name, Digest: digest, Mode: 0444 | info.Mode()&0111}
+		g.Repositories[repo].Deferred = &archiveInput{Path: name, Digest: digest, Mode: 0444 | info.Mode()&0111}
 		return nil
 	})
 }

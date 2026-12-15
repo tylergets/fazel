@@ -16,7 +16,7 @@ import (
 func BenchmarkFreshWorker(b *testing.B) {
 	s := setup(b)
 	b.Setenv("USE_BAZEL_VERSION", "9.3.3")
-	for _, p := range []project{tarProject, vitestProject, conversionProject, ruffProject, modernConversionProject} {
+	for _, p := range []project{tarProject, vitestProject, conversionProject, ruffProject, modernConversionProject, descriptorProject} {
 		b.Run(p.name, func(b *testing.B) {
 			oracle := p.checkout(b)
 			args := append([]string{"--jobs=8", "--repository_disable_download"}, p.targets...)
@@ -24,11 +24,16 @@ func BenchmarkFreshWorker(b *testing.B) {
 				b.Setenv("USE_BAZEL_VERSION", "7.6.0")
 				run(b, oracle, "bazel", bazelArgs(b.TempDir(), true, p.bazelTargets()...)...)
 				args = p.buildArgs()
-			} else if p.src == modernConversionProject.src {
-				args = p.buildArgs()
-				run(b, oracle, os.Getenv("BAZEL_9"), bazel9Args(b.TempDir(), "build", append([]string{"--dynamic_mode=off"}, args...)...)...)
 			} else {
-				run(b, oracle, os.Getenv("BAZEL_9"), bazel9Args(b.TempDir(), "build", p.targets...)...)
+				flags := []string{"--jobs=8"}
+				switch p.src {
+				case modernConversionProject.src:
+					args = p.buildArgs()
+					flags = append(flags, "--dynamic_mode=off", "--features=-supports_start_end_lib")
+				case descriptorProject.src:
+					flags = append(flags, "--shell_executable="+os.Getenv("EXAMPLES_SHELL"))
+				}
+				run(b, oracle, os.Getenv("BAZEL_9"), bazel9Args(b.TempDir(), "build", append(flags, p.targets...)...)...)
 			}
 			want := p.products(b, filepath.Join(oracle, "bazel-bin"))
 			type client struct {

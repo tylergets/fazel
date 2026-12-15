@@ -78,11 +78,11 @@ func (e *executor) readSource(in *artifact, name string, retained *atomic.Int64)
 	}
 	repo, rel := splitRepository(name)
 	r := e.repos[repo]
-	if r != nil && r.Tool != nil {
-		if r.Tool.Path != name {
-			return fmt.Errorf("unexpected input %s in deferred tool archive", name)
+	if r != nil && r.Deferred != nil {
+		if r.Deferred.Path != name {
+			return fmt.Errorf("unexpected input %s in deferred archive", name)
 		}
-		in.digest, in.mode = r.Tool.Digest, r.Tool.Mode
+		in.digest, in.mode = r.Deferred.Digest, r.Deferred.Mode
 		return nil
 	}
 	if r != nil && r.Generated != nil {
