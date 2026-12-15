@@ -230,37 +230,48 @@ func (a *analyzer) repoMapping(l label, files *ruleRunfiles) (string, error) {
 			candidates[name] = true
 		}
 	}
-	type mapping struct{ from, alias, dest string }
-	var rows []mapping
-	for from := range sources {
-		for alias, imp := range r.imports[from] {
-			if alias == "" || imp.ext != nil && !candidates[imp.name] {
-				continue
-			}
-			dest := imp.name
-			if imp.ext != nil || imp.rootAlias != "" {
-				dest, err = r.resolveName(from, alias, true)
-				if err != nil {
-					return "", err
-				}
-			}
-			if !repos[dest] {
-				continue
-			}
-			if dest == "" {
-				dest = "_main"
-			}
-			rows = append(rows, mapping{from, alias, dest})
-		}
-	}
+	type mapping struct{ alias, dest string }
+	relevant := make(map[*repoScope][]mapping)
+	var out strings.Builder
 	// Sort fields before serialization: "support+" precedes
 	// "support++ext+repo" even though '+' sorts before ','.
-	slices.SortFunc(rows, func(x, y mapping) int {
-		return cmp.Or(cmp.Compare(x.from, y.from), cmp.Compare(x.alias, y.alias))
-	})
-	var out strings.Builder
-	for _, row := range rows {
-		out.WriteString(row.from + "," + row.alias + "," + row.dest + "\n")
+	for _, from := range slices.Sorted(maps.Keys(sources)) {
+		scope := r.scopes[from]
+		if scope == nil {
+			continue
+		}
+		rows, cached := relevant[scope]
+		if !cached {
+			for alias, imp := range scope.entries {
+				if alias == "" || imp.ext != nil && !candidates[imp.name] {
+					continue
+				}
+				dest := imp.name
+				if imp.ext != nil || imp.rootAlias != "" {
+					dest, err = r.resolveName(from, alias, true)
+					if err != nil {
+						return "", err
+					}
+				}
+				if !repos[dest] {
+					continue
+				}
+				if dest == "" {
+					dest = "_main"
+				}
+				rows = append(rows, mapping{alias, dest})
+			}
+			slices.SortFunc(rows, func(x, y mapping) int { return cmp.Compare(x.alias, y.alias) })
+			relevant[scope] = rows
+		}
+		for _, row := range rows {
+			out.WriteString(from)
+			out.WriteByte(',')
+			out.WriteString(row.alias)
+			out.WriteByte(',')
+			out.WriteString(row.dest)
+			out.WriteByte('\n')
+		}
 	}
 	return out.String(), nil
 }

@@ -108,7 +108,7 @@ func (r *resolver) httpArchive(namespace string) builtinFunc {
 		if !validRepo(name) {
 			return nil, fmt.Errorf("invalid repository @%s", name)
 		}
-		if _, exists := r.imports[""][name]; namespace == "" && exists {
+		if _, exists := r.imports("")[name]; namespace == "" && exists {
 			return nil, fmt.Errorf("duplicate repository @%s", name)
 		}
 		if raw == "" && len(urls) > 0 {
@@ -125,8 +125,8 @@ func (r *resolver) httpArchive(namespace string) builtinFunc {
 			return nil, fmt.Errorf("duplicate repository @%s", name)
 		}
 		if namespace == "" {
-			r.imports[""][name] = repoImport{name: name}
-			r.imports[name] = r.imports[""]
+			r.imports("")[name] = repoImport{name: name}
+			r.scopes[name] = r.scopes[""]
 		}
 		if r.pending == nil {
 			r.pending = map[string]func() error{}

@@ -130,7 +130,7 @@ func (r *resolver) discover(root *module) error {
 				if err := r.declarations(tools, "bazel_tools", builtin, src); err != nil {
 					return err
 				}
-				r.imports["bazel_tools"] = tools.imports
+				r.scopes["bazel_tools"] = &repoScope{tools.imports}
 				enqueue(tools)
 			}
 			filename = path.Join(id.name, id.version, "MODULE.bazel")
@@ -196,7 +196,7 @@ func (r *resolver) discover(root *module) error {
 	rootRepo := r.moduleRepo(root.name)
 	for name, m := range winners {
 		key := r.moduleRepo(name)
-		r.imports[key] = m.imports
+		r.scopes[key] = &repoScope{m.imports}
 		r.versions[key] = m.version
 		for alias, imp := range m.imports {
 			if imp.name == rootRepo && imp.ext == nil {

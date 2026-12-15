@@ -201,7 +201,7 @@ func (a *analyzer) argumentLabel(v labelValue) (string, error) {
 		return "", err
 	}
 	var alias string
-	for name, imp := range r.imports[""] {
+	for name, imp := range r.imports("") {
 		if imp.ext == nil && imp.name == repo && (alias == "" || name < alias) {
 			alias = name
 		}

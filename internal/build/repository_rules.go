@@ -82,11 +82,11 @@ filegroup(name="file", srcs=[%q])`, filename, filename)
 			build += fmt.Sprintf("\njava_import(name=\"jar\", jars=[%q])", filename)
 		}
 		if prefix == "" {
-			if _, exists := r.imports[""][name]; exists {
+			if _, exists := r.imports("")[name]; exists {
 				return nil, fmt.Errorf("duplicate repository @%s", name)
 			}
-			r.imports[""][name] = repoImport{name: name}
-			r.imports[name] = r.imports[""]
+			r.imports("")[name] = repoImport{name: name}
+			r.scopes[name] = r.scopes[""]
 		}
 		npm, release := npmURL(urls[0]), releaseURL(urls[0])
 		if pkg == "jar" || executable || filename != "downloaded" || npm != "" || release != "" {

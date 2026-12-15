@@ -216,6 +216,70 @@ local_path_override(module_name="assets",path="vendor")`
 	}
 }
 
+// Many packages imported from one extension share its entire sibling
+// mapping. Only the application and one root symlink appear in runfiles.
+func BenchmarkRepoMapping(b *testing.B) {
+	s := setup(b)
+	b.Setenv("USE_BAZEL_VERSION", "7.6.0")
+	files := map[string]string{
+		"MODULE.bazel": `module(name="demo")
+bazel_dep(name="platforms", version="0.0.10")
+packages = use_extension("//:packages.bzl", "packages")
+use_repo(packages, "group")`,
+		"packages.bzl": `def _repo(ctx):
+    if ctx.attr.group:
+        deps = ["@dep%d//:lib" % i for i in range(512)]
+    else:
+        deps = []
+    ctx.file("BUILD", 'filegroup(name="lib", srcs=%s, visibility=["//visibility:public"])' % deps)
+repo = repository_rule(implementation=_repo, attrs={"group":attr.bool()})
+def _packages(ctx):
+    for i in range(8192):
+        repo(name="dep%d" % i)
+    repo(name="group", group=True)
+packages = module_extension(implementation=_packages)`,
+		"BUILD": `load(":app.bzl", "app", "mappings")
+[app(name="app%d" % i, dep="@group//:lib") for i in range(4)]
+mappings(name="reports", apps=[":app%d" % i for i in range(4)])`,
+		"app.bzl": `def _app(ctx):
+    exe = ctx.actions.declare_file(ctx.label.name)
+    ctx.actions.write(exe, "#!/bin/sh\n", is_executable=True)
+    rf = ctx.runfiles(files=[exe], root_symlinks={"_main~packages~dep8191/tool":exe})
+    return [DefaultInfo(executable=exe, runfiles=rf)]
+app = rule(implementation=_app, executable=True, attrs={"dep":attr.label()})
+def _mappings(ctx):
+    return [DefaultInfo(files=depset([app[DefaultInfo].files_to_run.repo_mapping_manifest for app in ctx.attr.apps]))]
+mappings = rule(implementation=_mappings, attrs={"apps":attr.label_list()})`,
+	}
+	ref := b.TempDir()
+	writeWorkspace(b, ref, files)
+	// Use the expanded Bazel 7 format and just the module's imports.
+	flags := append(moduleFlags(), "--noenable_workspace", "//:reports")
+	run(b, ref, "bazel", bazelArgs(b.TempDir(), true, flags...)...)
+	want := readOutputs(b, ref, "bazel")
+	if len(want) != 4 || bytes.Count(want["app0.repo_mapping"].data, []byte("\n")) < 512 {
+		b.Fatal("expected four Bazel manifests covering the transitive repositories")
+	}
+	benchmarkAnalysis(b, s, func(tool suite, _ int) int64 {
+		dir := b.TempDir()
+		writeWorkspace(b, dir, files)
+		st := tool.build(b, dir, b.TempDir(), "--repository_disable_download", "//:reports")
+		if st.Hit || st.Executed != len(want) {
+			b.Fatalf("expected cold mapping actions: %+v", st)
+		}
+		got := readOutputs(b, dir, "fazel")
+		if len(got) != len(want) {
+			b.Fatalf("got %d products, want %d", len(got), len(want))
+		}
+		for name, ref := range want {
+			if file := got[name]; file.mode != ref.mode || !bytes.Equal(file.data, ref.data) {
+				b.Fatalf("%s differs from Bazel", name)
+			}
+		}
+		return st.Analysis
+	})
+}
+
 // The manifest returned by FilesToRunProvider is itself an action input.
 // A shared graph must rebind absolute paths to the receiving checkout.
 func TestRunfilesManifest(t *testing.T) {

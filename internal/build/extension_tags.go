@@ -181,7 +181,7 @@ func (a *analyzer) coerceAttribute(from, fn, k string, kind, value starlark.Valu
 				alias, rest, explicit := strings.Cut(text[1:], "//")
 				owner, _ := splitRepository(from)
 				dest := a.repos.redirects[prefix][alias]
-				_, known := a.repos.imports[owner][alias]
+				_, known := a.repos.imports(owner)[alias]
 				if dest.alias != "" || !known && validRepo(alias) && a.repos.pending[prefix+alias] != nil {
 					if !explicit {
 						rest = ":" + alias

@@ -155,8 +155,8 @@ func (a *analyzer) javaToolchain() (*javaToolchain, error) {
 	}
 	// Resolve the local runtime and compiler tools without instantiating
 	// the extension's remote JDK repositories for every host platform.
-	r.imports[repo]["remote_java_tools"] = repoImport{name: javaTools}
-	r.imports[javaTools] = r.imports[repo]
+	r.imports(repo)["remote_java_tools"] = repoImport{name: javaTools}
+	r.scopes[javaTools] = r.scopes[repo]
 	a.graph.Repositories[javaTools] = &repository{Root: path.Dir(tc.tools)}
 	a.graph.Repositories[javaRuntime] = &repository{Root: tc.home}
 	defs, err := a.newLoader(pkg).load(pkg, ":default_java_toolchain.bzl")
