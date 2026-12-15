@@ -47,6 +47,26 @@ and execution. Stage medians exclude some process overhead and do not
 sum to wall time. The separate integration test also installs and runs
 the tools after cleanup.
 
+## Shared glob results
+
+The SDK's `bin/nodejs/**` glob appeared four times in the same analysis
+graph because several configurations loaded the same BUILD file. `8e2d8d9`
+walks it once and keeps one validation record. A second four-round comparison
+used `b8dc8cd` as its own baseline. All 47 builds again matched 17 products.
+Times below are milliseconds, with the same sampling protocol as above.
+
+| State | Prior wall | New wall | Analysis before → after | Inputs | Execution | Bazel wall | Bazel init | Bazel analysis + build |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Cold | 2,175 | 2,111 | 2,055 → 1,981 | 94.94 | 17.91 | 8,566 | 1,163 | 5,816 |
+| Same checkout | 50.19 | 33.31 | 29.69 → 13.08 | 0.214 | 12.71 | 3,544 | 1,125 | 1,689 |
+| Fresh checkout | 50.51 | 34.89 | 30.10 → 13.32 | 0.706 | 12.74 | 3,769 | 1,073 | 1,863 |
+| Source edit | 49.04 | 33.62 | 29.23 → 13.52 | 0.320 | 11.60 | 3,644 | 1,128 | 1,739 |
+| Empty disk, HTTP | 1,458 | 1,446 | 1,347 → 1,337 | 88.16 | 13.83 | — | — | — |
+
+The new binary was faster in every same-checkout, fresh-checkout and edit
+pair. The difference for empty-disk workers was small compared with the
+cost of extracting the SDK.
+
 ## Reproduce
 
 ```sh
