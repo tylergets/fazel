@@ -440,7 +440,9 @@ func (e *executor) stageInputs(dir string, names []string, jobs int) error {
 func (e *executor) stageInput(dir, name string, seen map[string]bool) error {
 	in := e.files[name]
 	link := in.producer != nil && (in.producer.a.Link != 0 || in.producer.a.LinkTarget != "")
-	if e.local && in.producer != nil && !in.producer.hit && !link {
+	// A compiler may stage a virtual link while its standalone symlink
+	// action is still publishing. Only regular outputs need its hit state.
+	if e.local && in.producer != nil && !link && !in.producer.hit {
 		return nil // the prerequisite already wrote its output in this tree
 	}
 	write := func() error {

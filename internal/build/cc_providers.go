@@ -11,7 +11,6 @@ import (
 var ccInfoProvider = &provider{key: "CcInfo"}
 var libraryToLink = &provider{key: "LibraryToLink"}
 var linkerInput = &provider{key: "LinkerInput"}
-var emptyCompilationContext = record("CompilationContext", nil)
 
 // Keep the selected objects with a LibraryToLink so a rule can rebuild a
 // linking context from its inputs without forcing static archive creation.
@@ -209,29 +208,35 @@ type ccProviderValue struct {
 func (*ccProviderValue) Type() string { return "CcInfo" }
 
 func nativeCcInfo(info *ccInfo) *ccProviderValue {
-	fields := starlark.StringDict{"linking_context": &linkingContext{info: info}}
-	if info.forward != nil || len(info.headers)+len(info.deps)+len(info.srcHeaders)+len(info.exportFlags) == 0 {
-		fields["compilation_context"] = gccCompilationContext
+	fields := starlark.StringDict{
+		"linking_context":     &linkingContext{info: info},
+		"compilation_context": &compilationContext{info: info},
 	}
 	return &ccProviderValue{starlarkstruct.FromStringDict(ccInfoProvider, fields), info}
 }
 
 func newCcInfo(args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
-	var compile *starlarkstruct.Struct
+	var compile starlark.Value
 	var link *linkingContext
 	if err := starlark.UnpackArgs("CcInfo", args, kwargs, "compilation_context??", &compile, "linking_context??", &link); err != nil {
 		return nil, err
 	}
-	if compile != nil && compile != emptyCompilationContext && compile != gccCompilationContext {
-		return nil, fmt.Errorf("unsupported compilation context")
+	result := &ccInfo{}
+	if compile != nil && compile != gccCompilationContext {
+		ctx, ok := compile.(*compilationContext)
+		if !ok {
+			return nil, fmt.Errorf("expected CompilationContext, got %s", compile.Type())
+		}
+		result.compileFrom = ctx.info
 	}
 	if link == nil {
-		return nativeCcInfo(&ccInfo{}), nil
+		return nativeCcInfo(result), nil
 	}
 	if link.info != nil {
-		return nativeCcInfo(&ccInfo{forward: link.info}), nil
+		result.forward = link.info
+		return nativeCcInfo(result), nil
 	}
-	result := &ccInfo{linkInputs: link.inputs}
+	result.linkInputs = link.inputs
 	for _, input := range result.linkInputs.flatten() {
 		item, ok := input.(*ccLinkerInput)
 		if !ok {
@@ -256,6 +261,9 @@ func mergeCcInfos(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple,
 		return nil, err
 	}
 	result := &ccInfo{}
+	if direct != nil {
+		result.directDeps = direct.Len()
+	}
 	for _, list := range []*starlark.List{direct, transitive} {
 		if list == nil {
 			continue

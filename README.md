@@ -127,6 +127,12 @@ the PIC archive and shared library. In both `fastbuild` and `opt`, six
 products match Bazel 7, including the `_solib_k8` symlink. Inspecting the
 non-PIC objects and archive in `opt` doesn't cause them to be built.
 
+`TestCCCompilationContext` passes double-conversion's headers through
+a Starlark rule to a native C++ client. It checks direct and transitive
+headers, virtual include paths and defines against Bazel 7. The client
+uses the merged headers without compiling double-conversion's eight
+sources or inheriting private defines.
+
 With `rules_cc` 0.2.30, Fazel runs the upstream Starlark feature selection
 and variable construction for `//examples/my_c_compile:foo`. `TestModernCC`
 compares the object, C++17 command line, platform labels and Make variables

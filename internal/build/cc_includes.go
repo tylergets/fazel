@@ -71,6 +71,17 @@ func (e *executor) stageVirtualHeaders(dir string, headers map[string]string) er
 			return os.Symlink(target, dest)
 		}
 		if e.local {
+			// A Starlark consumer can request the same link as an action
+			// input. Share stageInput's guard in the common execution tree.
+			if in := e.files[name]; in != nil {
+				if in.producer == nil || in.producer.a.Link != fileLink || len(in.producer.a.Inputs) != 1 || in.producer.a.Inputs[0] != file {
+					return fmt.Errorf("conflicting virtual header %s", name)
+				}
+				if err := e.stageInput(dir, name, nil); err != nil {
+					return err
+				}
+				continue
+			}
 			key := virtualHeaderKey(name)
 			once, ok := e.tools.Load(key)
 			if !ok {

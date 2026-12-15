@@ -394,6 +394,63 @@ report = rule(implementation=_report, attrs={"deps":attr.label_list()})`,
 
 // Inspect every variant but consume only the PIC archive and dynamic link.
 // The non-PIC objects and archive must stay deferred in optimized builds.
+// A header consumer should not build or link double-conversion's objects.
+// Exercise both native -> Starlark inspection and Starlark -> native compile.
+func TestCCCompilationContext(t *testing.T) {
+	s := setup(t)
+	checkout := func() string {
+		dir := conversionProject.checkout(t)
+		writeWorkspace(t, dir, map[string]string{
+			"client/BUILD": `load(":headers.bzl", "headers")
+cc_library(name="base", hdrs=["base.h"], include_prefix="exported", defines=["BASE=5"], includes=["inc"],
+           local_defines=["BASE_PRIVATE"], deps=["//:double-conversion"])
+cc_library(name="api", hdrs=["api.h"], textual_hdrs=["detail.h"], srcs=["private.h"],
+           defines=["API=6"], local_defines=["PRIVATE"], includes=["public"], deps=[":base"])
+headers(name="export", dep=":api", extra="config/options.h")
+cc_binary(name="main", srcs=["main.cc"], deps=[":export"])`,
+			"client/headers.bzl": `def _impl(ctx):
+    dep = ctx.attr.dep[CcInfo].compilation_context
+    own = cc_common.create_compilation_context(
+        headers=depset([ctx.file.extra]), includes=depset(["client/config"]),
+        defines=depset(["EXTRA=7"]), local_defines=depset(["HIDDEN"]))
+    merged = cc_common.merge_cc_infos(direct_cc_infos=[CcInfo(compilation_context=dep)],
+                                      cc_infos=[CcInfo(compilation_context=own)])
+    lines = []
+    for c in [dep, own, merged.compilation_context]:
+        lines.append(type(c))
+        for files in [c.headers.to_list(), c.direct_headers, c.direct_public_headers,
+                      c.direct_private_headers, c.direct_textual_headers]:
+            lines.append(str([f.path for f in files]))
+        for values in [c.defines, c.local_defines, c.includes, c.quote_includes, c.system_includes]:
+            lines.append(str(values.to_list()))
+    report = ctx.actions.declare_file("headers.txt")
+    ctx.actions.write(report, "\n".join(lines))
+    header = [f for f in dep.headers.to_list() if f.path.endswith("/exported/base.h")][0]
+    copy = ctx.actions.declare_file("copied.h")
+    ctx.actions.run_shell(inputs=[header], outputs=[copy], use_default_shell_env=True,
+                          command="cat %s > %s" % (header.path, copy.path))
+    return [merged, DefaultInfo(files=depset([report, copy]))]
+headers = rule(implementation=_impl, attrs={"dep": attr.label(providers=[CcInfo]), "extra": attr.label(allow_single_file=True)})`,
+			"client/base.h": "#define OFFSET 1\n", "client/api.h": "", "client/detail.h": "", "client/private.h": "",
+			"client/config/options.h": "#define TOTAL (BASE + API + EXTRA)\n",
+			"client/main.cc": `#include "double-conversion/double-conversion.h"
+#include <exported/base.h>
+#include <options.h>
+#if defined(BASE_PRIVATE) || defined(PRIVATE) || defined(HIDDEN)
+#error local defines escaped their compilation context
+#endif
+int main() { return TOTAL + OFFSET != 19; }`,
+		})
+		return dir
+	}
+	p := project{name: "C++ header consumer", targets: []string{"//client:export", "//client:main"}, count: 4}
+	want := p.products(t, s.bazel(t, checkout(), p.targets...))
+	dir := checkout()
+	s.build(t, dir, t.TempDir(), p.targets...)
+	compareProducts(t, want, p.products(t, filepath.Join(dir, "fazel-bin")))
+	run(t, dir, "fazel-bin/client/main")
+}
+
 func TestCCLibraryVariants(t *testing.T) {
 	s := setup(t)
 	files := map[string]string{

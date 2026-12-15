@@ -34,7 +34,7 @@ var ccCommon = record("cc_common", starlark.StringDict{
 	"get_environment_variables":                     starlark.NewBuiltin("get_environment_variables", ccAction),
 	"create_library_to_link":                        starlark.NewBuiltin("create_library_to_link", createLibraryToLink),
 	"create_linker_input":                           starlark.NewBuiltin("create_linker_input", createLinkerInput),
-	"create_compilation_context":                    constantBuiltin("create_compilation_context", emptyCompilationContext),
+	"create_compilation_context":                    starlark.NewBuiltin("create_compilation_context", createCompilationContext),
 	"create_linking_context":                        starlark.NewBuiltin("create_linking_context", createLinkingContext),
 	"merge_cc_infos":                                starlark.NewBuiltin("merge_cc_infos", mergeCcInfos),
 	"do_not_use_tools_cpp_compiler_present":         starlark.NewBuiltin("do_not_use_tools_cpp_compiler_present", unsupportedBuiltin),

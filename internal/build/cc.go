@@ -223,6 +223,12 @@ func (c *ccAttrs) params() []any {
 type ccInfo struct {
 	owner                             label
 	forward                           *ccInfo // link-only edge, e.g. PyCcLinkParamsInfo
+	compileFrom                       *ccInfo // forwarded independently of the link context
+	compilation                       starlark.StringDict
+	customCompilation                 bool
+	bin                               string
+	localDefines                      stringList
+	textualCount, directDeps          int
 	linkInputs                        *fileSet
 	alwayslink                        bool
 	features                          ccFeatures
@@ -253,6 +259,14 @@ func (c *ccInfo) collectInputs() (headers, flags []string, virtual map[string]st
 			return
 		}
 		seen[dep] = true
+		if dep.compileFrom != nil {
+			visit(dep.compileFrom)
+			return
+		}
+		if dep.customCompilation {
+			headers, flags = dep.appendCompilationInputs(headers, flags)
+			return
+		}
 		headers = append(headers, dep.headers...)
 		flags = append(flags, dep.flags...)
 		for alias, source := range dep.virtual {
@@ -294,7 +308,7 @@ func (c *ccInfo) linkOrder() []*ccInfo {
 	return order[1:]
 }
 
-func (a *analyzer) compile(l label, r *rule, srcs, hdrs, runtimeFiles []string, deps []*ccInfo) (target, error) {
+func (a *analyzer) compile(l label, r *rule, srcs, hdrs, textual, runtimeFiles []string, deps []*ccInfo) (target, error) {
 	binPrefix := a.binPrefix()
 	opts := r.cc
 	features := a.ccFeatures(l.pkg, opts)
@@ -303,7 +317,8 @@ func (a *analyzer) compile(l label, r *rule, srcs, hdrs, runtimeFiles []string, 
 	if features&stripDebugSymbols == 0 {
 		return target{}, fmt.Errorf("the GCC toolchain unconditionally implies feature %q", "strip_debug_symbols")
 	}
-	info := &ccInfo{owner: l, headers: hdrs, linkopts: opts.linkopts, features: features, deps: deps}
+	info := &ccInfo{owner: l, bin: strings.TrimSuffix(binPrefix, "/"), localDefines: opts.localDefines,
+		headers: append(hdrs, textual...), textualCount: len(textual), linkopts: opts.linkopts, features: features, deps: deps}
 	info.alwayslink = opts.alwayslink != nil && bool(opts.alwayslink.Truth())
 	var links runfileLinks
 	repo, _ := splitRepository(l.pkg)
@@ -312,8 +327,15 @@ func (a *analyzer) compile(l label, r *rule, srcs, hdrs, runtimeFiles []string, 
 		info.flags = append(info.flags, "-iquote"+root, "-iquote"+path.Join(binPrefix, root))
 	}
 	if opts.strip != "" || opts.prefix != "" {
-		if err := info.mapHeaders(binPrefix, l, opts, hdrs); err != nil {
+		if err := info.mapHeaders(binPrefix, l, opts, info.headers); err != nil {
 			return target{}, err
+		}
+		// Only consumers requesting the virtual Files through CcInfo need
+		// standalone symlinks. Native compiles stage their own include tree.
+		for alias, source := range info.virtual {
+			if err := a.deferAction(action{Link: fileLink, Inputs: []string{source}, Outputs: []string{alias}}); err != nil {
+				return target{}, err
+			}
 		}
 	}
 	for _, dep := range opts.deps {

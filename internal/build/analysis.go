@@ -565,7 +565,7 @@ func analyze(targets []string, store cache.Store, stats *Stats, opts Options) (g
 	if err != nil {
 		return graph{}, err
 	}
-	keyParts := []string{"graph-v139", runtime.GOOS, runtime.GOARCH, version, opts.Mode, opts.Command, os.Getenv("FAZEL_SCRIPT_SHELL"), ignoreDigest}
+	keyParts := []string{"graph-v140", runtime.GOOS, runtime.GOARCH, version, opts.Mode, opts.Command, os.Getenv("FAZEL_SCRIPT_SHELL"), ignoreDigest}
 	// Worktrees often build identical labels with different SDK versions.
 	// Keep their analysis records side by side rather than overwriting the
 	// last graph whenever a checkout changes the root module.
@@ -1154,7 +1154,11 @@ func (a *analyzer) resolveRule(l label, r *rule) (target, error) {
 		if a.platform != nil && !a.targetCompatible(l.pkg, []string{"@platforms//cpu:x86_64", "@platforms//os:linux"}) {
 			return target{}, fmt.Errorf("no local C++ toolchain for platform %s", a.settings[platformsOption])
 		}
-		hdrs, err := get(append(r.cc.hdrs, r.cc.textual...), false)
+		hdrs, err := get(r.cc.hdrs, false)
+		if err != nil {
+			return target{}, err
+		}
+		textual, err := get(r.cc.textual, false)
 		if err != nil {
 			return target{}, err
 		}
@@ -1162,7 +1166,7 @@ func (a *analyzer) resolveRule(l label, r *rule) (target, error) {
 		if err := ctx.expandCCOptions(r.cc); err != nil {
 			return target{}, err
 		}
-		t, err := a.compile(l, r, srcs, hdrs, runtimeFiles, nil)
+		t, err := a.compile(l, r, srcs, hdrs, textual, runtimeFiles, nil)
 		if err == nil {
 			err = t.links.merge(links)
 		}

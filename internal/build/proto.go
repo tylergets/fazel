@@ -255,7 +255,7 @@ func (a *analyzer) ccProto(p *protoInfo) (target, error) {
 	a.materializeFiles(act.Inputs)
 	a.graph.Actions = append(a.graph.Actions, act)
 	r := &rule{kind: "cc_proto_library", cc: &ccAttrs{strip: p.strip}}
-	t, err := a.compile(p.owner, r, srcs, hdrs, nil, deps)
+	t, err := a.compile(p.owner, r, srcs, hdrs, nil, nil, deps)
 	if err != nil {
 		return target{}, err
 	}
