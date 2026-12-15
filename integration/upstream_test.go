@@ -349,7 +349,7 @@ func (p project) scanWithRepositories(t testing.TB, root, workspace, repositorie
 		if entry.IsDir() {
 			if strings.HasPrefix(name, "node_modules/") || strings.Contains(name, "/node_modules/") ||
 				(p.src == imageProject.src || p.name == goImageProject.name) && strings.Contains(name, "/image_oci_layout") ||
-				p.src == goGenerator.src && strings.HasPrefix(name, "external/rules_go+/stdlib_/pkg") {
+				p.src == goGenerator.src && (strings.HasPrefix(name, "external/rules_go+/stdlib_/pkg") || strings.HasSuffix(name, ".a.cgo")) {
 				// Bazel makes tree artifacts read-only, including nested
 				// directories. Let TempDir remove them after comparison.
 				dir := filepath.Join(root, name)

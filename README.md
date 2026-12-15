@@ -294,6 +294,12 @@ restores all nine actions without extracting the SDK. In a separate
 [SDK benchmark](benchmarks/GO_SDK.md), reusing the tree inspected by
 `rules_go` cut cold setup from 2.633 s to 1.884 s.
 
+`TestGoGenerator` also builds an embedded `go_test` and a Linux cgo
+binary linked to a `rules_cc` library. The C compiler and cgo both use
+the library's exported header and define. The binary prints `42`, and
+all 810 products across the three targets match Bazel, including the
+generated cgo sources and linked executable.
+
 `TestVitestGoGenerator` feeds the schema to eight Vitest targets. Gazelle
 0.51.3 builds its own tools, fetches `github.com/google/uuid` v1.6.0 from
 a Nix-pinned Go module proxy, checks `go.sum` and generates the BUILD file
@@ -1089,7 +1095,7 @@ With this file in `docs/BUILD`, `fazel build //docs:manual` writes
 | `Args.use_param_file`, `set_param_file_format` and `ctx.actions.write` with `Args`, including generated directory inputs | Custom `--min_param_file_size` and persistent workers |
 | `Args.add`, `add_all` and `add_joined` with labels, scalar values, formatting, deduplication, automatic tree expansion, `map_each` with analysis-time closures and `DirectoryExpander.expand` | Closures and complex captured globals in tree callbacks |
 | `declare_directory` alongside files and other trees in one action, tree members linking relatively to declared regular generated inputs, `declare_symlink` with a relative in-tree `target_path`, `symlink(target_file=…)` for files | Other tree links and absolute unresolved links |
-| Linux `rules_go` 0.65.0 `go_library`, `go_binary` and embedded `go_test`, including Go generators as exec tools | Mandatory LLVM toolchains and general cgo support |
+| Linux `rules_go` 0.65.0 `go_library`, `go_binary` and embedded `go_test`, Go generators as exec tools and cgo with local GCC and `cc_library` dependencies | Mandatory LLVM toolchains and general cgo support |
 | Native `py_binary`, `py_library` and `py_test` with local Python 3, Bazel 7's launcher, the `rules_python` 0.25.0 `py_binary` macro and `rules_python` 2.5.2 `py_library` with runtime environment toolchains | Custom Python runtimes, zip launchers and full `rules_python` support |
 | Bzlmod `rules_java` 7.11.1 binaries, libraries and tests with `.java` sources, `deps`, `runtime_deps`, `exports`, `javacopts`, `jvm_flags`, JUnit or a test main, and Java binaries as genrule tools | Other Java toolchains, resources and deploy JARs |
 | `java_import` with upstream `ijar` for compilation and full runtime JARs, `java_plugin` with a processor class, `plugins` and `exported_plugins` | `generates_api` processors and full Starlark `JavaInfo` APIs |

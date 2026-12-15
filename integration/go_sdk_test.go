@@ -475,6 +475,32 @@ func TestVersion(t *testing.T) { if Version != "1" { t.Fatal(Version) } }
 	}
 	p.count += 403 // target stdlib, support libraries, test main and binary
 	compareProducts(t, p.products(t, filepath.Join(ref, "bazel-bin")), p.products(t, filepath.Join(dir, "fazel-bin")))
+
+	// Reuse the target stdlib for a cgo consumer. Both the C compiler and
+	// cgo's header probe need the define exported through CcInfo.
+	files = map[string]string{
+		"cdeps/BUILD": `load("@rules_go//go:def.bzl", "go_binary")
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+cc_library(name="addition", srcs=["sum.c"], hdrs=["sum.h"], defines=["OFFSET=1"])
+go_binary(name="demo", srcs=["main.go"], cgo=True, cdeps=[":addition"])`,
+		"cdeps/main.go": `package main
+// #include "cdeps/sum.h"
+import "C"
+import "fmt"
+func main() { fmt.Println(C.sum(23, 18)) }
+`,
+		"cdeps/sum.h": "#ifndef OFFSET\n#error needs OFFSET\n#endif\nint sum(int a, int b);\n",
+		"cdeps/sum.c": "#include \"sum.h\"\nint sum(int a, int b) { return a+b+OFFSET; }\n",
+	}
+	writeWorkspace(t, ref, files)
+	writeWorkspace(t, dir, files)
+	const cgo = "//cdeps:demo"
+	bazel("build", cgo)
+	if out := run(t, dir, s.binary, "run", "--jobs=8", "--cache-dir="+local, "--repository_disable_download", cgo); string(out) != "42\n" {
+		t.Fatalf("cgo binary: %s", out)
+	}
+	p.count += 10 // C object and libraries, Go compilation, cgo tree and binary
+	compareProducts(t, p.products(t, filepath.Join(ref, "bazel-bin")), p.products(t, filepath.Join(dir, "fazel-bin")))
 }
 
 // Exercise the upstream SDK rule, including its patch helper and version
