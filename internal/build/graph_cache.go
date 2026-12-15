@@ -164,15 +164,18 @@ type rawRepoFile struct {
 	Size       int
 }
 
-// Patched packages can include megabytes of generated JavaScript. Avoid
-// base64 encoding them in JSON and decoding another copy on every graph hit.
+// A generated module can contribute hundreds of small Go files. Once the
+// base64 overhead outweighs a file record, store its bytes outside JSON.
+const rawRepoThreshold = 1 << 10
+
+// Avoid decoding another copy of generated source on every graph hit.
 // Clone only the maps we change: execution still needs the original files.
 func (r *graphRecord) packRepoFiles() int {
 	total := 0
 	for repo, src := range r.Repositories {
 		var packed *repository
 		for name, file := range src.Generated {
-			if len(file.Data) < largeLiteral {
+			if len(file.Data) < rawRepoThreshold {
 				continue
 			}
 			if packed == nil {
@@ -314,7 +317,7 @@ func decodeGraph(data []byte) (graph, bool) {
 	}
 	for _, entry := range record.RepoFiles {
 		repo := record.Repositories[entry.Repo]
-		if repo == nil || entry.Size < largeLiteral || entry.Size > len(raw) {
+		if repo == nil || entry.Size < rawRepoThreshold || entry.Size > len(raw) {
 			return graph{}, false
 		}
 		file, ok := repo.Generated[entry.Name]

@@ -234,7 +234,7 @@ func (g *graph) finishRepositories(c repositoryCache, requested []string) error 
 		r := g.Repositories[repo]
 		if r != nil {
 			if members, seen := candidates[repo]; seen {
-				if r.Generated != nil || len(members) == maxDeferredMembers {
+				if len(members) == maxDeferredMembers {
 					candidates[repo] = nil
 				} else if members != nil {
 					candidates[repo] = append(members, name)
@@ -338,8 +338,7 @@ func (g *graph) recordDeferredInputs(c repositoryCache, candidates map[string][]
 			names = append(names, members...)
 			continue
 		}
-		_, rel := splitRepository(members[0])
-		r.deferGenerated(rel)
+		r.deferGenerated(members)
 	}
 	// rules_ts supplies one directory per native platform. Hash them in the
 	// same bounded pool as independent files, then publish complete maps.
@@ -376,17 +375,23 @@ func (g *graph) recordDeferredInputs(c repositoryCache, candidates map[string][]
 	return nil
 }
 
-// npm_import exposes either a pinned tarball or its patched package tree.
-// The latter already has all staged bytes in the graph. Neither needs the
-// other or the generated declarations on a fresh worker.
-func (r *repository) deferGenerated(rel string) {
-	if file, ok := r.Generated[rel]; ok {
-		if file.Download == nil {
+// Gazelle captures whole modules, including tests, examples and unrelated
+// packages. Keep just the files staged by actions. For a directory input
+// (e.g. a patched npm package) retain its complete subtree instead.
+func (r *repository) deferGenerated(members []string) {
+	tree := make(map[string]repoFile, len(members))
+	for _, member := range members {
+		_, rel := splitRepository(member)
+		if file, ok := r.Generated[rel]; ok {
+			if file.Metadata != nil || file.Link != "" || file.Directory {
+				return
+			}
+			tree[rel] = file
+			continue
+		}
+		if len(members) != 1 {
 			return
 		}
-		r.Generated = map[string]repoFile{rel: file}
-	} else {
-		tree := make(map[string]repoFile)
 		for name, file := range r.Generated {
 			if strings.HasPrefix(name, rel+"/") {
 				if file.Download != nil || file.Metadata != nil || file.Link != "" {
@@ -395,11 +400,11 @@ func (r *repository) deferGenerated(rel string) {
 				tree[name] = file
 			}
 		}
-		if len(tree) == 0 {
-			return
-		}
-		r.Generated = tree
 	}
+	if len(tree) == 0 {
+		return
+	}
+	r.Generated = tree
 	r.PinnedTree = path.Base(r.localRoot)
 }
 

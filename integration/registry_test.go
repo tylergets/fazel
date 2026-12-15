@@ -1007,10 +1007,13 @@ generate(name="assets")`,
 		"generate.bzl": fmt.Sprintf(`def _impl(ctx):
     ctx.download("https://example.invalid/seed.txt", "seed", sha256="%x")
     ctx.file("payload", ctx.read("seed") * 300000, executable=False)
-    ctx.file("BUILD", 'exports_files(["payload"])')
+    ctx.file("prefix", "start:")
+    ctx.file("empty", "")
+    ctx.file("BUILD", 'exports_files(["payload", "prefix", "empty"])')
     return ctx.repo_metadata(reproducible=True)
 generate = repository_rule(implementation=_impl)`, sha256.Sum256([]byte("seed"))),
-		"BUILD":  `genrule(name="copy", srcs=["@assets//:payload", "suffix"], outs=["copy.txt"], cmd="cat $(SRCS) > $@")`,
+		"BUILD": `genrule(name="copy", srcs=["@assets//:prefix", "@assets//:empty", "@assets//:payload", "suffix"],
+    outs=["copy.txt"], cmd="test -x $(location @assets//:prefix) && cat $(SRCS) > $@")`,
 		"suffix": "",
 	})
 	s.build(t, dir, local, "//:copy")
@@ -1028,6 +1031,14 @@ generate = repository_rule(implementation=_impl)`, sha256.Sum256([]byte("seed"))
 	}
 	if err := os.Chtimes(files[0], info.ModTime(), info.ModTime()); err != nil {
 		t.Fatal(err)
+	}
+	// Small generated inputs must also keep their original identity on
+	// graph hits, even if the local copy has been overwritten.
+	if err := cache.WriteFile(filepath.Join(filepath.Dir(files[0]), "prefix"), []byte("wrong:"), 0555); err != nil {
+		t.Fatal(err)
+	}
+	if st := s.build(t, dir, local, "//:copy"); !st.Hit || st.Restored != 1 {
+		t.Fatalf("damaged repository changed cached inputs: %+v", st)
 	}
 	editArchiveSource(t, filepath.Join(dir, "BUILD"), "genrule(", "# reload\ngenrule(")
 	if st := s.build(t, dir, local, "//:copy"); st.Hit || st.Restored != 1 {
@@ -1047,7 +1058,7 @@ generate = repository_rule(implementation=_impl)`, sha256.Sum256([]byte("seed"))
 	if st := s.build(t, dir, fresh, "//:copy"); !st.Hit || st.Executed != 1 {
 		t.Fatalf("expected a new action: %+v", st)
 	}
-	if data, err := os.ReadFile(filepath.Join(dir, "fazel-bin/copy.txt")); err != nil || string(data) != strings.Repeat("seed", 300000)+"!" {
+	if data, err := os.ReadFile(filepath.Join(dir, "fazel-bin/copy.txt")); err != nil || string(data) != "start:"+strings.Repeat("seed", 300000)+"!" {
 		t.Fatalf("wrong generated payload: %d bytes, %v", len(data), err)
 	}
 }

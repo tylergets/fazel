@@ -17,9 +17,13 @@ func BenchmarkFreshWorker(b *testing.B) {
 	s := setup(b)
 	b.Setenv("USE_BAZEL_VERSION", "9.3.3")
 	sdk := project{"rules_ts 3.9.2 + TypeScript 7.0.2 + Vitest", vitestProject.src, vitestProject.targets, 3539}
-	for _, p := range []project{tarProject, vitestProject, linkedProject, sdk, conversionProject, ruffProject, modernConversionProject, descriptorProject, goGenerator} {
+	for _, p := range []project{tarProject, vitestProject, linkedProject, sdk, conversionProject, ruffProject, modernConversionProject, descriptorProject, goGenerator, otelProject} {
 		b.Run(p.name, func(b *testing.B) {
-			if p.src == goGenerator.src {
+			switch p.name {
+			case otelProject.name:
+				gazelleCaches(b, "OTEL_MODULE_PROXY")
+				otelWorkspace(b)
+			case goGenerator.name:
 				goWorkspace(b)
 			}
 			checkout := func() string { return p.checkout(b) }
@@ -49,6 +53,9 @@ func BenchmarkFreshWorker(b *testing.B) {
 				switch p.src {
 				case goGenerator.src:
 					flags = append(flags, "--spawn_strategy=processwrapper-sandbox", "--shell_executable="+os.Getenv("EXAMPLES_SHELL"))
+					if p.name == otelProject.name {
+						flags = append(flags, gazelleRepoFlags...)
+					}
 				case modernConversionProject.src:
 					args = p.buildArgs()
 					flags = append(flags, "--dynamic_mode=off", "--features=-supports_start_end_lib")

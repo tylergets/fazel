@@ -87,12 +87,21 @@ func (e *executor) readSource(in *artifact, name string, retained *atomic.Int64)
 		return nil
 	}
 	if r != nil && r.Generated != nil {
-		if file, ok := r.Generated[rel]; ok && r.download != nil {
+		if file, ok := r.Generated[rel]; ok && r.PinnedTree != "" {
 			if file.Download == nil {
-				return fmt.Errorf("unexpected input %s in pinned repository", name)
+				// The graph owns the verified bytes, even on a worker with
+				// no repository tree. A nil artifact payload means read disk.
+				in.data = file.Data
+				if in.data == nil {
+					in.data = []byte{}
+				}
+				in.digest, in.mode = cache.Digest(in.data), 0444|file.Exec&0111
+				return nil
 			}
-			in.digest, in.mode = file.Download.SHA256, 0444|file.Exec&0111
-			return nil
+			if r.download != nil {
+				in.digest, in.mode = file.Download.SHA256, 0444|file.Exec&0111
+				return nil
+			}
 		}
 		if _, file := r.Generated[rel]; !file {
 			// Patched npm imports expose the expanded package directory as
