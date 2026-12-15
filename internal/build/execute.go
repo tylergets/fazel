@@ -151,6 +151,14 @@ func (e *executor) execute(ctx context.Context, a *action, stageJobs int) (bool,
 	}
 	var dest *cache.Output
 	if key != "" {
+		var group string
+		if e.local && e.existing && len(a.Outputs) > 1 && len(a.Trees) == 0 && len(e.files[a.Outputs[0]].producer.children) != 0 {
+			var ids []string
+			group, ids = e.outputGroupStamp(key, a.Outputs)
+			if group != "" && e.reuseOutputs(group, a.Outputs, ids) {
+				return true, nil
+			}
+		}
 		if e.local && !a.Directory && len(a.Outputs) == 1 {
 			name := a.Outputs[0]
 			out := e.files[name]
@@ -176,7 +184,13 @@ func (e *executor) execute(ctx context.Context, a *action, stageJobs int) (bool,
 			}
 			if files := decodeOutputs(data, len(a.Outputs)); files != nil {
 				if len(a.Trees) == 0 {
-					return true, e.publish(a, files, "")
+					if err := e.publish(a, files, ""); err != nil {
+						return false, err
+					}
+					if group != "" {
+						e.rememberOutputs(group, key, a.Outputs)
+					}
+					return true, nil
 				}
 				if hit, err := e.restoreMixed(a, files, key, store); hit || err != nil {
 					return hit, err
@@ -622,6 +636,58 @@ func (a *action) appendCapturedLog(dir string, log []byte) []byte {
 		}
 	}
 	return log
+}
+
+// Go compilation produces an archive, export data and an imports list in a
+// single record. Reuse the whole group only if the record and every output
+// have the same local identities as on both sides of a verified restore.
+func (e *executor) outputGroupStamp(key string, names []string) (string, []string) {
+	record, err := e.store.RecordInfo(key)
+	if err != nil || !record.Mode().IsRegular() || record.Size() < 64<<10 {
+		return "", nil
+	}
+	ids := make([]string, len(names)+1)
+	ids[0] = cache.FileIdentity(key, record)
+	if ids[0] == "" {
+		return "", nil
+	}
+	for i, name := range names {
+		dest := e.outputPath(name)
+		info, err := os.Lstat(dest)
+		if err != nil || info.Mode() != e.files[name].mode {
+			return "", nil
+		}
+		ids[i+1] = cache.FileIdentity(dest, info)
+	}
+	return cache.Key("published-group", ids), ids[1:]
+}
+
+func (e *executor) reuseOutputs(stamp string, names, ids []string) bool {
+	digests := e.outputMemo.Lookup(e.store.Dir, stamp, len(names))
+	if digests == "" {
+		return false
+	}
+	for i, name := range names {
+		out := e.files[name]
+		out.digest, digests = digests[:64], digests[64:]
+		out.restoreKey = ids[i]
+	}
+	return true
+}
+
+func (e *executor) rememberOutputs(stamp, key string, names []string) {
+	after, ids := e.outputGroupStamp(key, names)
+	if after != stamp {
+		return
+	}
+	var digests strings.Builder
+	digests.Grow(64 * len(names))
+	for i, name := range names {
+		out := e.files[name]
+		out.restoreKey = ids[i]
+		digests.WriteString(out.digest)
+	}
+	e.outputMemo.Remember(stamp, digests.String())
 }
 
 func (e *executor) publish(a *action, files [][]byte, dir string) error {

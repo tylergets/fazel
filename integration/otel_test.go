@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"fazel/internal/cache"
 )
 
 var otelProject = project{"OpenTelemetry Go 1.48.0", goGenerator.src, []string{"//lib/observability:observability"}, 920}
@@ -74,6 +76,9 @@ func BenchmarkOpenTelemetry(b *testing.B) {
 - Eight jobs, alternating tool order, Bazel batch mode with processwrapper
   sandboxing and a pre-extracted installation. Checkout and verification
   are untimed. HTTP workers start with empty build caches.
+- The first same-checkout build verifies previously published Go archives,
+  export data and import lists. The repeat can reuse local verification
+  stamps for unchanged groups of intermediate files.
 - Renaming the consumer's exported variable changes its Go export data and
   reruns one compilation. The 176 imported libraries stay cached.
 `)
@@ -96,6 +101,11 @@ func TestOpenTelemetry(t *testing.T) {
 	want := build()
 	p.targets = p.buildArgs()
 	dir, local, _ := s.checkProjectCaches(t, p, want)
+	// Verify the published archive, export data and imports as a group.
+	// The next build needs those intermediates for a downstream miss.
+	if st := s.build(t, dir, local, p.targets...); !st.Hit || st.Restored != p.actions() {
+		t.Fatalf("warm exporter: %+v", st)
+	}
 	editOtel(t, ref)
 	editOtel(t, dir)
 	edited := build()
@@ -105,6 +115,27 @@ func TestOpenTelemetry(t *testing.T) {
 	}
 	if st := s.build(t, dir, local, p.targets...); !st.Hit || st.Executed != 1 || st.Restored != p.actions()-1 {
 		t.Fatalf("export edit after HTTP restore: %+v", st)
+	}
+	compareProducts(t, edited, p.products(t, filepath.Join(dir, "fazel-bin")))
+
+	// Damage only the small sibling. The unchanged archive cannot vouch
+	// for the other files from the same compilation.
+	imports, err := filepath.Glob(filepath.Join(dir, "fazel-bin/external/*/otlptracehttp.imports"))
+	if err != nil || len(imports) != 1 {
+		t.Fatalf("expected an exporter import list: %v %v", imports, err)
+	}
+	info, err := os.Stat(imports[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cache.WriteFile(imports[0], make([]byte, info.Size()), info.Mode()); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(imports[0], info.ModTime(), info.ModTime()); err != nil {
+		t.Fatal(err)
+	}
+	if st := s.build(t, dir, local, p.targets...); !st.Hit || st.Restored != p.actions() {
+		t.Fatalf("repair import list: %+v", st)
 	}
 	compareProducts(t, edited, p.products(t, filepath.Join(dir, "fazel-bin")))
 }

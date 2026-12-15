@@ -1355,9 +1355,14 @@ Published links and runtime trees still get physical files. This cut
 [Ruff's fresh-worker median](benchmarks/FRESH_WORKER_BENCHMARKS.md#pinned-executable-archives)
 from 218.9 to 11.86 ms in 15 alternating pairs.
 
-When a generated repository supplies just one unmodified download to an
-action, Fazel can reuse its verified pin and mode. A fresh worker can
-restore cached npm packages without fetching their tarballs. On a miss,
+When a generated repository supplies regular files only to sandboxed
+actions, Fazel can keep their bytes and modes in the analysis graph.
+For the OpenTelemetry exporter this kept 880 of 6,335 generated files
+and reduced the cache record from 123.2 MB to 14.6 MB. A worker can
+stage those files directly on a miss, without recreating the module trees.
+
+For unmodified downloads Fazel can reuse the verified pin and mode. A fresh
+worker can restore cached npm packages without fetching their tarballs. On a miss,
 Fazel verifies the downloaded bytes before the action runs. Omitting
 analysis-only package declarations reduced the [linked TypeScript graph](benchmarks/FRESH_WORKER_BENCHMARKS.md#pinned-package-downloads)
 from 2,724,031 to 236,455 bytes.
@@ -1373,6 +1378,12 @@ in place if its mode, size and checksum match. For files of at least
 the same action checksum and matching device, inode, size, mtime and
 ctime for both the output and the cache record. A downstream action
 can stage a private copy with a reflink when the filesystem supports it.
+
+Linux workers also track groups of intermediate files from one action,
+such as a Go archive, export data and import list. For records of at least
+64 KiB, the first warm build verifies all outputs together. Subsequent
+builds reuse the digests only if the record and every output still match
+their verified local identities.
 
 The HTTP server accepts records up to 4 GiB including the checksum,
 verifies uploads as they arrive and publishes them atomically. Cache

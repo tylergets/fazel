@@ -35,23 +35,32 @@ type OutputMemo struct {
 	known, next map[string]string
 }
 
-func (m *OutputMemo) lookup(local Store, stamp string) string {
+// Lookup returns one SHA-256 per output, in declaration order. Verification
+// stamps describe this worker's checkout only, never a remote cache.
+func (m *OutputMemo) Lookup(dir, stamp string, count int) string {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.next == nil {
 		m.next = make(map[string]string)
 		if cwd, err := os.Getwd(); err == nil {
 			m.key = Key("published-files", cwd)
-			if data, ok := local.Get(m.key); ok {
+			if data, ok := (Store{Dir: dir}).Get(m.key); ok {
 				_ = json.Unmarshal(data, &m.known)
 			}
 		}
 	}
-	if digest := m.known[stamp]; len(digest) == 2*sha256.Size {
+	if digest := m.known[stamp]; len(digest) == count*2*sha256.Size {
 		m.next[stamp] = digest
 		return digest
 	}
 	return ""
+}
+
+// Remember is called after a lookup miss and verification of all outputs.
+func (m *OutputMemo) Remember(stamp, digests string) {
+	m.mu.Lock()
+	m.next[stamp] = digests
+	m.mu.Unlock()
 }
 
 // Save is called after all output workers have finished.
@@ -145,7 +154,7 @@ func (out *Output) restore(f *os.File, key string, record os.FileInfo, local Sto
 				// Invalidate the memo if either the output or the action
 				// record changed. Never read these identities from HTTP.
 				stamp = Key("published-file", []string{id, FileIdentity(key, record), hex.EncodeToString(want[:])})
-				if digest := out.Memo.lookup(local, stamp); digest != "" {
+				if digest := out.Memo.Lookup(local.Dir, stamp, 1); digest != "" {
 					if out.Digest != nil {
 						*out.Digest = digest
 					}
@@ -165,9 +174,7 @@ func (out *Output) restore(f *os.File, key string, record os.FileInfo, local Sto
 				if stamp != "" {
 					// Stat the open file, not a concurrent publisher's replacement.
 					if after, err := previous.Stat(); err == nil && FileIdentity(out.Path, after) == id {
-						out.Memo.mu.Lock()
-						out.Memo.next[stamp] = digest
-						out.Memo.mu.Unlock()
+						out.Memo.Remember(stamp, digest)
 						out.Identity = id
 					}
 				}

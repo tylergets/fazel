@@ -1702,6 +1702,9 @@ func benchmarkProjects(b *testing.B, projects []project, scope string) {
 			{name: "Fresh worker, HTTP", http: true, summary: fmt.Sprintf("%d remote cache hit", cacheableActions)},
 			{name: "Source edit", sameDir: true, edit: editSource, rerun: rerun, changed: true, summary: fmt.Sprintf("%d %s", rerun, strategy)},
 		}
+		if p.name == otelProject.name {
+			tiers = slices.Insert(tiers, 2, buildTier{name: "Same checkout, repeat", sameDir: true, summary: same})
+		}
 		bazelRemote = httptest.NewServer(bazelHTTP(cache.Store{Dir: b.TempDir()}))
 		defer bazelRemote.Close()
 		bz, fz, local := p.checkout(b), p.checkout(b), b.TempDir()
