@@ -478,6 +478,8 @@ cut median wall time from 495 ms to 13 ms across ten pairs.
 
 The cold and shared-disk comparisons cover **51 workloads and 6,294
 products per cache state**: 30 Bazel 7 workloads and 21 Bazel 9 workloads.
+At `72eea08`, the cold builds ran 2,408 actions. The shared-disk builds
+restored 2,402 and reran only the six copies Skylib marks `no-cache`.
 This counts `TestUpstream` and the tests using `checkProjectCaches`, including
 both multi-platform OCI indexes and the OpenTelemetry exporter. It excludes
 separate comparisons such as the combined Go and Vitest build.
