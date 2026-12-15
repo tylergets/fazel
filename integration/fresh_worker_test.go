@@ -16,10 +16,17 @@ import (
 func BenchmarkFreshWorker(b *testing.B) {
 	s := setup(b)
 	b.Setenv("USE_BAZEL_VERSION", "9.3.3")
-	for _, p := range []project{tarProject, vitestProject} {
+	for _, p := range []project{tarProject, vitestProject, conversionProject} {
 		b.Run(p.name, func(b *testing.B) {
 			oracle := p.checkout(b)
-			run(b, oracle, os.Getenv("BAZEL_9"), bazel9Args(b.TempDir(), "build", p.targets...)...)
+			args := append([]string{"--jobs=8", "--repository_disable_download"}, p.targets...)
+			if p.src == conversionProject.src {
+				b.Setenv("USE_BAZEL_VERSION", "7.6.0")
+				run(b, oracle, "bazel", bazelArgs(b.TempDir(), true, p.bazelTargets()...)...)
+				args = p.buildArgs()
+			} else {
+				run(b, oracle, os.Getenv("BAZEL_9"), bazel9Args(b.TempDir(), "build", p.targets...)...)
+			}
 			want := p.products(b, filepath.Join(oracle, "bazel-bin"))
 			type client struct {
 				name string
@@ -36,7 +43,6 @@ func BenchmarkFreshWorker(b *testing.B) {
 					}
 				}
 				seed := b.TempDir()
-				args := append([]string{"--jobs=8", "--repository_disable_download"}, p.targets...)
 				if st := tool.build(b, p.checkout(b), seed, args...); st.Hit || st.Executed != p.actions() {
 					b.Fatalf("%s prime: %+v", name, st)
 				}

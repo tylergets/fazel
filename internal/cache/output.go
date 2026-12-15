@@ -46,10 +46,7 @@ func (s Store) local(key string, dest *Output) ([]byte, bool) {
 		if err := dest.Unpack(io.TeeReader(&body, h)); err != nil || body.N != 0 {
 			return nil, false
 		}
-		if dest.Digest != nil {
-			*dest.Digest = hex.EncodeToString(h.Sum(nil))
-		}
-		return nil, bytes.Equal(bindKey(h, key), want[:])
+		return nil, bytes.Equal(bindKey(h, key, dest.Digest), want[:])
 	}
 	data := make([]byte, info.Size())
 	if _, err := io.ReadFull(f, data); err != nil || !valid(key, data, dest) {
@@ -82,10 +79,7 @@ func transfer(src *os.File, dst io.Writer, key string, digest *string) ([]byte, 
 	if err := copyPayload(dst, src); err != nil {
 		return nil, err
 	}
-	if digest != nil {
-		*digest = hex.EncodeToString(h.Sum(nil))
-	}
-	return bindKey(h, key), nil
+	return bindKey(h, key, digest), nil
 }
 
 func (out Output) restore(f *os.File, key string, size int64) bool {
@@ -137,10 +131,7 @@ func (s Store) PutStream(key string, digest *string, write func(io.Writer) error
 		if err := write(io.MultiWriter(h, dst)); err != nil {
 			return err
 		}
-		if digest != nil {
-			*digest = hex.EncodeToString(h.Sum(nil))
-		}
-		_, err := dst.WriteAt(bindKey(h, key), 0)
+		_, err := dst.WriteAt(bindKey(h, key, digest), 0)
 		return err
 	})
 	if err != nil {
@@ -183,7 +174,7 @@ func (b *Blob) Discard() {
 func (b *Blob) Commit(kind string) (string, error) {
 	digest := hex.EncodeToString(b.sum.Sum(nil))
 	key := Key(kind, digest)
-	if _, err := b.file.WriteAt(bindKey(b.sum, key), 0); err != nil {
+	if _, err := b.file.WriteAt(bindKey(b.sum, key, nil), 0); err != nil {
 		return "", err
 	}
 	if err := b.file.Close(); err != nil {

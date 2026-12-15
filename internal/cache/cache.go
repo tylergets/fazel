@@ -55,7 +55,10 @@ func (s Store) url(key string) string {
 
 // Append the fixed-width key last. Streaming intermediates can snapshot
 // the content digest before binding the same hash state to the cache key.
-func bindKey(h hash.Hash, key string) []byte {
+func bindKey(h hash.Hash, key string, digest *string) []byte {
+	if digest != nil {
+		*digest = hex.EncodeToString(h.Sum(nil))
+	}
 	io.WriteString(h, key)
 	return h.Sum(nil)
 }
@@ -63,10 +66,7 @@ func bindKey(h hash.Hash, key string) []byte {
 func checksum(key string, data []byte, digest *string) []byte {
 	h := sha256.New()
 	h.Write(data)
-	if digest != nil {
-		*digest = hex.EncodeToString(h.Sum(nil))
-	}
-	return bindKey(h, key)
+	return bindKey(h, key, digest)
 }
 
 func valid(key string, entry []byte, dest *Output) bool {
@@ -119,7 +119,15 @@ func (s Store) GetOutput(key string, dest *Output) ([]byte, bool) {
 		return nil, false
 	}
 	if resp.ContentLength > StreamThreshold || resp.ContentLength < 0 {
-		if err := s.receive(key, resp.Body); err != nil {
+		// A single file can share the download's checksum pass. Keep both
+		// files private until the entire response has been verified.
+		if dest != nil && dest.Path != "" {
+			err := writeAtomic(dest.Path, dest.Mode, func(out *os.File) error {
+				return s.receive(key, resp.Body, out, dest.Digest)
+			})
+			return nil, err == nil
+		}
+		if err := s.receive(key, resp.Body, nil, nil); err != nil {
 			return nil, false
 		}
 		return s.local(key, dest)
@@ -214,7 +222,7 @@ var errInvalidRecord = errors.New("invalid cache record")
 
 // Never publish a partial upload. Verify the key-bound checksum as the
 // payload arrives, without retaining an artifact-sized buffer per request.
-func (s Store) receive(key string, body io.Reader) error {
+func (s Store) receive(key string, body io.Reader, out *os.File, digest *string) error {
 	var sum [sha256.Size]byte
 	if _, err := io.ReadFull(body, sum[:]); err != nil {
 		return errInvalidRecord
@@ -224,8 +232,14 @@ func (s Store) receive(key string, body io.Reader) error {
 			return err
 		}
 		h := sha256.New()
-		n, err := io.Copy(io.MultiWriter(f, h), io.LimitReader(body, maxRecordSize-sha256.Size+1))
-		if err != nil || n > maxRecordSize-sha256.Size || !bytes.Equal(sum[:], bindKey(h, key)) {
+		dst := io.MultiWriter(f, h)
+		if out != nil {
+			dst = io.MultiWriter(dst, out)
+		}
+		buf := transferBuffers.Get().(*[transferSize]byte)
+		defer transferBuffers.Put(buf)
+		n, err := io.CopyBuffer(dst, io.LimitReader(body, maxRecordSize-sha256.Size+1), buf[:])
+		if err != nil || n > maxRecordSize-sha256.Size || !bytes.Equal(sum[:], bindKey(h, key, digest)) {
 			return errInvalidRecord
 		}
 		return nil
@@ -259,7 +273,7 @@ func (s Store) Handler() http.Handler {
 					err = WriteFile(s.path(key), data, 0600)
 				}
 			} else {
-				err = s.receive(key, r.Body)
+				err = s.receive(key, r.Body, nil, nil)
 			}
 			if errors.Is(err, errInvalidRecord) {
 				http.Error(w, err.Error(), http.StatusBadRequest)
