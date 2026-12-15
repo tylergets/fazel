@@ -316,12 +316,16 @@ label_flag(name = "runtime", build_setting_default = ":default")
 filegroup(name = "default", srcs = ["default.txt"])
 filegroup(name = "second", srcs = ["second.txt"])
 config_setting(name = "other", flag_values = {":runtime": "//:second"})
+config_setting(name = "stamped", values = {"stamp": "1"})
 inspect(name = "report", runtime = ":runtime",
     selection = select({":other": "other", "//conditions:default": "base"}),
+    stamp = select({":stamped": True, "//conditions:default": False}),
     config_settings = select({"@platforms//os:windows": {}, "//conditions:default": {":runtime": "//:second"}}))`,
 		"default.txt": "",
 		"second.txt":  "",
 		"defs.bzl": `def _change(settings, attr):
+    if not hasattr(attr, "selection") or hasattr(attr, "stamp"):
+        fail("unexpected incoming attributes", dir(attr))
     if type(settings["//:runtime"]) != "Label" or type(attr.runtime) != "Label":
         fail(settings)
     return settings | {"//:runtime": attr.config_settings[attr.runtime]}
@@ -336,6 +340,7 @@ def _inspect(ctx):
 inspect = rule(implementation = _inspect, cfg = _incoming, attrs = {
     "runtime": attr.label(allow_single_file = True),
     "selection": attr.string(),
+    "stamp": attr.bool(),
     "config_settings": attr.label_keyed_string_dict(),
 })`,
 	}

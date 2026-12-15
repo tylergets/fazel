@@ -2,6 +2,7 @@ package build
 
 import (
 	"cmp"
+	"errors"
 	"fmt"
 	"maps"
 	"path"
@@ -1056,7 +1057,22 @@ func (a *analyzer) incomingAttrs(pkg string, c *customRule) error {
 		if !ok || attrs[field.name] != nil {
 			continue
 		}
+		if p.transitionOutputs == nil {
+			p.transitionOutputs = make(map[string]bool, len(c.cfg.outputs))
+			for _, output := range c.cfg.outputs {
+				key, err := a.transitionKey(c.cfg, output)
+				if err != nil {
+					return err
+				}
+				p.transitionOutputs[key] = true
+			}
+		}
 		val, err := expr.resolve(&p)
+		// A transition cannot read a select on one of its own outputs.
+		// The rule still resolves it in the resulting configuration.
+		if errors.Is(err, errTransitionSelect) || errors.Is(err, errNoMatch) {
+			continue
+		}
 		if err != nil {
 			return err
 		}
@@ -1119,18 +1135,11 @@ func (a *analyzer) configureContext(l label, r *rule, ctx *ruleContext) ([]label
 			if err := r.bindAttr(&p, attr.field, attr.value); err != nil {
 				return nil, err
 			}
-			if _, selected := attr.value.(*selectExpr); selected && c.incoming != nil && c.incoming.result == nil {
-				c.incoming.attrs[attr.field.name] = c.values[attr.field.name]
-			}
 		}
-		c.deferred = nil
-	}
-	// This rule may first be reached as the destination of a transition
-	// from another configuration. Preserve its own incoming values before
-	// replacing Labels with Targets, in case it is later requested directly.
-	if tr := c.incoming; tr != nil && tr.result == nil {
-		if err := a.transitionLabels(l.pkg, c, tr.attrs); err != nil {
-			return nil, err
+		// When first visited as a transition destination, keep the selects
+		// for a later direct visit, including their condition dependencies.
+		if tr := c.incoming; tr == nil || tr.result != nil {
+			c.deferred = nil
 		}
 	}
 	inputs, outputs := starlark.StringDict{}, starlark.StringDict{}

@@ -182,31 +182,33 @@ func (sl *stringList) Unpack(v starlark.Value) error {
 }
 
 type configCondition struct {
-	match bool
-	err   error
-	flags []flagMatch
+	match, resolved bool
+	err             error
+	flags           []flagMatch
+	options         []string
 }
 
 type flagMatch struct{ key, value string }
 
 type loader struct {
-	features    featureRequests
-	configured  bool // may resolve providers referenced by config_setting
-	ruleNames   map[*starlark.Builtin]string
-	repoCode    string
-	repoLabels  []string
-	dynamicRepo bool
-	loadAccess  map[string]*rule
-	httpRules   starlark.StringDict
-	a           *analyzer
-	pkg         string
-	rules       map[string]*rule
-	visibility  stringList
-	conditions  map[string]configCondition
-	modules     map[string]starlark.StringDict
-	env         starlark.StringDict
-	pending     []pendingRule
-	schemas     map[*starlark.Builtin]*starlark.Dict
+	transitionOutputs map[string]bool // only while assembling a rule transition's attr
+	features          featureRequests
+	configured        bool // may resolve providers referenced by config_setting
+	ruleNames         map[*starlark.Builtin]string
+	repoCode          string
+	repoLabels        []string
+	dynamicRepo       bool
+	loadAccess        map[string]*rule
+	httpRules         starlark.StringDict
+	a                 *analyzer
+	pkg               string
+	rules             map[string]*rule
+	visibility        stringList
+	conditions        map[string]configCondition
+	modules           map[string]starlark.StringDict
+	env               starlark.StringDict
+	pending           []pendingRule
+	schemas           map[*starlark.Builtin]*starlark.Dict
 }
 
 type pendingRule struct {
@@ -216,6 +218,7 @@ type pendingRule struct {
 
 var errForwardCondition = errors.New("unknown or cyclic select condition")
 var errNoMatch = errors.New("no matching select condition")
+var errTransitionSelect = errors.New("select reads an output of the rule transition")
 
 // A BUILD file may declare config_setting or an alias after its consumers.
 // Retain only the declarations that still need a local condition.
@@ -916,10 +919,38 @@ func (p *loader) condition(l label) (bool, error) {
 			conditions, rules = f.conditions, f.rules
 		}
 		if condition, ok := conditions[l.name]; ok {
+			if p.transitionOutputs != nil {
+				for _, key := range condition.options {
+					if p.transitionOutputs[key] {
+						return false, errTransitionSelect
+					}
+				}
+				for _, flag := range condition.flags {
+					key, err := p.a.parseLabel(l.pkg, flag.key)
+					if err != nil {
+						return false, err
+					}
+					if p.transitionOutputs[key.settingKey()] {
+						// Label flags forward the selected target as an alias.
+						// Bazel still exposes these selects to the transition.
+						defs := rules
+						if key.pkg != l.pkg {
+							f, err := p.a.load(key.pkg)
+							if err != nil {
+								return false, err
+							}
+							defs = f.rules
+						}
+						if def := defs[key.name]; def == nil || def.labelDefault == nil {
+							return false, errTransitionSelect
+						}
+					}
+				}
+			}
 			// A toolchain package may load conditions that in turn refer
 			// to its flags. Look up defaults only for consumed conditions,
 			// in the package that declared the config_setting.
-			if len(condition.flags) != 0 && condition.match {
+			if len(condition.flags) != 0 && condition.match && !condition.resolved {
 				owner := loader{a: p.a, pkg: l.pkg, rules: rules, configured: p.configured}
 				for _, flag := range condition.flags {
 					v, err := owner.flagValue(flag)
@@ -932,7 +963,7 @@ func (p *loader) condition(l label) (bool, error) {
 					}
 					condition.match = condition.match && match
 				}
-				condition.flags = nil
+				condition.resolved = true
 				conditions[l.name] = condition
 			}
 			return condition.match, condition.err
@@ -1100,6 +1131,7 @@ func (p *loader) builtin(thread *starlark.Thread, fn *starlark.Builtin, args sta
 		// No --define values are set in the default configuration.
 		match := defines == nil || defines.Len() == 0
 		var tests []flagMatch
+		var options []string
 		for _, dict := range []*starlark.Dict{values, flags} {
 			if dict == nil {
 				continue
@@ -1114,6 +1146,9 @@ func (p *loader) builtin(thread *starlark.Thread, fn *starlark.Builtin, args sta
 					key = l.String()
 				}
 				value, _ := starlark.AsString(item[1])
+				if dict == values {
+					options = append(options, "//command_line_option:"+key)
+				}
 				switch key {
 				case "cpu":
 					match = match && value == p.a.cpu()
@@ -1149,7 +1184,7 @@ func (p *loader) builtin(thread *starlark.Thread, fn *starlark.Builtin, args sta
 			}
 		}
 		match = match && p.a.targetCompatible(p.pkg, constraints)
-		p.conditions[name] = configCondition{match: match, flags: tests}
+		p.conditions[name] = configCondition{match: match, flags: tests, options: options}
 	case "select":
 		var choices *starlark.Dict
 		var msg string
