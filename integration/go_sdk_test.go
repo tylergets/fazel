@@ -148,6 +148,16 @@ func main() { fmt.Printf("{\"openapi\":%q}", api.Version) }
 	return module
 }
 
+const gazelleModule = `
+bazel_dep(name="gazelle", version="0.51.3")
+bazel_dep(name="package_metadata", version="0.0.7")
+go_deps = use_extension("@gazelle//:extensions.bzl", "go_deps")
+go_deps.from_file(go_mod="//:go.mod")
+use_repo(go_deps, "com_github_google_uuid")
+`
+
+const uuidMod = "module example.org/demo\ngo 1.26.0\nrequire github.com/google/uuid v1.6.0\n"
+
 func TestVitestGoGenerator(t *testing.T) {
 	s := setup(t)
 	p := vitestProject
@@ -173,12 +183,7 @@ func TestVitestGoGenerator(t *testing.T) {
 			}
 			return string(data)
 		}
-		module := read("MODULE.bazel") + "\n" + goGeneratorModule(t, dir) + `
-bazel_dep(name="gazelle", version="0.51.3")
-bazel_dep(name="package_metadata", version="0.0.7")
-go_deps = use_extension("@gazelle//:extensions.bzl", "go_deps")
-go_deps.from_file(go_mod="//:go.mod")
-use_repo(go_deps, "com_github_google_uuid")
+		module := read("MODULE.bazel") + "\n" + goGeneratorModule(t, dir) + gazelleModule + `
 bazel_dep(name="llvm", version="0.8.27")
 glibc = use_extension("@llvm//runtimes/glibc/extension:glibc.bzl", "glibc")
 use_repo(glibc, "glibc")
@@ -190,7 +195,7 @@ register_toolchains("@glibc//:all")
 		writeWorkspace(t, dir, map[string]string{
 			"MODULE.bazel": module,
 			"BUILD":        strings.ReplaceAll(read("BUILD"), `data = [":lib",`, `data = [":schema", ":lib",`) + "\n" + schemaRule,
-			"go.mod":       "module example.org/demo\ngo 1.26.0\nrequire github.com/google/uuid v1.6.0\n",
+			"go.mod":       uuidMod,
 			"go.sum":       uuidSum,
 			"lib/goidc/BUILD.bazel": `load("@rules_go//go:def.bzl", "go_library")
 go_library(name="goidc", srcs=["goidc.go"], importpath="example.org/demo/lib/goidc",
@@ -233,10 +238,15 @@ var Version = "3.1.0-" + goidc.ID
 	}
 	want := products(ref, "bazel")
 	local := t.TempDir()
+	proxy := filepath.Join(t.TempDir(), "proxy")
 	targets := append([]string{"--repository_disable_download", "--jobs=8"}, p.targets...)
 	for _, version := range []string{"9.3.3", ""} {
 		t.Setenv("USE_BAZEL_VERSION", version)
 		if version == "" {
+			if err := os.Symlink(strings.TrimPrefix(os.Getenv("GO_MODULE_PROXY"), "file://"), proxy); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("GOPROXY", "file://"+proxy)
 			t.Setenv("GO_REPOSITORY_USE_HOST_CACHE", "0")
 			t.Setenv("GO_REPOSITORY_USE_HOST_MODCACHE", "0")
 			t.Setenv("TMPDIR", t.TempDir())
@@ -261,8 +271,20 @@ var Version = "3.1.0-" + goidc.ID
 				compareProducts(t, want, products(fresh, "fazel"))
 				t.Logf("%d products matched Bazel after HTTP restoration: %+v", len(want), st)
 			})
-		} else if dirs, err := filepath.Glob(filepath.Join(os.TempDir(), "fazel-repo-*")); err != nil || len(dirs) != 0 {
-			t.Fatalf("repository scratch directories left after analysis: %v %v", dirs, err)
+		} else {
+			// Discard the only module proxy after Gazelle's private module
+			// cache has gone away. A different graph must reuse the import.
+			if dirs, err := filepath.Glob(filepath.Join(os.TempDir(), "fazel-repo-*")); err != nil || len(dirs) != 0 {
+				t.Fatalf("repository scratch directories left after analysis: %v %v", dirs, err)
+			}
+			if err := os.Remove(proxy); err != nil {
+				t.Fatal(err)
+			}
+			st := s.build(t, dir, local, targets...)
+			if st.Hit || st.Evaluations == 0 || st.Executed != 0 || st.Restored == 0 {
+				t.Fatalf("offline build after test: %+v", st)
+			}
+			t.Logf("reused Gazelle import without module proxy: %+v", st)
 		}
 		// Probe and then require the very same configured toolchain.
 		writeWorkspace(t, dir, map[string]string{
@@ -316,6 +338,34 @@ func BenchmarkGoSDK(b *testing.B) {
 			"BUILD": `load("@go_sdk//:version.bzl", "MAJOR_VERSION", "MINOR_VERSION", "PATCH_VERSION")
 genrule(name="version", srcs=["@go_sdk//:lib/wasm/wasm_exec.js"], outs=["version.txt"],
         cmd="echo %s.%s.%s > $@ && cat $< >> $@" % (MAJOR_VERSION, MINOR_VERSION, PATCH_VERSION))`,
+		})
+	})
+}
+
+// Load the actual go_library emitted by Gazelle without compiling the
+// standard library. Compare GoInfo's import path and ordered source list.
+func BenchmarkGazelleRepository(b *testing.B) {
+	b.Setenv("USE_BAZEL_VERSION", "9.3.3")
+	b.Setenv("GO_REPOSITORY_USE_HOST_CACHE", "0")
+	b.Setenv("GO_REPOSITORY_USE_HOST_MODCACHE", "0")
+	b.Setenv("GOPROXY", os.Getenv("GO_MODULE_PROXY"))
+	benchmarkBuild(b, project{name: b.Name(), targets: []string{"//:inspect"}, count: 1}, func(dir string) {
+		writeWorkspace(b, dir, map[string]string{
+			"MODULE.bazel": "module(name=\"demo\")\n" + goGeneratorModule(b, dir) + gazelleModule + `
+bazel_dep(name="protobuf", version="36.2")
+bazel_dep(name="rules_python", version="2.5.2")
+bazel_dep(name="bazel_lib", version="3.7.0")`,
+			"go.mod": uuidMod,
+			"go.sum": uuidSum,
+			"BUILD": `load(":inspect.bzl", "inspect")
+inspect(name="inspect", dep="@com_github_google_uuid//:uuid")`,
+			"inspect.bzl": `load("@rules_go//go:def.bzl", "GoInfo")
+def _impl(ctx):
+    info = ctx.attr.dep[GoInfo]
+    out = ctx.actions.declare_file("package.txt")
+    ctx.actions.write(out, info.importpath + "\n" + "\n".join([s.path for s in info.srcs]))
+    return [DefaultInfo(files=depset([out]))]
+inspect = rule(implementation=_impl, attrs={"dep":attr.label(providers=[GoInfo])})`,
 		})
 	})
 }

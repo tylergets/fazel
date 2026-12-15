@@ -853,9 +853,16 @@ func TestRepositoryToolSearch(t *testing.T) {
 	writeWorkspace(t, os.Getenv("BAZEL_DISTDIR"), map[string]string{"default.txt": "missing"})
 	writeWorkspace(t, dir, map[string]string{
 		"MODULE.bazel": `module(name="demo")
+seed = use_repo_rule("//:find.bzl", "seed")
+seed(name="upstream", text="")
 find = use_repo_rule("//:find.bzl", "find")
 find(name="found")`,
-		"find.bzl": fmt.Sprintf(`def _impl(ctx):
+		"find.bzl": fmt.Sprintf(`def _seed(ctx):
+    ctx.file("BUILD", 'exports_files(["input"])')
+    ctx.file("input", ctx.attr.text)
+seed = repository_rule(implementation=_seed, attrs={"text":attr.string()})
+
+def _impl(ctx):
     ctx.download("https://example.invalid/default.txt", "fallback", sha256="%x")
     tool = ctx.which("fazel-probe")
     suffix = ctx.path(Label("//:suffix"))
@@ -865,6 +872,7 @@ find(name="found")`,
     ctx.watch(extra)
     result = ctx.execute([tool]).stdout if tool else ctx.read("fallback")
     result += ctx.execute(["cat", extra]).stdout
+    result += ctx.execute(["cat", ctx.path(Label("@upstream//:input"))]).stdout
     ctx.file("BUILD", 'exports_files(["result"])')
     ctx.file("result", result + (ctx.read(suffix) if suffix.exists else ""))
     return ctx.repo_metadata(reproducible=True)
@@ -899,6 +907,11 @@ find = repository_rule(implementation=_impl)`, sha256.Sum256([]byte("missing")))
 	check("edited-one?", true)
 	writeWorkspace(t, dir, map[string]string{"extra text": "-two"})
 	check("edited-two?", false)
+	// The importing rule and all its direct arguments stay identical.
+	// Only a generated repository read by the command has changed.
+	editArchiveSource(t, filepath.Join(dir, "MODULE.bazel"), `text=""`, `text="-transitive"`)
+	check("edited-two-transitive?", false)
+	check("edited-two-transitive?", true)
 }
 
 func TestArchiveInspection(t *testing.T) {

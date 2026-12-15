@@ -23,6 +23,7 @@ import (
 // directory. Extensions that only declare repositories never need one.
 type repoWork struct {
 	*resolver
+	name          string
 	environ       stringList
 	root          *os.Root
 	files         map[string]repoFile
@@ -50,7 +51,7 @@ func (w *repoWork) open() error {
 	if w.root != nil {
 		return nil
 	}
-	dir, err := os.MkdirTemp("", "fazel-repo-*")
+	dir, err := w.scratchDir()
 	if err != nil {
 		return err
 	}
@@ -66,6 +67,22 @@ func (w *repoWork) open() error {
 	}
 	w.files = nil
 	return nil
+}
+
+// Configuration files such as go.env embed the absolute scratch path.
+// Prefer a stable name so identical inputs still match after a BUILD edit.
+// Never open an existing directory, even after a crash or a concurrent build.
+func (w *repoWork) scratchDir() (string, error) {
+	if w.name != "" {
+		key := cache.Key("repo-work", []string{w.a.store.Dir, w.name})
+		dir := filepath.Join(os.TempDir(), "fazel-repo-"+key[:24])
+		if err := os.Mkdir(dir, 0700); err == nil {
+			return dir, nil
+		} else if !os.IsExist(err) {
+			return "", err
+		}
+	}
+	return os.MkdirTemp("", "fazel-repo-*")
 }
 
 func (w *repoWork) close() {
@@ -604,7 +621,7 @@ func (w *repoWork) workingCopy(dir string) (string, error) {
 	if private := w.workdirs[dir]; private != "" {
 		return private, nil
 	}
-	for _, r := range w.a.graph.Repositories {
+	for name, r := range w.a.graph.Repositories {
 		if r.localRoot != dir || !r.Archive.pinned() {
 			continue
 		}
@@ -616,7 +633,7 @@ func (w *repoWork) workingCopy(dir string) (string, error) {
 			w.workdirs = map[string]string{}
 		}
 		w.workdirs[dir] = private
-		w.dynamicInputs = true
+		w.trackTree(name)
 		return private, os.CopyFS(private, os.DirFS(dir))
 	}
 	return "", fmt.Errorf("unsupported repository working directory %q", dir)
@@ -884,8 +901,12 @@ func (w *repoWork) finish() (*repository, error) {
 }
 
 func (r *repository) materializeGenerated(c repositoryCache) error {
+	return r.publishGenerated(c, cache.Key("generated-repo", generatedManifest(r.Generated)))
+}
+
+func (r *repository) publishGenerated(c repositoryCache, tree string) error {
 	base := path.Join(c.store.Dir, "repositories")
-	r.localRoot = path.Join(base, cache.Key("generated-repo", r.Generated))
+	r.localRoot = path.Join(base, tree)
 	if info, err := os.Stat(r.localRoot); err == nil && info.IsDir() {
 		return nil
 	}

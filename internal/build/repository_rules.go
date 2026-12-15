@@ -146,7 +146,7 @@ func (r *resolver) repositoryRule(prefix string, p *loader) builtinFunc {
 			}
 			r.pending[full] = func() error {
 				thread := p.thread(full, pkg)
-				work := repoWork{resolver: r, environ: environ}
+				work := repoWork{resolver: r, environ: environ, name: full}
 				thread.SetLocal("repository", &work)
 				defer work.close()
 				fields := starlark.StringDict{

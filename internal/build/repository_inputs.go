@@ -62,6 +62,7 @@ func (w *repoWork) source(l labelValue) (repoSource, error) {
 		if err := w.a.graph.Repositories[repo].ensureFiles(w.a.repositoryCache); err != nil {
 			return repoSource{}, err
 		}
+		w.trackTree(repo)
 	}
 	// Repository rules resolve labels as paths, not configured targets.
 	// For example, a lockfile can name a patch below another BUILD file.
@@ -115,7 +116,8 @@ func (w *repoWork) trackSource(name, digest string) {
 			w.inputs.Sources[name] = digest
 		}
 	} else {
-		w.dynamicInputs = true
+		repo, _ := splitRepository(name)
+		w.trackTree(repo)
 	}
 	if digest == "" {
 		if w.a.graph.MissingFiles == nil {
@@ -157,7 +159,8 @@ func (s repoSource) observe() (starlark.Bool, error) {
 		if src := g.Repositories.sourcePath(name); !filepath.IsAbs(src) {
 			w.trackExistence(src, true)
 		} else {
-			w.dynamicInputs = true
+			repo, _ := splitRepository(name)
+			w.trackTree(repo)
 		}
 		return true, nil
 	}

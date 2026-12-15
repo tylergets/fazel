@@ -134,8 +134,13 @@ func benchmarkBuild(b *testing.B, p project, populate func(string)) {
 	s := setup(b)
 	ref := b.TempDir()
 	populate(ref)
-	if p.name == "BenchmarkGoSDK" {
+	goRepo := p.name == "BenchmarkGazelleRepository"
+	goSDK := goRepo || p.name == "BenchmarkGoSDK"
+	if goSDK {
 		flags := []string{"--jobs=8", "--shell_executable=" + os.Getenv("EXAMPLES_SHELL")}
+		if goRepo {
+			flags = append(flags, "--repo_env=GOPROXY", "--repo_env=GO_REPOSITORY_USE_HOST_CACHE", "--repo_env=GO_REPOSITORY_USE_HOST_MODCACHE")
+		}
 		run(b, ref, os.Getenv("BAZEL_9"), bazel9Args(b.TempDir(), "build", append(flags, p.targets...)...)...)
 		p.targets = append([]string{"--repository_disable_download"}, p.targets...)
 	} else {
@@ -155,7 +160,7 @@ func benchmarkBuild(b *testing.B, p project, populate func(string)) {
 		tiers := []string{"cold", "warm", "fresh"}
 		if p.name == "BenchmarkMemory" {
 			tiers = []string{"cold", "warm", "repeat", "edit", "fresh"}
-		} else if p.name == "BenchmarkGoSDK" {
+		} else if goSDK {
 			tiers = []string{"cold", "warm", "reanalysis"}
 		}
 		for _, tier := range tiers {
@@ -169,7 +174,11 @@ func benchmarkBuild(b *testing.B, p project, populate func(string)) {
 				// changing the expected contents of the index.
 				editArchiveSource(b, filepath.Join(dir, "BUILD"), "wc -c $(SRCS)", "LC_ALL=C wc -c $(SRCS)")
 			} else if tier == "reanalysis" {
-				editArchiveSource(b, filepath.Join(dir, "BUILD"), "genrule(", "# force reanalysis\ngenrule(")
+				marker := "genrule("
+				if goRepo {
+					marker = "inspect("
+				}
+				editArchiveSource(b, filepath.Join(dir, "BUILD"), marker, "# force reanalysis\n"+marker)
 			}
 			args := append([]string{"build", "--stats", "--cache-dir=" + disk, "--jobs=8"}, p.buildArgs()...)
 			cmd := exec.CommandContext(b.Context(), tool.binary, args...)

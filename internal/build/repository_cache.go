@@ -2,6 +2,7 @@ package build
 
 import (
 	"encoding/json"
+	"maps"
 	"os"
 	"path"
 	"runtime"
@@ -44,8 +45,8 @@ func (p *loader) repositoryKey(impl starlark.Callable, attrs starlark.StringDict
 		env[name] = environmentKey(name)
 	}
 	repositoryToolPath(env)
-	// Older readers do not validate workspace reads and executable searches.
-	return cache.Key("repo-call-v5", []any{p.repoCode, fn.Position().String(), attrs.String(), environ, env})
+	// Older readers do not validate external repository dependencies.
+	return cache.Key("repo-call-v6", []any{p.repoCode, fn.Position().String(), attrs.String(), environ, env})
 }
 
 func repositoryToolPath(env map[string]string) string {
@@ -71,6 +72,7 @@ type repoInputs struct {
 	Tools    []repoToolInput
 	Env      map[string]string `json:",omitempty"`
 	Sources  map[string]string `json:",omitempty"` // workspace reads, including absent patches
+	Trees    map[string]string `json:",omitempty"` // canonical repo -> immutable tree key
 	Which    map[string]string `json:",omitempty"` // executable searches, including misses
 	Executed bool
 }
@@ -80,16 +82,58 @@ type repoRecord struct {
 	Files  map[string]repoFile
 }
 
-// Only retain successful, explicitly reproducible imports with pinned
-// downloads. External source reads and unpinned metadata still require
-// the complete analysis graph's input validation.
-func (w *repoWork) remember(key string, repo *repository) {
-	if key == "" || w.dynamicInputs || len(w.downloads) == 0 || len(repo.Generated) == 0 {
+// A tool built from a vendored repository can watch thousands of files.
+// One immutable tree identity covers the files, missing paths and working
+// directory together. Local overrides still need full graph validation.
+func (w *repoWork) trackTree(name string) {
+	r := w.a.graph.Repositories[name]
+	if r == nil || r.localRoot == "" || !r.Archive.pinned() && r.Generated == nil {
+		w.dynamicInputs = true
 		return
 	}
-	data, err := json.Marshal(repoRecord{w.inputs, repo.Generated})
+	if w.inputs.Trees == nil {
+		w.inputs.Trees = map[string]string{}
+	}
+	w.inputs.Trees[name] = path.Base(r.localRoot)
+}
+
+// Keep large bootstrap binaries out of JSON and use their digests when
+// naming the generated tree. The original map still owns the actual bytes.
+func generatedManifest(files map[string]repoFile) map[string]repoFile {
+	var compact map[string]repoFile
+	for name, file := range files {
+		if len(file.Data) < largeLiteral {
+			continue
+		}
+		if compact == nil {
+			compact = maps.Clone(files)
+		}
+		file.Blob, file.Data = cache.Digest(file.Data), nil
+		compact[name] = file
+	}
+	if compact != nil {
+		return compact
+	}
+	return files
+}
+
+// Only reuse successful, explicitly reproducible imports with pinned
+// downloads or tools run against immutable dependencies.
+func (w *repoWork) remember(key string, repo *repository) {
+	if key == "" || w.dynamicInputs || len(repo.Generated) == 0 ||
+		len(w.downloads) == 0 && (!w.inputs.Executed || len(w.inputs.Trees) == 0) {
+		return
+	}
+	local := cache.Store{Dir: w.a.store.Dir}
+	files := generatedManifest(repo.Generated)
+	for name, file := range files {
+		if file.Blob != "" {
+			local.Put(cache.Key("repository-file", file.Blob), repo.Generated[name].Data)
+		}
+	}
+	data, err := json.Marshal(repoRecord{w.inputs, files})
 	if err == nil {
-		cache.Store{Dir: w.a.store.Dir}.Put(key, data)
+		local.Put(key, data)
 	}
 }
 
@@ -97,7 +141,8 @@ func (w *repoWork) reuse(key string) *repository {
 	if key == "" {
 		return nil
 	}
-	data, ok := cache.Store{Dir: w.a.store.Dir}.Get(key)
+	local := cache.Store{Dir: w.a.store.Dir}
+	data, ok := local.Get(key)
 	var cached repoRecord
 	if !ok || json.Unmarshal(data, &cached) != nil || len(cached.Files) == 0 {
 		return nil
@@ -133,6 +178,15 @@ func (w *repoWork) reuse(key string) *repository {
 			return nil
 		}
 	}
+	for name, want := range cached.Inputs.Trees {
+		if _, err := w.materialize(name, name); err != nil {
+			return nil
+		}
+		r := w.a.graph.Repositories[name]
+		if r == nil || r.ensureFiles(w.a.repositoryCache) != nil || path.Base(r.localRoot) != want {
+			return nil
+		}
+	}
 	for _, tool := range cached.Inputs.Tools {
 		repo, _ := splitRepository(tool.Package)
 		if repo != "" && w.a.graph.Repositories[repo] == nil {
@@ -146,8 +200,22 @@ func (w *repoWork) reuse(key string) *repository {
 	if cached.Inputs.Executed {
 		repositoryToolPath(w.a.graph.RepoEnv)
 	}
+	// Compute the tree key while the manifest is compact. GetOutput checks
+	// each binary's digest and the key-bound checksum in the same pass.
+	tree := cache.Key("generated-repo", cached.Files)
+	for name, file := range cached.Files {
+		if file.Blob != "" {
+			var digest string
+			raw, ok := local.GetOutput(cache.Key("repository-file", file.Blob), &cache.Output{Digest: &digest})
+			if !ok || digest != file.Blob {
+				return nil
+			}
+			file.Data, file.Blob = raw, ""
+			cached.Files[name] = file
+		}
+	}
 	repo := &repository{Generated: cached.Files}
-	if err := repo.materializeGenerated(w.a.repositoryCache); err != nil {
+	if err := repo.publishGenerated(w.a.repositoryCache, tree); err != nil {
 		return nil
 	}
 	for name, digest := range cached.Inputs.Sources {
