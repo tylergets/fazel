@@ -566,7 +566,7 @@ func analyze(targets []string, store cache.Store, stats *Stats, opts Options) (g
 	if err != nil {
 		return graph{}, err
 	}
-	keyParts := []string{"graph-v143", runtime.GOOS, runtime.GOARCH, version, opts.Mode, opts.Command, os.Getenv("FAZEL_SCRIPT_SHELL"), ignoreDigest}
+	keyParts := []string{"graph-v144", runtime.GOOS, runtime.GOARCH, version, opts.Mode, opts.Command, os.Getenv("FAZEL_SCRIPT_SHELL"), ignoreDigest}
 	// Worktrees often build identical labels with different SDK versions.
 	// Keep their analysis records side by side rather than overwriting the
 	// last graph whenever a checkout changes the root module.
@@ -978,8 +978,7 @@ func (a *analyzer) resolveRule(l label, r *rule) (target, error) {
 	// different package, or refer forward in this one. Resolve it only
 	// for requested targets, after the incoming transition.
 	if r.kind != "toolchain" && len(r.targetConstraints) != 0 {
-		f := a.files[l.pkg]
-		p := loader{a: a, pkg: l.pkg, conditions: f.conditions, rules: f.rules, configured: true}
+		p := loader{a: a, pkg: l.pkg, configured: true}
 		match, err := p.matchConstraints(r.targetConstraints)
 		if err != nil {
 			return target{}, err

@@ -1100,7 +1100,9 @@ func (p *loader) matchCondition(l label, constraintOnly bool) (bool, error) {
 			return p.a.targetHas(l), nil
 		}
 		conditions, rules := p.conditions, p.rules
-		if l.pkg != p.pkg {
+		// A check outside BUILD evaluation (e.g. on the host platform)
+		// has no in-progress declarations. Load even a same-package alias.
+		if l.pkg != p.pkg || rules == nil {
 			f, err := p.a.load(l.pkg)
 			if err != nil {
 				return false, err

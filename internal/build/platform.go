@@ -90,6 +90,10 @@ func (a *analyzer) platformConstraints(l label, seen map[label]bool) (map[label]
 		if err != nil {
 			return nil, err
 		}
+		value, err = a.followAliases(value)
+		if err != nil {
+			return nil, err
+		}
 		file, err := a.load(value.pkg)
 		if err != nil {
 			return nil, err

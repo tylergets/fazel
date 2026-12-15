@@ -1221,8 +1221,10 @@ selection, `BINDIR` and `TARGET_CPU` for the host and the `rules_go`
 can use `rules_go` CPU aliases in both execution and target constraints.
 Fazel checks `exec_compatible_with` against the host, including when the
 target is ARM64. `rule()` and `exec_group()` take strings in a list or
-tuple. Target attributes also accept `Label` values. Target constraints
-respect `constraint_setting` defaults. The C++ toolchain only targets
+tuple. Target attributes also accept `Label` values. Host and target
+constraints apply `constraint_setting` defaults independently. Platforms
+can inherit aliased constraint values, and `ctx.target_platform_has_constraint`
+reports the selected value after transitions. The C++ toolchain only targets
 Linux x86-64.
 
 `ctx.actions.run` passes arguments directly to the executable. Tool runfiles

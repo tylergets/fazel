@@ -187,7 +187,9 @@ func (c *ruleContext) Attr(name string) (starlark.Value, error) {
 			if !ok {
 				return nil, fmt.Errorf("expected constraint label")
 			}
-			return starlark.Bool(c.actions.analyzer.targetMatches(c.actions.owner.pkg, l.String())), nil
+			p := loader{a: c.actions.analyzer, configured: true}
+			match, err := p.matchCondition(l.label, true)
+			return starlark.Bool(match), err
 		}), nil
 	case "expand_make_variables":
 		return starlark.NewBuiltin(name, c.actions.expandMakeVariables), nil

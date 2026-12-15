@@ -574,8 +574,7 @@ func (a *analyzer) registrationType(pkg string, r *rule) (label, error) {
 	if len(r.targetConstraints) != 0 {
 		// rules_go registers CPU aliases. Resolve them against the target
 		// platform just as for an ordinary rule, including setting defaults.
-		f := a.files[pkg]
-		p := loader{a: a, pkg: pkg, conditions: f.conditions, rules: f.rules, configured: true}
+		p := loader{a: a, pkg: pkg, configured: true}
 		if match, err := p.matchConstraints(r.targetConstraints); err != nil || !match {
 			return label{}, err
 		}
@@ -587,22 +586,10 @@ func (a *analyzer) registrationType(pkg string, r *rule) (label, error) {
 }
 
 // Execution stays on the local host even when a transition selects a
-// different target CPU. Resolve aliases in the declaring package first.
+// different target CPU. Check defaults on the host, not the target.
 func (a *analyzer) execCompatible(pkg string, constraints []string) (bool, error) {
-	for _, constraint := range constraints {
-		if platformMatches(constraint) {
-			continue
-		}
-		dep, err := a.parseLabelMode(pkg, constraint, true)
-		if err != nil {
-			return false, err
-		}
-		dep, err = a.followAliases(dep)
-		if err != nil || !hostHas(constraintLabel(dep)) {
-			return false, err
-		}
-	}
-	return true, nil
+	host := loader{a: a.base, pkg: pkg, configured: true}
+	return host.matchConstraints(constraints)
 }
 
 func (a *analyzer) requireHost(pkg string, constraints []string) error {

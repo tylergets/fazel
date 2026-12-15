@@ -227,7 +227,7 @@ constraint_setting(name = "runtime", default_constraint_value = ":standard")
 constraint_value(name = "standard", constraint_setting = ":runtime")
 toolchain(name = "local", toolchain_type = ":kind", toolchain = ":host", use_target_platform_constraints = True)
 toolchain(name = "arm", toolchain_type = ":kind", toolchain = ":cross_arm",
-          exec_compatible_with = ["@io_bazel_rules_go//go/toolchain:amd64"], target_compatible_with = ["@io_bazel_rules_go//go/toolchain:arm64", ":standard"])
+          exec_compatible_with = ["@io_bazel_rules_go//go/toolchain:amd64", ":standard"], target_compatible_with = ["@io_bazel_rules_go//go/toolchain:arm64", ":standard"])
 toolchain(name = "intel", toolchain_type = ":kind", toolchain = ":cross_intel",
           exec_compatible_with = ["@host_constraints//cpu:x86_64"], target_compatible_with = ["@io_bazel_rules_go//go/toolchain:amd64"])
 toolchain(name = "zz_fallback", toolchain_type = ":kind", toolchain = ":host")
@@ -287,12 +287,15 @@ func TestSplitSettings(t *testing.T) {
 flag(name = "flag", build_setting_default = False)
 names(name = "names", build_setting_default = [])
 count(name = "count", build_setting_default = 7)
-constraint_setting(name = "tier")
+constraint_setting(name = "tier", default_constraint_value = ":desktop")
+constraint_value(name = "desktop", constraint_setting = ":tier")
 constraint_value(name = "server", constraint_setting = ":tier")
-platform(name = "base", constraint_values = [":server"])
+alias(name = "remote", actual = ":server")
+platform(name = "base", constraint_values = [":remote"])
 platform(name = "worker", parents = [":base"])
 config_setting(name = "selected", flag_values = {":names": "b", ":flag": "true"})
 info(name = "info", flag = ":flag", names = ":names", count = ":count",
+    tiers = [":desktop", ":remote"], exec_compatible_with = [":desktop"],
     selected = select({":selected": "yes", ":server": "server", "//conditions:default": "no"}))
 collect(name = "report", dep = ":info")`,
 		"defs.bzl": `Info = provider(fields = ["value"])
@@ -302,9 +305,11 @@ flag = rule(implementation = _value, build_setting = config.bool())
 names = rule(implementation = _value, build_setting = config.string_list())
 count = rule(implementation = _value, build_setting = config.int())
 def _info(ctx):
-    return [Info(value = "%s %s %s %s %s %s" % (ctx.var["BINDIR"], ctx.var["TARGET_CPU"],
-        ctx.attr.flag[Info].value, ctx.attr.count[Info].value, ctx.attr.names[Info].value, ctx.attr.selected))]
+    active = [ctx.target_platform_has_constraint(dep[platform_common.ConstraintValueInfo]) for dep in ctx.attr.tiers]
+    return [Info(value = "%s %s %s %s %s %s %s" % (ctx.var["BINDIR"], ctx.var["TARGET_CPU"],
+        ctx.attr.flag[Info].value, ctx.attr.count[Info].value, ctx.attr.names[Info].value, ctx.attr.selected, active))]
 info = rule(implementation = _info, attrs = {
+    "tiers": attr.label_list(),
     "flag": attr.label(), "count": attr.label(), "names": attr.label(), "selected": attr.string(),
 })
 def _split(settings, attr):
