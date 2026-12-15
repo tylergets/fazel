@@ -66,6 +66,59 @@ consume(name="invalid", dep=":empty", out="bad")`,
 	}
 }
 
+// Gazelle generates repo-wide metadata. The empty list on the metadata
+// producer itself prevents a self-edge, and must also be visible on ctx.files.
+func TestPackageMetadata(t *testing.T) {
+	s := setup(t)
+	for _, version := range []string{"", "9.3.3"} {
+		t.Setenv("USE_BAZEL_VERSION", version)
+		dir, local, root := t.TempDir(), t.TempDir(), t.TempDir()
+		attr := "applicable_licenses"
+		if version != "" {
+			attr = "package_metadata"
+		}
+		writeWorkspace(t, dir, map[string]string{
+			"MODULE.bazel": `module(name="demo")
+bazel_dep(name="platforms",version="1.1.0")`,
+			"report.bzl": `def _impl(ctx):
+    attr = "package_metadata" if hasattr(ctx.attr, "package_metadata") else "applicable_licenses"
+    names = [dep.label.name for dep in getattr(ctx.attr, attr)]
+    paths = [f.path for f in getattr(ctx.files, attr)]
+    out = ctx.actions.declare_file(ctx.label.name + ".txt")
+    ctx.actions.write(out, "\n".join([attr] + names + paths))
+    return [DefaultInfo(files=depset([out]))]
+report = rule(implementation=_impl)`,
+			"BUILD": fmt.Sprintf(`load(":report.bzl", "report")
+report(name="a", %s=[], visibility=["//visibility:public"])
+report(name="b", %s=[], visibility=["//visibility:public"])`, attr, attr),
+			"lib/BUILD": `load("//:report.bzl", "report")
+report(name="inherited")`,
+			"other/BUILD": fmt.Sprintf(`load("//:report.bzl", "report")
+package(default_%s=["//:b"])
+report(name="package_default")
+report(name="empty", %s=[])`, attr, attr),
+		})
+		p := project{name: "metadata", count: 3, targets: []string{"//lib:inherited", "//other:package_default", "//other:empty"}}
+		for _, name := range []string{"", "a", "b"} {
+			if name != "" {
+				writeWorkspace(t, dir, map[string]string{"REPO.bazel": fmt.Sprintf(`repo(default_%s=["//:%s"])`, attr, name)})
+			}
+			if version == "" {
+				flags := []string{"--enable_bzlmod", "--registry=file://" + os.Getenv("BAZEL_REGISTRY")}
+				run(t, dir, "bazel", bazelArgs(root, true, append(flags, p.targets...)...)...)
+			} else {
+				run(t, dir, os.Getenv("BAZEL_9"), bazel9Args(root, "build", p.targets...)...)
+			}
+			want := p.products(t, filepath.Join(dir, "bazel-bin"))
+			st := s.build(t, dir, local, p.targets...)
+			if st.Hit || name != "" && (st.Restored != 2 || st.Executed != 1) {
+				t.Fatalf("version=%q default=%q: %+v", version, name, st)
+			}
+			compareProducts(t, want, p.products(t, filepath.Join(dir, "fazel-bin")))
+		}
+	}
+}
+
 // A filegroup requests only a named output; its contents depend on the
 // selected toolchain and the order and values of configured dictionary keys.
 func TestConfiguredOutputGroup(t *testing.T) {

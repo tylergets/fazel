@@ -1,6 +1,19 @@
 package build
 
-import "go.starlark.net/starlark"
+import (
+	"strings"
+
+	"go.starlark.net/starlark"
+)
+
+// Bazel 9 renamed applicable_licenses and moved the metadata providers
+// from the execution configuration to the null configuration.
+func (a *analyzer) metadataAttr() string {
+	if strings.HasPrefix(a.bazelVersion, "9.") {
+		return "package_metadata"
+	}
+	return "applicable_licenses"
+}
 
 // A package-wide license can point back at a large root BUILD file. Avoid
 // pulling in its packaging toolchains just to read a flag. Resolve the edge

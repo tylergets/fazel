@@ -665,12 +665,7 @@ func (p *loader) defineRule(thread *starlark.Thread, _ *starlark.Builtin, args s
 			}
 			delete(c.values, key) // implicit outputs appear only in ctx.outputs
 		}
-		// Bazel 9 renamed applicable_licenses and moved the metadata
-		// providers from the exec configuration to the null configuration.
-		meta := "applicable_licenses"
-		if strings.HasPrefix(p.a.bazelVersion, "9.") {
-			meta = "package_metadata"
-		}
+		meta := p.a.metadataAttr()
 		c.values[meta] = emptyTags
 		if len(metadata) != 0 {
 			c.metadata = &metadataEdge{name: meta, labels: metadata}
@@ -1425,16 +1420,16 @@ func (a *analyzer) configureContext(l label, r *rule, ctx *ruleContext) ([]label
 		return nil, err
 	}
 	ctx.files, ctx.toolchains = filesByAttr, toolchains
-	if m := c.metadata; m != nil {
-		m.a, m.pkg = a, l.pkg
-		ctx.metadata = m
-		filesByAttr[m.name] = nil
-	}
 	if err := a.resolveExecGroups(c.defPkg, c.groups, actions); err != nil {
 		return nil, err
 	}
 	ctx.attr, ctx.file, ctx.executable = record("attr", c.values), record("file", inputs), record("executable", executables)
 	if ctx.rule == nil {
+		filesByAttr[a.metadataAttr()] = nil
+		if m := c.metadata; m != nil {
+			m.a, m.pkg = a, l.pkg
+			ctx.metadata = m
+		}
 		outputs.Freeze()
 		ctx.outputs = &ruleOutputs{Struct: record("outputs", outputs), names: r.outs}
 		if r.executable {
