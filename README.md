@@ -116,6 +116,19 @@ action keys. Replacing just `ar` reuses the objects. In `dbg` mode the
 example's custom compile embeds the absolute execution directory in DWARF,
 so its object, archive and binary differ between Bazel and Fazel.
 
+The [rules_cc benchmark](benchmarks/CCAPI_BENCHMARKS.md) runs the archive
+example in five cache states. Editing `foo.c` changes only `object.o`,
+`archive.a` and `main`. Both tools reuse the other two objects. Medians
+over three rounds at `88259ea`:
+
+| Build | Fazel | Batch Bazel 7.6.0 | Fazel actions restored |
+| --- | ---: | ---: | ---: |
+| Cold | 68.2 ms | 3.585 s | 0 of 5 |
+| Same checkout | 4.0 ms | 2.674 s | 5 of 5 |
+| Fresh checkout, disk | 4.4 ms | 2.707 s | 5 of 5 |
+| Fresh worker, HTTP | 7.2 ms | 2.851 s | 5 of 5 |
+| Source edit | 48.7 ms | 2.109 s | 2 of 5 |
+
 The [packaging benchmark](benchmarks/TAR_BENCHMARKS.md) uses `tar.bzl` 0.10.4
 and bsdtar to archive Brotli's 92 C sources and headers, release notes and a
 generated version file. The archive, mtree manifest and version file match
@@ -1143,6 +1156,7 @@ nix develop -c go test -count=1 -v ./...          # Run tests with verbose outpu
 ./scripts/benchmark.sh 20                         # Regenerate benchmarks/BENCHMARKS.md
 ./scripts/benchmark.sh --upstream 3               # Upstream projects and generators
 ./scripts/benchmark.sh --conversion 3             # C++ archive links, HTTP restore and a source edit
+./scripts/benchmark.sh --ccapi 3                  # rules_cc Starlark compile, archive and native link
 ./scripts/benchmark.sh --registry 3               # RE2 and glog with transitive dependencies
 ./scripts/benchmark.sh --logging 3                # glog and gflags only
 ./scripts/benchmark.sh --sqlite 3                 # SQLite shell and libraries from the registry

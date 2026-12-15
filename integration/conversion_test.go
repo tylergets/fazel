@@ -12,20 +12,51 @@ import (
 
 var conversionProject = project{"double-conversion 3.3.0", "DOUBLE_CONVERSION_SRC", []string{"//:cctest"}, 24}
 
+func editCCAPI(t testing.TB, dir string) {
+	t.Helper()
+	// Change the machine code without changing main's expected exit status.
+	editArchiveSource(t, filepath.Join(dir, "examples/my_c_archive/foo.c"),
+		"return 42;", "volatile int n = 42; return n;")
+}
+
+func BenchmarkCCAPI(b *testing.B) {
+	benchmarkProjects(b, []project{ccAPIProject}, `- Reproduce with `+"`./scripts/benchmark.sh --ccapi 3`"+`. Nix uses the pinned
+  registry to fetch rules_cc 0.0.14 and bazel_skylib 1.6.1. A standalone
+  WORKSPACE loads the original my_c_compile and my_c_archive packages.
+- Both Starlark rules call cc_common.configure_features. The custom
+  compile produces object.o. The archive rule combines archive.a with
+  a native cc_library through CcInfo. A native cc_binary links main.
+  The comparison includes all three objects, the archive and the executable.
+  Each executable must exit successfully outside the timed interval.
+- Cold starts with empty action caches. Same checkout and source edit reuse
+  the cold workspace. Fresh checkout uses the warm disk cache. Fresh worker
+  uses a new local cache and a separately seeded loopback HTTP server for
+  each tool. Both restore all five actions from HTTP.
+- The edit makes foo.c read its result from a volatile local. The custom
+  compile, archive and final link rerun; both native objects are reused.
+- Both tools use eight jobs, offline dependencies and Nix GCC. Bazel 7.6.0
+  runs in batch mode with --dynamic_mode=off, local execution and a
+  pre-extracted installation. Tool order alternates by round.
+`)
+}
+
 func editConversion(t testing.TB, dir string) {
 	t.Helper()
-	path := filepath.Join(dir, "double-conversion/cached-powers.cc")
+	// Fold the local offset variable into the index calculation.
+	editArchiveSource(t, filepath.Join(dir, "double-conversion/cached-powers.cc"),
+		"  int foo = kCachedPowersOffset;\n  int index =\n      (foo +", "  int index =\n      (kCachedPowersOffset +")
+}
+
+func editArchiveSource(t testing.TB, path, before, after string) {
+	t.Helper()
 	src, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Fold the local offset variable into the index calculation.
-	before := []byte("  int foo = kCachedPowersOffset;\n  int index =\n      (foo +")
-	after := []byte("  int index =\n      (kCachedPowersOffset +")
-	if bytes.Count(src, before) != 1 {
-		t.Fatal("cached power lookup changed")
+	if bytes.Count(src, []byte(before)) != 1 {
+		t.Fatalf("unexpected upstream source in %s", path)
 	}
-	if err := os.WriteFile(path, bytes.Replace(src, before, after, 1), 0644); err != nil {
+	if err := os.WriteFile(path, bytes.Replace(src, []byte(before), []byte(after), 1), 0644); err != nil {
 		t.Fatal(err)
 	}
 }

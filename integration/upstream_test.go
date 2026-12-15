@@ -1510,17 +1510,28 @@ func benchmarkProjects(b *testing.B, projects []project, scope string) {
 		summary   string
 	}
 	tiers := []buildTier{{name: "Cold", reanalyze: true}, {name: "Warm disk"}}
-	conversion := len(projects) == 1 && projects[0].src == conversionProject.src
+	var editArchive func(testing.TB, string)
+	var checkArchive func(testing.TB, string)
+	var executable string
+	if len(projects) == 1 {
+		switch projects[0].src {
+		case conversionProject.src:
+			editArchive, checkArchive, executable = editConversion, checkConversion, "cctest"
+		case ccAPIProject.src:
+			editArchive, executable = editCCAPI, "examples/my_c_archive/main"
+			checkArchive = func(t testing.TB, bin string) { run(t, bin, filepath.Join(bin, executable)) }
+		}
+	}
 	var bazelRemote, fazelRemote *httptest.Server
 	var seed map[string]fingerprint
-	if conversion {
+	if editArchive != nil {
 		p := projects[0]
 		tiers = []buildTier{
-			{name: "Cold", reanalyze: true, summary: "24 local"},
+			{name: "Cold", reanalyze: true, summary: fmt.Sprintf("%d local", p.actions())},
 			{name: "Same checkout", sameDir: true, summary: "1 process: 1 internal"},
-			{name: "Fresh checkout, disk", summary: "24 disk cache hit"},
-			{name: "Fresh worker, HTTP", http: true, summary: "24 remote cache hit"},
-			{name: "Source edit", sameDir: true, edit: editConversion, rerun: 3, changed: true, summary: "3 local"},
+			{name: "Fresh checkout, disk", summary: fmt.Sprintf("%d disk cache hit", p.actions())},
+			{name: "Fresh worker, HTTP", http: true, summary: fmt.Sprintf("%d remote cache hit", p.actions())},
+			{name: "Source edit", sameDir: true, edit: editArchive, rerun: 3, changed: true, summary: "3 local"},
 		}
 		bazelRemote = httptest.NewServer(bazelHTTP(cache.Store{Dir: b.TempDir()}))
 		defer bazelRemote.Close()
@@ -1529,8 +1540,8 @@ func benchmarkProjects(b *testing.B, projects []project, scope string) {
 		seed = p.products(b, filepath.Join(bz, "bazel-bin"))
 		s.build(b, fz, local, p.buildArgs()...)
 		compareProducts(b, seed, p.products(b, filepath.Join(fz, "fazel-bin")))
-		checkConversion(b, filepath.Join(bz, "bazel-bin"))
-		checkConversion(b, filepath.Join(fz, "fazel-bin"))
+		checkArchive(b, filepath.Join(bz, "bazel-bin"))
+		checkArchive(b, filepath.Join(fz, "fazel-bin"))
 		fazelRemote = httptest.NewServer(cache.Store{Dir: local}.Handler())
 		defer fazelRemote.Close()
 	}
@@ -1650,10 +1661,18 @@ func benchmarkProjects(b *testing.B, projects []project, scope string) {
 						row.execution = append(row.execution, time.Duration(st.Execution)*time.Microsecond)
 					}
 					got := p.products(b, filepath.Join(dir, tool+"-bin"))
-					if conversion {
-						checkConversion(b, filepath.Join(dir, tool+"-bin"))
-						if state.changed && got["cctest"] == seed["cctest"] {
-							b.Fatal("source edit did not change cctest")
+					if checkArchive != nil {
+						checkArchive(b, filepath.Join(dir, tool+"-bin"))
+						if state.changed && got[executable] == seed[executable] {
+							b.Fatalf("source edit did not change %s", executable)
+						}
+						if state.changed && p.src == ccAPIProject.src {
+							for name, file := range seed {
+								changes := name == executable || name == "examples/my_c_archive/object.o" || name == "examples/my_c_archive/archive.a"
+								if (file != got[name]) != changes {
+									b.Fatalf("%s: unexpected invalidation of %s after editing foo.c", tool, name)
+								}
+							}
 						}
 					}
 					if p.src == glopProject.src {
@@ -1691,9 +1710,12 @@ func benchmarkProjects(b *testing.B, projects []project, scope string) {
 		inputs = "Both tools run the original provider examples and a synthetic graph using the same upstream library rule."
 	}
 	workspace := "uses a fresh workspace"
-	if conversion {
+	if editArchive != nil {
 		title = "C++ archive linking with double-conversion 3.3.0"
-		workspace = "builds the upstream //:cctest target"
+		if projects[0].src == ccAPIProject.src {
+			title = "Starlark compilation and archive linking with rules_cc 0.0.14"
+		}
+		workspace = "builds the upstream " + projects[0].targets[0] + " target"
 	}
 	fmt.Fprintf(&report, `# %s
 
@@ -1713,7 +1735,11 @@ executable bits and any symlink targets after every build.
 			}
 			row := results[i][tier]
 			faz, baz := medianSeconds(row.faz), medianSeconds(row.baz)
-			fmt.Fprintf(&report, "| %s | %d | %s | %.3f | %.3f | %.2f× |\n", p.name, p.count, cacheName.name, faz, baz, baz/faz)
+			precision := 3
+			if p.src == ccAPIProject.src {
+				precision = 6 // A warm build takes only a few milliseconds.
+			}
+			fmt.Fprintf(&report, "| %s | %d | %s | %.*f | %.*f | %.2f× |\n", p.name, p.count, cacheName.name, precision, faz, precision, baz, baz/faz)
 		}
 	}
 	report.WriteString(`
@@ -1741,7 +1767,7 @@ Separate medians exclude some process overhead and need not sum to wall time.
 	}
 	report.WriteString("\n## Scope and method\n\n")
 	report.WriteString(scope)
-	if !modern && !conversion {
+	if !modern && editArchive == nil {
 		report.WriteString(benchmarkMethod)
 	}
 	saveReport(b, report.String())
