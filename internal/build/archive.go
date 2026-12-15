@@ -51,10 +51,12 @@ func (src *archiveSource) pinned() bool {
 
 func pinnedArchive(raw, digest, integrity, prefix, format string) (*archiveSource, error) {
 	u, err := url.Parse(raw)
-	if err != nil || !validPath(path.Base(u.Path)) || prefix != "" && !fs.ValidPath(prefix) {
+	// A trailing directory separator is optional (e.g. rules_swift's
+	// swift-protobuf archive). Validate the directory before matching members.
+	if err != nil || !validPath(path.Base(u.Path)) || prefix != "" && !fs.ValidPath(strings.TrimSuffix(prefix, "/")) {
 		return nil, fmt.Errorf("invalid archive URL or strip_prefix: %q, %q", raw, prefix)
 	}
-	source := &archiveSource{File: path.Base(u.Path), Prefix: prefix, NPM: npmURL(raw)}
+	source := &archiveSource{File: path.Base(u.Path), Prefix: strings.TrimSuffix(prefix, "/"), NPM: npmURL(raw)}
 	if integrity != "" {
 		if digest != "" {
 			return nil, fmt.Errorf("specify only one of sha256 and integrity")

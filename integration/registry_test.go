@@ -78,7 +78,7 @@ func TestHTTPArchive(t *testing.T) {
 		writeWorkspace(t, dir, map[string]string{
 			"WORKSPACE": fmt.Sprintf(`workspace(name="demo")
 load("@bazel_tools//tools/build_defs/repo:http.bzl", "http_archive")
-http_archive(name="assets", urls=["https://example.invalid/%s"], strip_prefix="pkg", sha256="%x",
+http_archive(name="assets", urls=["https://example.invalid/%s"], strip_prefix="pkg/", sha256="%x",
     patches=["//:version.patch"])`, archive, digest),
 			"version.patch": "--- .bazelversion\n+++ .bazelversion\n@@ -1 +1 @@\n-7.7.1\n+7.7.2\n",
 			"suffix":        "",

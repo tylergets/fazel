@@ -64,6 +64,7 @@
         "rules_img/0.3.28" "package_metadata/0.0.10" "rules_runfiles_group/0.1.0" "sha256.bzl/0.0.1"
         "aspect_rules_lint/2.9.1" "jq.bzl/0.6.0" "diff.bzl/0.5.1"
         "rules_buf/0.5.2" "rules_buf/0.6.1"
+        "rules_swift/3.1.2"
         "aspect_rules_ts/3.9.2"
         "buildifier_prebuilt/10.3.0.1"
         "rules_multitool/1.11.1"
