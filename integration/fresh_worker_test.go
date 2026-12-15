@@ -11,6 +11,26 @@ import (
 	"fazel/internal/cache"
 )
 
+type buildSamples map[string][]time.Duration
+
+func (samples buildSamples) record(b *testing.B, tool string, wall time.Duration, st stats, products int) {
+	b.Helper()
+	for stage, d := range map[string]time.Duration{
+		"wall": wall, "analysis": time.Duration(st.Analysis) * time.Microsecond,
+		"inputs": time.Duration(st.Inputs) * time.Microsecond, "execution": time.Duration(st.Execution) * time.Microsecond,
+	} {
+		key := tool + "-" + stage + "-ms"
+		samples[key] = append(samples[key], d)
+	}
+	b.Logf("%s: %s, %d products, %+v", tool, wall, products, st)
+}
+
+func (samples buildSamples) report(b *testing.B) {
+	for key, values := range samples {
+		b.ReportMetric(medianSeconds(values)*1000, key)
+	}
+}
+
 // Prime each server with its own binary. The client has no prior checkout,
 // extracted repositories, analysis records or action results.
 func BenchmarkFreshWorker(b *testing.B) {
@@ -87,7 +107,7 @@ func BenchmarkFreshWorker(b *testing.B) {
 				defer server.Close()
 				clients = append(clients, client{name, tool, append([]string{"--remote-cache=" + server.URL}, args...)})
 			}
-			samples := make(map[string][]time.Duration)
+			samples := buildSamples{}
 			for b.Loop() {
 				b.StopTimer()
 				for _, c := range clients {
@@ -101,14 +121,7 @@ func BenchmarkFreshWorker(b *testing.B) {
 						b.Fatalf("%s fresh worker: %+v", c.name, st)
 					}
 					compareProducts(b, want, products(dir, "fazel"))
-					for stage, d := range map[string]time.Duration{
-						"wall": wall, "analysis": time.Duration(st.Analysis) * time.Microsecond,
-						"inputs": time.Duration(st.Inputs) * time.Microsecond, "execution": time.Duration(st.Execution) * time.Microsecond,
-					} {
-						key := c.name + "-" + stage + "-ms"
-						samples[key] = append(samples[key], d)
-					}
-					b.Logf("%s: %s, %d products, %+v", c.name, wall, len(want), st)
+					samples.record(b, c.name, wall, st, len(want))
 					// Keep disk use bounded for multi-gigabyte SDK trials.
 					for _, tree := range []string{dir, local} {
 						if err := os.RemoveAll(tree); err != nil {
@@ -119,9 +132,7 @@ func BenchmarkFreshWorker(b *testing.B) {
 				slices.Reverse(clients)
 				b.StartTimer()
 			}
-			for key, values := range samples {
-				b.ReportMetric(medianSeconds(values)*1000, key)
-			}
+			samples.report(b)
 		})
 	}
 }

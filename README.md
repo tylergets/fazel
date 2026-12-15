@@ -1418,6 +1418,8 @@ from 895 to 765 ms. Linux swaps verified trees into place atomically.
 It can reuse an existing tree when the cache record and all members still
 match their local metadata, including inode and change time. On a downstream
 miss, Fazel can stage a private copy-on-write snapshot of a verified tree.
+This cut median [OpenTelemetry edit time](benchmarks/OTEL_BENCHMARKS.md#repeated-consumer-edits)
+from 435 to 246 ms on Btrfs.
 If a member changed or the filesystem cannot clone it, Fazel discards the
 partial snapshot and verifies a fresh copy from the cache. `Args.add_all` and
 `add_joined` expand declared directory inputs into sorted file paths at

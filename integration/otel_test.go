@@ -2,14 +2,17 @@ package integration_test
 
 import (
 	"bytes"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"fazel/internal/cache"
 )
@@ -89,6 +92,74 @@ func BenchmarkOpenTelemetry(b *testing.B) {
 `)
 }
 
+func buildOtel(t testing.TB, ref, root, target string) {
+	t.Helper()
+	flags := []string{"--jobs=8", "--spawn_strategy=processwrapper-sandbox", "--shell_executable=" + os.Getenv("EXAMPLES_SHELL")}
+	flags = append(flags, gazelleRepoFlags...)
+	run(t, ref, os.Getenv("BAZEL_9"), bazel9Args(root, "build", append(flags, target)...)...)
+}
+
+// Change only a trailing comment so each build has a new action key but
+// all products, including the compiled consumer, must match the same oracle.
+func BenchmarkOpenTelemetryEdits(b *testing.B) {
+	s := setup(b)
+	gazelleCaches(b, "OTEL_MODULE_PROXY")
+	b.Setenv("USE_BAZEL_VERSION", "9.3.3")
+	otelWorkspace(b)
+	p := otelProject
+	ref := p.checkout(b)
+	buildOtel(b, ref, b.TempDir(), p.targets[0])
+	want := p.products(b, filepath.Join(ref, "bazel-bin"))
+	const source = "lib/observability/export.go"
+	original, err := os.ReadFile(filepath.Join(ref, source))
+	if err != nil {
+		b.Fatal(err)
+	}
+	type client struct {
+		suite
+		name, dir, disk string
+	}
+	args := p.buildArgs()
+	var clients []client
+	for _, name := range []string{"fazel", "baseline"} {
+		tool := s
+		if name == "baseline" {
+			tool.binary = os.Getenv("FAZEL_BENCHMARK_BASELINE")
+			if tool.binary == "" {
+				continue
+			}
+		}
+		c := client{tool, name, p.checkout(b), b.TempDir()}
+		c.build(b, c.dir, c.disk, args...)
+		if st := c.build(b, c.dir, c.disk, args...); !st.Hit || st.Restored != p.actions() {
+			b.Fatalf("%s warm: %+v", c.name, st)
+		}
+		clients = append(clients, c)
+	}
+	samples := buildSamples{}
+	i := 0
+	for b.Loop() {
+		b.StopTimer()
+		i++
+		for _, c := range clients {
+			writeWorkspace(b, c.dir, map[string]string{source: fmt.Sprintf("%s// edit %d\n", original, i)})
+			b.StartTimer()
+			start := time.Now()
+			st := c.build(b, c.dir, c.disk, args...)
+			wall := time.Since(start)
+			b.StopTimer()
+			if !st.Hit || st.Evaluations != 0 || st.Executed != 1 || st.Restored != p.actions()-1 {
+				b.Fatalf("%s edit: %+v", c.name, st)
+			}
+			compareProducts(b, want, p.products(b, filepath.Join(c.dir, "fazel-bin")))
+			samples.record(b, c.name, wall, st, len(want))
+		}
+		slices.Reverse(clients)
+		b.StartTimer()
+	}
+	samples.report(b)
+}
+
 func TestOpenTelemetry(t *testing.T) {
 	s := setup(t)
 	gazelleCaches(t, "OTEL_MODULE_PROXY")
@@ -98,9 +169,7 @@ func TestOpenTelemetry(t *testing.T) {
 	ref, root := p.checkout(t), t.TempDir()
 	build := func(target string) map[string]fingerprint {
 		t.Helper()
-		flags := []string{"--jobs=8", "--spawn_strategy=processwrapper-sandbox", "--shell_executable=" + os.Getenv("EXAMPLES_SHELL")}
-		flags = append(flags, gazelleRepoFlags...)
-		run(t, ref, os.Getenv("BAZEL_9"), bazel9Args(root, "build", append(flags, target)...)...)
+		buildOtel(t, ref, root, target)
 		return p.products(t, filepath.Join(ref, "bazel-bin"))
 	}
 	want := build(otelProject.targets[0])

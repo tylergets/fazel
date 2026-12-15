@@ -53,3 +53,28 @@ Separate medians exclude some process overhead and need not sum to wall time.
   stamps for unchanged groups of intermediate files.
 - Renaming the consumer's exported variable changes its Go export data and
   reruns one compilation. The 176 imported libraries stay cached.
+
+## Repeated consumer edits
+
+The Go compiler needs a private copy of the standard library on each miss.
+On Linux with Btrfs, cloning verified files instead of unpacking the tree
+record reduced median wall time by 44% across nine alternating pairs.
+
+| Revision | Wall (ms) | Analysis | Inputs | Execution |
+| --- | ---: | ---: | ---: | ---: |
+| `6e9f9d4` | 434.8 | 28.71 | 2.966 | 393.2 |
+| `102e4b9` | 245.6 | 29.19 | 2.924 | 204.2 |
+
+This separate benchmark changes a trailing comment in `export.go` on
+each iteration. The action key changes but the Go outputs stay identical,
+so all 18 builds could be compared against one sandboxed Bazel 9.3.3
+build. Each matched 920 products, compiled one package, restored 181
+actions and evaluated zero BUILD files. Each binary had its own warm
+checkout and disk cache. The new binary finished faster in every pair
+on a Ryzen 9 7940HS with eight jobs, while other builds shared the host.
+
+```sh
+FAZEL_BENCHMARK_BASELINE=/absolute/path/to/6e9f9d4/fazel nix develop -c go test \
+  -run '^$' -bench '^BenchmarkOpenTelemetryEdits$' \
+  -benchtime=9x -count=1 -timeout=25m -v ./integration
+```
