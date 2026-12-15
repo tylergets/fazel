@@ -566,10 +566,7 @@ func (p *loader) load(parent, text string) (starlark.StringDict, error) {
 		repoOnly := func(_ *starlark.Thread, fn *starlark.Builtin, _ starlark.Tuple, _ []starlark.Tuple) (starlark.Value, error) {
 			return nil, fmt.Errorf("%s cannot be called from a BUILD file", fn.Name())
 		}
-		return starlark.StringDict{
-			"http_archive": starlark.NewBuiltin("http_archive", repoOnly),
-			"http_file":    starlark.NewBuiltin("http_file", repoOnly),
-		}, nil
+		return httpRules(repoOnly, repoOnly), nil
 	}
 	l, err := p.a.parseLabel(parent, text)
 	if err != nil {

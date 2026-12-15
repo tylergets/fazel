@@ -213,10 +213,10 @@ from `rules_tf` 0.0.10. The formatter gets the OpenTofu executable through
 `@tf_toolchains//:tofu`'s `DefaultInfo.files_to_run` and compares the entire
 `tf/def.bzl` after a two-hunk override against Bazel 9. These registrations don't require
 building LLVM, Python runners or Terraform. `TestPatchedVite` and `TestOxfmt`
-also load `aspect_gazelle_js` 2.0.0 and `rules_go` 0.65.0 before the JavaScript
-toolchains. This evaluates `@default_rust_toolchains//...` and
-`@go_toolchains//:all`, including Go's Apple platform table, without fetching
-a Rust or Go SDK.
+also load `aspect_gazelle_js` 2.0.0, `aspect_rules_lint` 2.9.1 and `rules_go`
+0.65.0 before the JavaScript toolchains. This evaluates
+`@default_rust_toolchains//...`, `@sarif_parser_toolchains//:all` and
+`@go_toolchains//:all` without fetching a Rust or Go SDK or the SARIF parser.
 
 In the [TypeScript 7 benchmark](benchmarks/TYPESCRIPT_BENCHMARKS.md),
 streaming directory outputs cut cold peak RSS from **411 to 135 MiB**.
@@ -847,7 +847,7 @@ With this file in `docs/BUILD`, `fazel build //docs:manual` writes
 | `build`, `run`, `test`, `//:all`, `//...`, `--jobs` | Query commands, test sharding and runfiles manifests |
 | `.bzl` macros, `native`, `glob`, `subpackages`, `package`, `exports_files`, `alias`, `local_repository`, WORKSPACE `http_archive` | General WORKSPACE macros and arbitrary network fetches |
 | Symbolic `macro()` with typed attributes, `configurable`, label defaults, visibility forwarding and selected `inherit_attrs` sources | Finalizers, full macro visibility and naming enforcement, and arbitrary native attribute inheritance |
-| `bazel_dep`, local registry selection with `max_compatibility_level`, `local_path_override`, `single_version_override`, `use_extension`, `use_repo`, `override_repo`, `use_repo_rule`, pinned `http_file` and `http_archive` | Simultaneous versions of a module, root archive and Git overrides, network registries |
+| `bazel_dep`, local registry selection with `max_compatibility_level`, `local_path_override`, `single_version_override`, `use_extension`, `use_repo`, `override_repo`, `use_repo_rule`, pinned `http_file`, `http_jar` and `http_archive` | Simultaneous versions of a module, root archive and Git overrides, network registries |
 | `tag_class`, label and label-list tags, `module_ctx.modules`, dev dependencies, `repository_rule` attributes, `path`, `workspace_root`, `which`, `execute`, `read`, `delete`, generated files and `symlink` to files within the repository | Arbitrary absolute host commands and links to other repositories or directories |
 | `repository_ctx.download` and `module_ctx.download` with SHA-256 or SHA-256/384/512 integrity pins, `block = False` and `wait()`; automatic public npm, GitHub release asset and pinned registry archive downloads | Arbitrary network downloads |
 | `repository_ctx.download_and_extract` with SHA-256/384/512 pins, `canonical_id`, `stripPrefix`, additional archives in separate new directories, reads, file writes and `repository_ctx.template` | Overlapping extractions and extraction into a writable command tree |
@@ -918,7 +918,7 @@ Fazel checks the read-only distdir and shared local cache first. It downloads
 missing pinned module archives from the HTTPS URLs in the local registry's
 `source.json` files, public npm tarballs from `https://registry.npmjs.org`,
 versioned Node.js distributions from `https://nodejs.org/dist/` and pinned
-GitHub release assets used by `http_file`, `http_archive`,
+GitHub release assets used by `http_file`, `http_jar`, `http_archive`,
 `repository_ctx.download` or `repository_ctx.download_and_extract`.
 Two releases can share a filename such as `copy_directory-linux_amd64`.
 If the distdir has a different version, Fazel looks up the requested release
@@ -973,7 +973,10 @@ analysis hit, a fresh worker skips pinned archives used only to load rules
 and toolchains. It checks their declarations and registry inputs, including
 patches and overlays. It still restores archives that supply action inputs
 or repository executables, or have override patches or commands. For
-`http_file`, Fazel checks the SHA-256 of the input on every build.
+`http_file` and `http_jar`, Fazel checks the SHA-256 of the input on every
+build. Both accept hex `sha256` or `sha256-…` integrity pins. `http_jar`
+exposes the JAR as `//jar:file` and a Java import as `//jar:jar`. The default
+filename is `downloaded.jar`; set `downloaded_file_name` to change it.
 
 For XZ tarballs of at least 8 MiB, Fazel also compresses the original tar
 stream with Zstandard during extraction. It publishes the snapshot only

@@ -712,8 +712,14 @@ func TestVitest(t *testing.T) {
 	checkRulesJS(t, vitestProject, "test")
 }
 
-// Registration order matters: visit both Gazelle's recursive Rust pattern
-// and rules_go before the Node and copy_directory toolchains match.
+const lintModules = `bazel_dep(name = "aspect_rules_lint", version = "2.9.1")
+bazel_dep(name = "aspect_tools_telemetry", version = "0.5.2")
+bazel_dep(name = "rules_multitool", version = "1.11.1")
+bazel_dep(name = "buildifier_prebuilt", version = "10.3.0.1")
+`
+
+// Visit Gazelle's recursive Rust pattern, the SARIF parser and rules_go
+// before the Node and copy_directory toolchains match.
 func registerGazelle(t testing.TB, dir string, locked bool) {
 	t.Helper()
 	module, err := os.ReadFile(filepath.Join(dir, "MODULE.bazel"))
@@ -721,7 +727,7 @@ func registerGazelle(t testing.TB, dir string, locked bool) {
 		t.Fatal(err)
 	}
 	deps := `bazel_dep(name = "aspect_gazelle_js", version = "2.0.0")
-bazel_dep(name = "rules_go", version = "0.65.0", repo_name = "io_bazel_rules_go")
+` + lintModules + `bazel_dep(name = "rules_go", version = "0.65.0", repo_name = "io_bazel_rules_go")
 bazel_dep(name = "llvm", version = "0.8.27")
 bazel_dep(name = "rules_cc", version = "0.2.30")
 bazel_dep(name = "rules_shell", version = "0.10.0")
@@ -842,7 +848,6 @@ use_repo(glibc, "glibc")
 register_toolchains("@glibc//:all")
 register_toolchains("@llvm//toolchain:all", "//tools/python:pytest_toolchain", "//tools/arduino:toolchain")
 bazel_dep(name = "aspect_rules_ts", version = "3.9.2", dev_dependency = True)
-bazel_dep(name = "aspect_tools_telemetry", version = "0.5.2")
 ts = use_extension("@aspect_rules_ts//ts:extensions.bzl", "ext", dev_dependency = True)
 ts.deps(ts_version_from = "//:ts-version.json")
 use_repo(ts, "npm_typescript")

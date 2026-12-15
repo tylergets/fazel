@@ -61,6 +61,7 @@
       # language toolchains that aren't selected by js_test.
       bazel9Modules = [
         "aspect_tools_telemetry/0.5.2"
+        "aspect_rules_lint/2.9.1" "jq.bzl/0.6.0" "diff.bzl/0.5.1" "rules_buf/0.5.2"
         "aspect_rules_ts/3.9.2"
         "buildifier_prebuilt/10.3.0.1"
         "rules_multitool/1.11.1"
@@ -91,6 +92,18 @@
       };
       distdir = pkgs.linkFarm "bazel-distdir" ([
         javaArchive
+        (download "https://github.com/google/google-java-format/releases/download/v1.17.0/google-java-format-1.17.0-all-deps.jar"
+          "sha256-MwaLu9zhCZmC7BFx9eICiY6zXykZz0hhQeQ5/G46QgM=")
+        # rules_lint brings in rules_buf, whose registration downloads
+        # the entire host tool suite during Bazel 9 toolchain resolution.
+        (download "https://github.com/bufbuild/buf/releases/download/v1.47.2/sha256.txt"
+          "sha256-Gze3XcCnd6DLoX+iYEvJkG5Vu0xXiCPYt6j+P8n+RDk=")
+        (download "https://github.com/bufbuild/buf/releases/download/v1.47.2/buf-Linux-x86_64"
+          "sha256-OgxNqNRu6oE2r/pj2yAsdqRPgRI4QWC3PD//sc8Utdg=")
+        (download "https://github.com/bufbuild/buf/releases/download/v1.47.2/protoc-gen-buf-breaking-Linux-x86_64"
+          "sha256-4yaqgjapbyk5PDccBmWmqDKtEZtvlfkNeluuZth5wtw=")
+        (download "https://github.com/bufbuild/buf/releases/download/v1.47.2/protoc-gen-buf-lint-Linux-x86_64"
+          "sha256-ApUxx7LUCRNHrTFZ6gC+LLH9kds2g6/kE9DzV0rriPw=")
         (download "https://github.com/hermeticbuild/rules_rust/releases/download/source-00f8db0ed456a59c5bf0643692cc5b30e564018e/rules_rust-00f8db0ed456a59c5bf0643692cc5b30e564018e.tar.gz"
           "sha256-Z3RuLjo5ikuYo2rSkVNS2VxjyFDiwrGP1PODCpyqP2k=")
         (let url = "https://github.com/hermeticbuild/rust-redist/releases/download/1.97.1/manifest.json";

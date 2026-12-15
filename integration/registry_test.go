@@ -137,6 +137,54 @@ http_archive(name="assets", urls=["https://example.invalid/%s"], strip_prefix="p
 	runBuild(sha256.Sum256(data), "gzip: invalid checksum")
 }
 
+// The SARIF toolchain loads http_jar without calling it. Exercise the
+// formatter extension that actually consumes the rule, plus a direct
+// import with a custom filename and SRI instead of a hex digest.
+func TestHTTPJar(t *testing.T) {
+	s := setup(t)
+	t.Setenv("USE_BAZEL_VERSION", "9.3.3")
+	t.Setenv("DO_NOT_TRACK", "1")
+	checkout := func() string {
+		dir := vitestProject.checkout(t)
+		module, err := os.ReadFile(filepath.Join(dir, "MODULE.bazel"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		writeWorkspace(t, dir, map[string]string{
+			"MODULE.bazel": string(module) + "\n" + lintModules + `
+bazel_dep(name = "rules_java", version = "9.3.0")
+fmt = use_extension("@aspect_rules_lint//format:extensions.bzl", "tools")
+fmt.google_java_format()
+fmt.ktfmt()
+use_repo(fmt, "google-java-format")
+jar = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_jar")
+jar(name = "custom", downloaded_file_name = "formatter.jar",
+    integrity = "sha256-MwaLu9zhCZmC7BFx9eICiY6zXykZz0hhQeQ5/G46QgM=",
+    urls = ["https://example.invalid/google-java-format-1.17.0-all-deps.jar"])
+`,
+			"BUILD": `genrule(name = "formatters", srcs = ["@google-java-format//jar:file", "@custom//jar:file"],
+    outs = ["jars.txt"], cmd = "sha256sum $(SRCS) > $@")`,
+		})
+		return dir
+	}
+	const target = "//:formatters"
+	ref := checkout()
+	run(t, ref, os.Getenv("BAZEL_9"), bazel9Args(t.TempDir(), "build", target)...)
+	p := project{name: "Google Java Format", count: 1}
+	want := p.products(t, filepath.Join(ref, "bazel-bin"))
+	local := t.TempDir()
+	remote := httptest.NewServer(cache.Store{Dir: local}.Handler())
+	defer remote.Close()
+	for _, worker := range []string{local, t.TempDir()} {
+		dir := checkout()
+		st := s.build(t, dir, worker, "--repository_disable_download", "--remote-cache="+remote.URL, target)
+		if worker != local && (!st.Hit || st.Restored != 1) {
+			t.Fatalf("offline worker: %+v", st)
+		}
+		compareProducts(t, want, p.products(t, filepath.Join(dir, "fazel-bin")))
+	}
+}
+
 func TestRuleExecutionConstraints(t *testing.T) {
 	s := setup(t)
 	dir, local := t.TempDir(), t.TempDir()

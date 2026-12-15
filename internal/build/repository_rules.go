@@ -1,11 +1,13 @@
 package build
 
 import (
+	"crypto"
 	"encoding/hex"
 	"fmt"
 	"net/url"
 	"os"
 	"path"
+	"strings"
 
 	"fazel/internal/cache"
 	"go.starlark.net/starlark"
@@ -21,43 +23,81 @@ func (r *resolver) register(prefix, name string, repo *repository) (starlark.Val
 	return starlark.None, nil
 }
 
+func httpRules(archive, file builtinFunc) starlark.StringDict {
+	return starlark.StringDict{
+		"http_archive": starlark.NewBuiltin("http_archive", archive),
+		"http_file":    starlark.NewBuiltin("http_file", file),
+		"http_jar":     starlark.NewBuiltin("http_jar", file),
+	}
+}
+
 // The input phase verifies the declared digest on every build, including graph hits.
 func (r *resolver) httpFile(prefix string) builtinFunc {
-	return func(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
-		var name, digest, single string
-		filename := "downloaded"
+	return func(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+		var name, digest, integrity, single, canonical string
+		pkg, filename := "file", "downloaded"
 		var executable bool
 		var urls stringList
-		if err := starlark.UnpackArgs("http_file", args, kwargs, "name", &name, "urls?", &urls, "url?", &single, "sha256", &digest,
-			"downloaded_file_path?", &filename, "executable?", &executable); err != nil {
+		params := []any{"name", &name, "urls?", &urls, "url?", &single, "sha256?", &digest, "integrity?", &integrity, "canonical_id?", &canonical}
+		if fn.Name() == "http_jar" {
+			pkg, filename = "jar", "downloaded.jar"
+			params = append(params, "downloaded_file_name?", &filename)
+		} else {
+			params = append(params, "downloaded_file_path?", &filename, "executable?", &executable)
+		}
+		if err := starlark.UnpackArgs(fn.Name(), args, omitNone(kwargs), params...); err != nil {
 			return nil, err
 		}
 		if single != "" {
 			urls = append([]string{single}, urls...)
 		}
+		if integrity != "" {
+			if digest != "" {
+				return nil, fmt.Errorf("@%s: specify only one of sha256 and integrity", name)
+			}
+			algorithm, sum, err := parseIntegrity(integrity)
+			if err != nil {
+				return nil, err
+			}
+			if algorithm != crypto.SHA256 {
+				return nil, fmt.Errorf("@%s requires SHA-256 integrity", name)
+			}
+			digest = hex.EncodeToString(sum)
+		}
 		if data, err := hex.DecodeString(digest); err != nil || len(data) != 32 || len(urls) == 0 {
 			return nil, fmt.Errorf("@%s requires a URL and SHA-256", name)
 		}
+		digest = strings.ToLower(digest)
 		u, err := url.Parse(urls[0])
 		if err != nil || !validPath(path.Base(u.Path)) {
-			return nil, fmt.Errorf("invalid http_file URL %q", urls[0])
+			return nil, fmt.Errorf("invalid %s URL %q", fn.Name(), urls[0])
 		}
-		if !validPath(filename) || filename == "BUILD" || filename == "BUILD.bazel" {
-			return nil, fmt.Errorf("invalid downloaded_file_path %q", filename)
+		if !validPath(filename) || filename == "BUILD" || filename == "BUILD.bazel" || filename == "file" || filename == "jar" && pkg == "jar" {
+			return nil, fmt.Errorf("invalid %s filename %q", fn.Name(), filename)
 		}
 		build := fmt.Sprintf(`package(default_visibility=["//visibility:public"])
 exports_files([%q])
 filegroup(name="file", srcs=[%q])`, filename, filename)
+		if pkg == "jar" {
+			build += fmt.Sprintf("\njava_import(name=\"jar\", jars=[%q])", filename)
+		}
+		if prefix == "" {
+			if _, exists := r.imports[""][name]; exists {
+				return nil, fmt.Errorf("duplicate repository @%s", name)
+			}
+			r.imports[""][name] = repoImport{name: name}
+			r.imports[name] = r.imports[""]
+		}
 		npm, release := npmURL(urls[0]), releaseURL(urls[0])
-		if executable || filename != "downloaded" || npm != "" || release != "" {
+		if pkg == "jar" || executable || filename != "downloaded" || npm != "" || release != "" {
 			// Keep unselected platforms lazy and never chmod the distdir.
 			file := repoFile{Download: &downloadedFile{File: path.Base(u.Path), SHA256: digest, NPM: npm, Release: release}}
 			if executable {
 				file.Exec = 0111
 			}
 			return r.register(prefix, name, &repository{Generated: map[string]repoFile{
-				"file/BUILD":       {Data: []byte(build)},
-				"file/" + filename: file,
+				pkg + "/BUILD":       {Data: []byte(build)},
+				pkg + "/" + filename: file,
 			}})
 		}
 		return r.register(prefix, name, &repository{

@@ -636,7 +636,7 @@ func (r *resolver) declarations(m *module, repo, filename string, data []byte) e
 			if text != "@bazel_tools//tools/build_defs/repo:http.bzl" {
 				return nil, fmt.Errorf("unsupported WORKSPACE load %s", text)
 			}
-			return starlark.StringDict{"http_archive": starlark.NewBuiltin("http_archive", r.httpArchive(""))}, nil
+			return httpRules(r.httpArchive(""), r.httpFile("")), nil
 		}
 	}
 	_, err := starlark.ExecFile(thread, filename, data, env)
@@ -773,10 +773,7 @@ func (r *resolver) extend(from string, imp repoImport, lazy bool) (string, error
 		r.extensions[key] = true
 		p := r.a.newLoader(parent)
 		p.env["repository_rule"] = starlark.NewBuiltin("repository_rule", r.repositoryRule(prefix, p))
-		p.httpRules = starlark.StringDict{
-			"http_file":    starlark.NewBuiltin("http_file", r.httpFile(prefix)),
-			"http_archive": starlark.NewBuiltin("http_archive", r.httpArchive(prefix)),
-		}
+		p.httpRules = httpRules(r.httpArchive(prefix), r.httpFile(prefix))
 		native := starlark.StringDict{}
 		p.env["native"].(*starlarkstruct.Struct).ToStringDict(native)
 		native["existing_rule"] = starlark.NewBuiltin("existing_rule", func(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
@@ -829,7 +826,9 @@ func (r *resolver) directPrefix(owner, symbol string) string {
 }
 
 func (r *resolver) extensionPrefix(owner, symbol string) string {
-	if owner == "" {
+	// Bazel 9 uses the empty canonical name for the root module, e.g.
+	// external/+http_jar+formatter. Bazel 7 uses _main~_repo_rules~...
+	if owner == "" && r.separator != "+" {
 		owner = "_main"
 	}
 	return owner + r.separator + symbol + r.separator
