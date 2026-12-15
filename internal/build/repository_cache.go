@@ -15,9 +15,25 @@ import (
 var reproducibleRepo = record("repo_metadata", starlark.StringDict{"reproducible": starlark.True})
 
 func repoMetadata(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+	if len(args) != 0 {
+		return nil, fmt.Errorf("%s requires named arguments", fn.Name())
+	}
 	var reproducible bool
-	if err := starlark.UnpackArgs(fn.Name(), args, kwargs, "reproducible?", &reproducible); err != nil {
+	var attrs *starlark.Dict
+	if err := starlark.UnpackArgs(fn.Name(), args, kwargs, "reproducible?", &reproducible, "attrs_for_reproducibility?", &attrs); err != nil {
 		return nil, err
+	}
+	// These are suggested pins for a future call, not a promise about this
+	// result. Only an explicit reproducible=True permits repository reuse.
+	if attrs != nil && attrs.Len() != 0 {
+		if reproducible {
+			return nil, fmt.Errorf("attrs_for_reproducibility can only be specified if reproducible is False")
+		}
+		for _, key := range attrs.Keys() {
+			if _, ok := key.(starlark.String); !ok {
+				return nil, fmt.Errorf("attrs_for_reproducibility: got %s key, want string", key.Type())
+			}
+		}
 	}
 	if reproducible {
 		return reproducibleRepo, nil

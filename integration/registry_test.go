@@ -1010,7 +1010,7 @@ generate(name="assets")`,
     ctx.file("prefix", "start:")
     ctx.file("empty", "")
     ctx.file("BUILD", 'exports_files(["payload", "prefix", "empty"])')
-    return ctx.repo_metadata(reproducible=True)
+    return ctx.repo_metadata(reproducible=True, attrs_for_reproducibility={})
 generate = repository_rule(implementation=_impl)`, sha256.Sum256([]byte("seed"))),
 		"BUILD": `genrule(name="copy", srcs=["@assets//:prefix", "@assets//:empty", "@assets//:payload", "suffix"],
     outs=["copy.txt"], cmd="test -x $(location @assets//:prefix) && cat $(SRCS) > $@")`,
@@ -1060,6 +1060,18 @@ generate = repository_rule(implementation=_impl)`, sha256.Sum256([]byte("seed"))
 	}
 	if data, err := os.ReadFile(filepath.Join(dir, "fazel-bin/copy.txt")); err != nil || string(data) != "start:"+strings.Repeat("seed", 300000)+"!" {
 		t.Fatalf("wrong generated payload: %d bytes, %v", len(data), err)
+	}
+
+	// A rule can suggest pins for its next invocation, but it cannot
+	// simultaneously declare this invocation reproducible.
+	rule := filepath.Join(dir, "generate.bzl")
+	editArchiveSource(t, rule, `reproducible=True, attrs_for_reproducibility={}`, `attrs_for_reproducibility={"sha256": {"linux": "pin"}}`)
+	s.build(t, dir, local, "//:copy")
+	editArchiveSource(t, rule, `attrs_for_reproducibility=`, `reproducible=True, attrs_for_reproducibility=`)
+	cmd := exec.CommandContext(t.Context(), s.binary, "build", "--cache-dir="+local, "//:copy")
+	cmd.Dir = dir
+	if out, err := cmd.CombinedOutput(); err == nil || !bytes.Contains(out, []byte("attrs_for_reproducibility can only be specified if reproducible is False")) {
+		t.Fatalf("conflicting reproducibility claim: %v %s", err, out)
 	}
 }
 
