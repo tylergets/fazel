@@ -98,6 +98,8 @@
         protoc36
         (download "https://dl.google.com/go/go1.27.4.linux-amd64.tar.gz"
           "sha256-ciZzbCM5cZzaKPvzpU1xqmO87+N26YzvAANCaNqySEA=")
+        (download "https://github.com/bazel-contrib/rules_img/releases/download/v0.3.28/img_linux_amd64"
+          "sha256-8OK00v0dn9tZIpTqzwR/CDSnp3hDFKUwVnSdSAny0xc=")
         (download "https://github.com/google/google-java-format/releases/download/v1.17.0/google-java-format-1.17.0-all-deps.jar"
           "sha256-MwaLu9zhCZmC7BFx9eICiY6zXykZz0hhQeQ5/G46QgM=")
         # rules_lint brings in rules_buf, whose registration downloads

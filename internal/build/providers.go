@@ -270,6 +270,12 @@ func (a *analyzer) dependency(dep label, child target) *dependency {
 			d.runtime.program = child.programs[0]
 		}
 	}
+	// An executable genrule can be invoked as a tool, but Bazel doesn't
+	// construct a runfiles tree for it. Its outputs are data runfiles.
+	if child.class == "genrule" && len(child.programs) == 1 {
+		d.fileTool = d.runtime.file(child.programs[0])
+		d.runtime.data = runfilesValue(d.files)
+	}
 	return d
 }
 
@@ -1040,6 +1046,9 @@ func (r *dependencyRuntime) file(name string) *ruleFile {
 func (d *dependency) defaultRunfiles() *ruleRunfiles {
 	files := new(fileSet)
 	result := runfilesValue(files)
+	if d.fileTool != nil && d.runtime != nil && d.runtime.program != "" {
+		return result
+	}
 	if r := d.runtime; r != nil {
 		if r.defaults != nil {
 			// Keep merged library runfiles as a DAG until an executable or
@@ -1084,8 +1093,9 @@ func (d *dependency) defaultInfo() *starlarkstruct.Struct {
 		}
 	}
 	tool := starlark.StringDict{"executable": executable}
-	if d.runtime == nil || d.runtime.program == "" {
+	if d.fileTool != nil || d.runtime == nil || d.runtime.program == "" {
 		tool["runfiles_manifest"] = starlark.None
+		tool["repo_mapping_manifest"] = starlark.None
 	}
 	return record("DefaultInfo", starlark.StringDict{
 		"files": d.files, "default_runfiles": files, "data_runfiles": data,

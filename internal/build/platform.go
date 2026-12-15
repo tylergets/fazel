@@ -12,6 +12,7 @@ type platformAttrs struct {
 }
 
 var (
+	platformInfo  = &provider{key: "PlatformInfo"}
 	hostPlatform  = label{"external/bazel_tools/tools", "host_platform"}
 	cpuConstraint = label{"external/platforms/cpu", "cpu"}
 	osConstraint  = label{"external/platforms/os", "os"}

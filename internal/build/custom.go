@@ -413,9 +413,6 @@ func (p *loader) ruleFields(impl starlark.Callable, attrs *starlark.Dict, groups
 			if tr != noneTransition && tr.(*transition).impl == nil {
 				f.unsupported = "analysis_test_transition outside an analysis test"
 			}
-			if tr != noneTransition && (f.kind == "label_keyed_string_dict" || f.kind == "string_keyed_label_dict") {
-				f.unsupported = "transition on " + f.kind
-			}
 			f.cfg = tr.(*transition)
 		}
 		if allowed, _ := attr.Attr("values"); allowed != nil {
@@ -1195,6 +1192,9 @@ func (a *analyzer) configureContext(l label, r *rule, ctx *ruleContext) ([]label
 				if err != nil {
 					return nil, err
 				}
+				if len(branches) != 1 && (in.kind == "label_keyed_string_dict" || in.kind == "string_keyed_label_dict") {
+					return nil, fmt.Errorf("%s: split transition on %s is unsupported", key, in.kind)
+				}
 				byKey = starlark.NewDict(len(branches))
 				split[key] = byKey
 			}
@@ -1290,9 +1290,9 @@ func (a *analyzer) configureContext(l label, r *rule, ctx *ruleContext) ([]label
 						dataLabels = append(dataLabels, d.label)
 					}
 				}
-				if byKey != nil && len(deps) > start {
+				if byKey != nil && len(deps) > start && in.kind != "string_keyed_label_dict" {
 					v := deps[start]
-					if in.kind == "label_list" {
+					if in.kind == "label_list" || in.kind == "label_keyed_string_dict" {
 						v = starlark.NewList(deps[start:])
 					}
 					if err := byKey.SetKey(branch.key, v); err != nil {
@@ -1320,6 +1320,13 @@ func (a *analyzer) configureContext(l label, r *rule, ctx *ruleContext) ([]label
 				dict := starlark.NewDict(len(deps))
 				for i, dep := range deps {
 					if err := dict.SetKey(in.aliases[i], dep); err != nil {
+						return nil, err
+					}
+				}
+				// Bazel preserves string keys in split_attr, whereas
+				// label-keyed dictionaries expose only their target keys.
+				if byKey != nil && len(deps) != 0 {
+					if err := byKey.SetKey(branches[0].key, dict); err != nil {
 						return nil, err
 					}
 				}

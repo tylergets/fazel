@@ -117,6 +117,9 @@ func (p project) usesJava() bool {
 }
 
 func (p project) actions() int {
+	if p.src == imageProject.src {
+		return 9 // shared labels file, two generated entries, layers, manifests and tarballs
+	}
 	if p.src == goGenerator.src {
 		return 9 // bootstrap, package list, two tool links, stdlib, two compiles, link, generator
 	}

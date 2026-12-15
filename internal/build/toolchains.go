@@ -76,6 +76,7 @@ func constantBuiltin(name string, value starlark.Value) *starlark.Builtin {
 }
 
 var platformCommon = record("platform_common", starlark.StringDict{
+	"PlatformInfo":         platformInfo,
 	"ConstraintValueInfo":  constraintValueInfo,
 	"TemplateVariableInfo": templateVariableInfo,
 	"ToolchainInfo":        toolchainInfo,
