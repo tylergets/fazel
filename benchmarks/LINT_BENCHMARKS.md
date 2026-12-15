@@ -75,3 +75,27 @@ five-state comparison above changes a Python file.
 FAZEL_BENCHMARK_BASELINE=/absolute/path/to/d36515a/fazel nix develop -c go test \
   -run '^$' -bench '^BenchmarkLintLockEdits$' -benchtime=9x -count=1 -v ./integration
 ```
+
+## Cold archive extraction
+
+Resolving the lint toolchains unpacks a 51 MB Kotlin release made mostly
+of worker JARs. `4e38a8f` uses ISA-L's `igzip` for large gzip archives
+whose size hint indicates at most threefold expansion. The Go SDK stays
+on the in-process decoder: piping its 257 MB tar stream was slower in a
+separate nine-pair trial.
+
+| Fazel | Wall (ms) | Analysis | Inputs | Execution |
+| --- | ---: | ---: | ---: | ---: |
+| `84e6748` | 6,108 | 5,972 | 27.2 | 92.0 |
+| `4e38a8f` | 5,499 | 5,359 | 24.5 | 102.4 |
+
+Nine alternating pairs on a shared Ryzen 9 7940HS, each with eight jobs,
+an empty cache and offline Nix inputs. All 18 builds evaluated 165 BUILD
+files, executed eight actions and matched Bazel 9.3.3's 12 products.
+The new decoder won six pairs. Concurrent checks caused large swings in
+wall time (2.77–11.37 s), so compare within this run only.
+
+```sh
+FAZEL_BENCHMARK_BASELINE=/absolute/path/to/84e6748/fazel nix develop -c go test \
+  -run '^$' -bench '^BenchmarkLintCold$' -benchtime=9x -count=1 -v ./integration
+```
