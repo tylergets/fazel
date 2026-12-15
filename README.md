@@ -965,6 +965,14 @@ previous input cut median cold analysis from **1,438 to 74.51 ms** over
 and run `nix develop -c go test -run '^$' -bench '^BenchmarkLinkerInputAnalysis$'
 -benchtime=11x ./integration`.
 
+The [runfiles benchmark](integration/runfiles_test.go) builds four repository
+mappings for an extension with 8,192 siblings, 512 of them dependencies.
+Filtering aliases once per shared mapping cut median cold analysis from
+**446.9 to 51.60 ms** over 11 alternating pairs (`56f8f76` vs `c9eae24`).
+All 88 manifests matched Bazel 7.6.0 with `--noenable_workspace`.
+Set `FAZEL_BENCHMARK_BASELINE` to a `56f8f76` binary and run
+`nix develop -c go test -run '^$' -bench '^BenchmarkRepoMapping$' -benchtime=11x ./integration`.
+
 The [generated header benchmark](benchmarks/HEADERS_BENCHMARKS.md) adds a synthetic
 library with 256 C++ sources, 1,024 checked-in headers and one header from
 the same upstream generator. Sharing each ordered header list across compiler
