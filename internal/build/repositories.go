@@ -1082,21 +1082,15 @@ func (r *resolver) invokeExtension(p *loader, l label, ext *extension, mod starl
 	}
 	defer work.close()
 	thread := p.thread(ext.symbol, l.pkg)
-	fields["extension_metadata"] = starlark.NewBuiltin("extension_metadata", func(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
-		// Metadata guides Bazel's lockfile writer. Fazel tracks extension
-		// inputs and generated files directly in its analysis cache.
-		var reproducible bool
-		var deps, devDeps, facts starlark.Value
-		if err := starlark.UnpackArgs(fn.Name(), args, kwargs, "reproducible?", &reproducible, "root_module_direct_deps?", &deps, "root_module_direct_dev_deps?", &devDeps, "facts?", &facts); err != nil {
-			return nil, err
-		}
-		return record("extension_metadata", nil), nil
-	})
+	fields["extension_metadata"] = starlark.NewBuiltin("extension_metadata", r.extensionMetadata)
 	ctx := &moduleContext{Struct: work.context("module_ctx", fields)}
 	ctx.facts = sync.OnceValues(func() (starlark.Value, error) {
 		return work.extensionFacts(thread, l, ext.symbol)
 	})
-	_, err = starlark.Call(thread, impl.(starlark.Callable), starlark.Tuple{ctx}, nil)
+	result, err := starlark.Call(thread, impl.(starlark.Callable), starlark.Tuple{ctx}, nil)
+	if meta, ok := result.(*extensionMetadata); ok && err == nil {
+		return meta.validate(r, l, ext.symbol)
+	}
 	return err
 }
 

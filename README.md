@@ -1186,6 +1186,10 @@ by checksum and fetches it if needed. It verifies downloads before publishing
 them under `registry/`, `npm/` or `releases/`. To require local inputs, use
 `fazel build --repository_disable_download //:target`.
 
+`module_ctx.extension_metadata` checks the root's regular and development
+dependency lists against the repositories the extension declared. A name
+in both lists is an error. Listing a repository does not fetch it.
+
 Module extensions can read `module_ctx.facts` from the root `MODULE.bazel.lock`.
 Fazel tracks the lockfile as an analysis input and leaves it untouched. When
 pins aren't known yet, `module_ctx.download` also accepts small, non-executable
