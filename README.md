@@ -74,10 +74,12 @@ fazel="$PWD/fazel"
 demo=$(mktemp -d)
 cp -R "$RE2_SRC" "$demo/re2"
 cp -R "$BROTLI_SRC" "$demo/brotli"
+cp -R "$DOUBLE_CONVERSION_SRC" "$demo/conversion"
 cp -R "$FLATBUFFERS_SRC" "$demo/flatbuffers"
-chmod u+w "$demo/re2" "$demo/brotli" "$demo/flatbuffers"
+chmod u+w "$demo/re2" "$demo/brotli" "$demo/conversion" "$demo/flatbuffers"
 (cd "$demo/re2" && "$fazel" build --stats //:all && "$fazel" test //:re2_test)
 (cd "$demo/brotli" && "$fazel" run //:brotli -- --version)
+(cd "$demo/conversion" && "$fazel" test --features=-supports_start_end_lib //:cctest)
 (cd "$demo/flatbuffers" && "$fazel" build --stats //:monster_test_cc_fbs_srcs)
 head "$demo/flatbuffers/fazel-bin/monster_test_generated.h"
 ```
@@ -85,12 +87,18 @@ head "$demo/flatbuffers/fazel-bin/monster_test_generated.h"
 The [upstream tests](integration/upstream_test.go) check paths, file types,
 SHA-256, executable bits and symlink destinations against Bazel 7.6.0 with
 `--dynamic_mode=off`, both cold and after restoring from a shared disk cache.
-The 27 workloads cover 1,508 products per cache state, including compiler objects.
+The 28 workloads cover 1,532 products per cache state, including compiler objects.
 They compare all 29 root products and 53 objects of
 RE2 2022-06-01, plus seven products and 32 objects of Brotli 1.1.0.
 Brotli's unrelated `dictionary`
 filegroup references an absent file, so both tools build the five C targets
 explicitly. The tests run RE2's `re2_test` and compare Brotli compression output.
+
+The [double-conversion 3.3.0 benchmark](benchmarks/CONVERSION_BENCHMARKS.md)
+disables `supports_start_end_lib` to make the linker read a static archive.
+All 22 objects, `libdouble-conversion.a` and `cctest` match Bazel. The binary
+passes all 84 tests. Switching back to the default link reuses all 22 objects.
+Editing `cached-powers.cc` reruns one compile, the archive and the link.
 
 The [packaging benchmark](benchmarks/TAR_BENCHMARKS.md) uses `tar.bzl` 0.10.4
 and bsdtar to archive Brotli's 92 C sources and headers, release notes and a
@@ -231,7 +239,7 @@ Chalk and JSONPath Plus, including transitive and peer dependencies. All
 reruns extraction, linking and compilation. The emitted JavaScript is
 identical, so the Node action reuses its cached result.
 
-Together with the Bazel 7 suite, that covers **33 workloads and 3,589
+Together with the Bazel 7 suite, that covers **34 workloads and 3,613
 products per cache state**.
 
 `TestBuildifier` runs `//:format` with upstream `buildifier_prebuilt`
@@ -829,6 +837,7 @@ With this file in `docs/BUILD`, `fazel build //docs:manual` writes
 | Bzlmod `rules_java` 7.11.1 binaries, libraries and tests with `.java` sources, `deps`, `runtime_deps`, `exports`, `javacopts`, `jvm_flags`, JUnit or a test main, and Java binaries as genrule tools | Other Java toolchains, resources and deploy JARs |
 | `java_import` with upstream `ijar` for compilation and full runtime JARs, `java_plugin` with a processor class, `plugins` and `exported_plugins` | `generates_api` processors and full Starlark `JavaInfo` APIs |
 | `cc_library`, `cc_binary`, `cc_test` with Nix GCC; `include_prefix`, `strip_include_prefix`, `copts`, `--cxxopt`, `-c fastbuild`, `-c opt`, `-c dbg` | Custom C++ toolchains and full C++ rule attributes |
+| Package and target `features` and repeatable `--features` for `default_compile_flags`, `default_link_libs` and `supports_start_end_lib`, including `alwayslink` archives | Arbitrary toolchain feature graphs and `cc_common.configure_features` |
 | `proto_library` descriptor sets, direct import checks, `import_prefix`, `strip_import_prefix` and `cc_proto_library` with Nix protobuf 21.12 or 27.5 | Other proto toolchains, Java/Python proto generation and Starlark `ProtoInfo` APIs |
 | `filegroup`, multi-output `genrule`, `tools`, `cmd_bash`, `$(location)`, `$(execpath)`, `$(rootpath)`, `$(rlocationpath)` | Windows command variants |
 | Shell rules, `test_suite`, `package_group` package patterns, cross-package `config_setting`, `select` and the default Linux exec transition | Nested package groups and other language rulesets |
@@ -1112,6 +1121,7 @@ nix flake check                                  # Build and run compatibility c
 nix develop -c go test -count=1 -v ./...          # Run tests with verbose output
 ./scripts/benchmark.sh 20                         # Regenerate benchmarks/BENCHMARKS.md
 ./scripts/benchmark.sh --upstream 3               # Upstream projects and generators
+./scripts/benchmark.sh --conversion 3             # C++ archive links, HTTP restore and a source edit
 ./scripts/benchmark.sh --registry 3               # RE2 and glog with transitive dependencies
 ./scripts/benchmark.sh --logging 3                # glog and gflags only
 ./scripts/benchmark.sh --sqlite 3                 # SQLite shell and libraries from the registry

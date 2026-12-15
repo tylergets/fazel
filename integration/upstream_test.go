@@ -143,7 +143,7 @@ func (p project) actions() int {
 
 func (p project) buildArgs() []string {
 	if p.src == conversionProject.src {
-		return append([]string{"--features=-supports_start_end_lib"}, p.targets...)
+		return append([]string{"--jobs=8", "--features=-supports_start_end_lib"}, p.targets...)
 	}
 	if p.name == tarProject.name {
 		return append([]string{"--repository_disable_download"}, p.targets...)
@@ -1482,8 +1482,35 @@ func benchmarkProjects(b *testing.B, projects []project, scope string) {
 		rerun     int
 		changed   bool
 		reanalyze bool
+		sameDir   bool
+		http      bool
+		summary   string
 	}
 	tiers := []buildTier{{name: "Cold", reanalyze: true}, {name: "Warm disk"}}
+	conversion := len(projects) == 1 && projects[0].src == conversionProject.src
+	var bazelRemote, fazelRemote *httptest.Server
+	var seed map[string]fingerprint
+	if conversion {
+		p := projects[0]
+		tiers = []buildTier{
+			{name: "Cold", reanalyze: true, summary: "24 local"},
+			{name: "Same checkout", sameDir: true, summary: "1 process: 1 internal"},
+			{name: "Fresh checkout, disk", summary: "24 disk cache hit"},
+			{name: "Fresh worker, HTTP", http: true, summary: "24 remote cache hit"},
+			{name: "Source edit", sameDir: true, edit: editConversion, rerun: 3, changed: true, summary: "3 local"},
+		}
+		bazelRemote = httptest.NewServer(bazelHTTP(cache.Store{Dir: b.TempDir()}))
+		defer bazelRemote.Close()
+		bz, fz, local := p.checkout(b), p.checkout(b), b.TempDir()
+		run(b, bz, bazel, append(bazelArgs(install, true, "--remote_cache="+bazelRemote.URL), p.bazelTargets()...)...)
+		seed = p.products(b, filepath.Join(bz, "bazel-bin"))
+		s.build(b, fz, local, p.buildArgs()...)
+		compareProducts(b, seed, p.products(b, filepath.Join(fz, "fazel-bin")))
+		checkConversion(b, filepath.Join(bz, "bazel-bin"))
+		checkConversion(b, filepath.Join(fz, "fazel-bin"))
+		fazelRemote = httptest.NewServer(cache.Store{Dir: local}.Handler())
+		defer fazelRemote.Close()
+	}
 	if len(projects) == 1 || modern {
 		switch projects[0].src {
 		case tarProject.src:
@@ -1513,7 +1540,8 @@ func benchmarkProjects(b *testing.B, projects []project, scope string) {
 	for b.Loop() {
 		for i, p := range projects {
 			bazelCache, fazelCache := b.TempDir(), b.TempDir()
-			var want map[string]fingerprint
+			want := seed
+			coldDirs := map[string]string{}
 			for tier, state := range tiers {
 				p := p
 				if state.edit != nil && p.translatesLock() {
@@ -1530,17 +1558,30 @@ func benchmarkProjects(b *testing.B, projects []project, scope string) {
 					slices.Reverse(tools)
 				}
 				for _, tool := range tools {
-					dir := p.checkout(b)
+					dir := coldDirs[tool]
+					if !state.sameDir {
+						dir = p.checkout(b)
+					}
+					if tier == 0 {
+						coldDirs[tool] = dir
+					}
 					if state.edit != nil {
 						state.edit(b, dir)
 					}
 					program := s.binary
-					args := append([]string{"build", "--stats", "--cache-dir=" + fazelCache}, p.buildArgs()...)
+					args := []string{"build", "--stats", "--cache-dir=" + fazelCache}
+					if state.http {
+						args = []string{"build", "--stats", "--cache-dir=" + b.TempDir(), "--remote-cache=" + fazelRemote.URL}
+					}
+					args = append(args, p.buildArgs()...)
 					if tool == "bazel" {
 						program = bazel
 						if modern {
 							args = append(bazel9Args(install, "build", "--remote_download_outputs=all", "--disk_cache="+bazelCache+"/actions",
 								"--repository_cache="+bazelCache+"/repos", "--profile="+profile), p.targets...)
+						} else if state.http {
+							args = append(bazelArgs(install, true, "--remote_cache="+bazelRemote.URL,
+								"--repository_cache="+b.TempDir(), "--profile="+profile), p.bazelTargets()...)
 						} else {
 							args = append(bazelArgs(install, true, "--disk_cache="+bazelCache, "--profile="+profile), p.bazelTargets()...)
 						}
@@ -1561,7 +1602,10 @@ func benchmarkProjects(b *testing.B, projects []project, scope string) {
 						local := bytes.Contains(log, []byte(" local."))
 						// Bazel runs FileWrite internally, outside its disk action cache.
 						cacheable := p.src != "MODULE_SHELL_SRC"
-						expectDisk := cacheable && tier != 0
+						expectDisk := cacheable && tier != 0 && !state.http && !state.sameDir
+						if state.summary != "" && !bytes.Contains(log, []byte(state.summary)) {
+							b.Fatalf("expected %s: %s", state.summary, log)
+						}
 						if disk != expectDisk || local != (cacheable && hits < p.actions()) {
 							b.Fatalf("unexpected Bazel action summary: %s", log)
 						}
@@ -1571,7 +1615,7 @@ func benchmarkProjects(b *testing.B, projects []project, scope string) {
 						row.build = append(row.build, build)
 					} else {
 						var st stats
-						if json.Unmarshal(log, &st) != nil || st.Hit == state.reanalyze || st.Restored != hits {
+						if json.Unmarshal(log, &st) != nil || st.Hit == state.reanalyze || st.Restored != hits || state.http && st.Evaluations != 0 {
 							b.Fatalf("unexpected Fazel action summary: %s", log)
 						}
 						if st.Restored+st.Executed != p.actions() {
@@ -1583,6 +1627,12 @@ func benchmarkProjects(b *testing.B, projects []project, scope string) {
 						row.execution = append(row.execution, time.Duration(st.Execution)*time.Microsecond)
 					}
 					got := p.products(b, filepath.Join(dir, tool+"-bin"))
+					if conversion {
+						checkConversion(b, filepath.Join(dir, tool+"-bin"))
+						if state.changed && got["cctest"] == seed["cctest"] {
+							b.Fatal("source edit did not change cctest")
+						}
+					}
 					if p.src == glopProject.src {
 						checkGlop(b, dir, filepath.Join(dir, tool+"-bin"), state.edit != nil)
 					}
@@ -1617,16 +1667,21 @@ func benchmarkProjects(b *testing.B, projects []project, scope string) {
 		title = "Starlark providers and transitive files"
 		inputs = "Both tools run the original provider examples and a synthetic graph using the same upstream library rule."
 	}
+	workspace := "uses a fresh workspace"
+	if conversion {
+		title = "C++ archive linking with double-conversion 3.3.0"
+		workspace = "builds the upstream //:cctest target"
+	}
 	fmt.Fprintf(&report, `# %s
 
 %s UTC. Median seconds over %d runs per tool and cache state. Each CLI invocation
-uses a fresh workspace from the sources pinned in [flake.lock](../flake.lock).
+%s from the sources pinned in [flake.lock](../flake.lock).
 %s The harness checks file type, relative path, SHA-256,
 executable bits and any symlink targets after every build.
 
 | Package | Products | Cache | Fazel (s) | Bazel (s) | Bazel / Fazel |
 | --- | ---: | --- | ---: | ---: | ---: |
-`, title, time.Now().UTC().Format("2006-01-02 15:04"), len(results[0][0].faz), inputs)
+`, title, time.Now().UTC().Format("2006-01-02 15:04"), len(results[0][0].faz), workspace, inputs)
 	for i, p := range projects {
 		for tier, cacheName := range tiers {
 			p := p
@@ -1663,7 +1718,7 @@ Separate medians exclude some process overhead and need not sum to wall time.
 	}
 	report.WriteString("\n## Scope and method\n\n")
 	report.WriteString(scope)
-	if !modern {
+	if !modern && !conversion {
 		report.WriteString(benchmarkMethod)
 	}
 	saveReport(b, report.String())

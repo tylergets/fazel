@@ -1,7 +1,9 @@
 package integration_test
 
 import (
+	"bytes"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"testing"
 
@@ -9,6 +11,41 @@ import (
 )
 
 var conversionProject = project{"double-conversion 3.3.0", "DOUBLE_CONVERSION_SRC", []string{"//:cctest"}, 24}
+
+func editConversion(t testing.TB, dir string) {
+	t.Helper()
+	path := filepath.Join(dir, "double-conversion/cached-powers.cc")
+	src, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Fold the local offset variable into the index calculation.
+	before := []byte("  int foo = kCachedPowersOffset;\n  int index =\n      (foo +")
+	after := []byte("  int index =\n      (kCachedPowersOffset +")
+	if bytes.Count(src, before) != 1 {
+		t.Fatal("cached power lookup changed")
+	}
+	if err := os.WriteFile(path, bytes.Replace(src, before, after, 1), 0644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func BenchmarkConversion(b *testing.B) {
+	benchmarkProjects(b, []project{conversionProject}, `- Reproduce with `+"`./scripts/benchmark.sh --conversion 3`"+`. Both tools use eight jobs,
+  Nix GCC, Bazel's fastbuild defaults and `+"`--features=-supports_start_end_lib`"+`.
+  The original rules_cc targets produce 22 PIC objects, libdouble-conversion.a
+  and cctest. All 84 tests run after every build, outside the timer.
+- Cold uses empty action caches. Same checkout and the source edit reuse
+  the cold checkout and outputs. Fresh checkout has only the warm disk cache.
+  Fresh worker has an empty local cache and a loopback HTTP cache seeded
+  independently for each tool. Both tools restore all 24 actions there.
+- The edit inlines the offset in cached-powers.cc. One compile, the archive
+  and the link rerun; the other 21 object files are reused.
+- Bazel 7.6.0 runs in batch mode with --dynamic_mode=off, local execution
+  and a pre-extracted installation. Both tools use offline dependencies.
+  Tool order alternates by round. Source copying and verification are untimed.
+`)
+}
 
 func checkConversion(t testing.TB, bin string) {
 	t.Helper()
