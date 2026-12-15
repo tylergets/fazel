@@ -127,6 +127,26 @@ func (w *repoWork) pinnedDownload(raw, output, digest, integrity string, executa
 		if err != nil {
 			return nil, err
 		}
+		// A tool repository often just adds a BUILD file to a pinned
+		// binary. Verify the pin here, but don't copy the binary into a
+		// scratch tree only to hash it again and delete it at finish.
+		if digest != "" && w.root == nil && w.archive == nil && !w.module {
+			sum, err := streamDigest(source, nil)
+			if err != nil {
+				return nil, err
+			}
+			if !strings.EqualFold(sum, digest) {
+				return nil, fmt.Errorf("download checksum mismatch for %s", pin.File)
+			}
+			file := repoFile{Download: pin}
+			if executable {
+				file.Exec = 0111
+			}
+			if err := w.bufferFile(output, file); err != nil {
+				return nil, err
+			}
+			return w.recordDownload(output, pin, sum, integrity), nil
+		}
 		return w.copyDownload(source, output, pin, integrity, algorithm, want, executable)
 	}, nil
 }
@@ -173,12 +193,16 @@ func (w *repoWork) copyDownload(source, output string, pin *downloadedFile, inte
 		w.root.Remove(output)
 		return nil, fmt.Errorf("download checksum mismatch for %s", pin.File)
 	}
+	return w.recordDownload(output, pin, sum, integrity), nil
+}
+
+func (w *repoWork) recordDownload(output string, pin *downloadedFile, sum, integrity string) starlark.Value {
 	if w.downloads == nil {
 		w.downloads = map[string]*downloadedFile{}
 	}
 	pin.SHA256 = sum
 	w.downloads[output] = pin
-	return downloadResult(sum, integrity), nil
+	return downloadResult(sum, integrity)
 }
 
 func (w *repoWork) delete(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {

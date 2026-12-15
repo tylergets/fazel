@@ -29,6 +29,7 @@ type repoWork struct {
 	environ       stringList
 	root          *os.Root
 	files         map[string]repoFile
+	dirs          map[string]bool // parent directories of buffered files
 	archive       *archiveSource
 	probe         *archiveProbe
 	snapshots     map[string]bool
@@ -63,11 +64,20 @@ func (w *repoWork) open() error {
 		return err
 	}
 	for name, file := range w.files {
+		if err := w.root.MkdirAll(path.Dir(name), 0755); err != nil {
+			return err
+		}
+		if file.Download != nil {
+			if err := file.stageDownload(filepath.Join(dir, name), 0644|file.Exec, w.a.repositoryCache); err != nil {
+				return err
+			}
+			continue
+		}
 		if err := w.root.WriteFile(name, file.Data, 0644|file.Exec); err != nil {
 			return err
 		}
 	}
-	w.files = nil
+	w.files, w.dirs = nil, nil
 	return nil
 }
 
@@ -186,6 +196,9 @@ func (w *repoWork) downloadAndExtract(_ *starlark.Thread, fn *starlark.Builtin, 
 			return nil, fmt.Errorf("download_and_extract requires an archive-backed repository")
 		}
 		w.closeRoot()
+	}
+	if len(w.files) != 0 && (len(w.dirs) != 0 || len(w.downloads) != 0) {
+		return nil, fmt.Errorf("download_and_extract requires an archive-backed repository")
 	}
 	for name := range w.files {
 		if output == "" || strings.HasPrefix(output+"/", name+"/") {
@@ -336,17 +349,8 @@ func (w *repoWork) writeFile(value starlark.Value, content string, executable bo
 		w.archive.Files[name] = file
 		return starlark.None, nil
 	}
-	// Many extensions emit a BUILD and .bzl pair per dependency. Buffer
-	// flat writes until the rule needs a directory, a tool or a real path.
-	if w.root == nil && !strings.Contains(name, "/") {
-		if w.files == nil {
-			w.files = map[string]repoFile{}
-		}
-		w.files[name] = file
-		return starlark.None, nil
-	}
-	if err := w.open(); err != nil {
-		return nil, err
+	if w.root == nil {
+		return starlark.None, w.bufferFile(name, file)
 	}
 	if err := w.root.MkdirAll(path.Dir(name), 0755); err != nil {
 		return nil, err
@@ -360,6 +364,38 @@ func (w *repoWork) writeFile(value starlark.Value, content string, executable bo
 		return nil, err
 	}
 	return starlark.None, w.root.WriteFile(name, file.Data, 0644|file.Exec)
+}
+
+// Hubs generate a BUILD and .bzl pair per tool. Keep them in memory until
+// something needs a filesystem path. Detect conflicts even if the repository
+// is only used for analysis and never written to disk.
+func (w *repoWork) bufferFile(name string, file repoFile) error {
+	if w.dirs[name] {
+		return fmt.Errorf("repository path %s is a directory", name)
+	}
+	if file.Download != nil {
+		if _, exists := w.files[name]; exists {
+			return fmt.Errorf("repository entry %s already exists", name)
+		}
+	}
+	for i := 0; i < len(name); i++ {
+		if name[i] != '/' {
+			continue
+		}
+		dir := name[:i]
+		if _, exists := w.files[dir]; exists {
+			return fmt.Errorf("repository path %s is not a directory", dir)
+		}
+		if w.dirs == nil {
+			w.dirs = make(map[string]bool)
+		}
+		w.dirs[dir] = true
+	}
+	if w.files == nil {
+		w.files = make(map[string]repoFile)
+	}
+	w.files[name] = file
+	return nil
 }
 
 func (w *repoWork) read(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
@@ -440,7 +476,7 @@ func (w *repoWork) readFile(value starlark.Value, watch string) ([]byte, error) 
 		return nil, fmt.Errorf("attempted to watch path under working directory: %s", name)
 	}
 	// Reading a buffered checksum list need not allocate a writable tree.
-	if file, ok := w.files[name]; ok {
+	if file, ok := w.files[name]; ok && file.Download == nil {
 		return file.Data, nil
 	}
 	if w.archive != nil {
@@ -978,7 +1014,7 @@ func (w *repoWork) finish() (*repository, error) {
 		return repo, repo.materializeArchive(w.a.repositoryCache)
 	}
 	if w.files != nil {
-		if len(w.metadata) != 0 {
+		if len(w.metadata) != 0 || len(w.downloads) != 0 {
 			w.referenceMetadata(w.files)
 			repo := &repository{Generated: w.files}
 			return repo, repo.materializeGenerated(w.a.repositoryCache)
@@ -1059,6 +1095,15 @@ func (r *repository) materializeGenerated(c repositoryCache) error {
 	return r.publish(temp)
 }
 
+func (file repoFile) stageDownload(dest string, mode os.FileMode, c repositoryCache) error {
+	src, err := c.downloadPath(file.Download)
+	if err != nil {
+		return err
+	}
+	in := artifact{mode: mode, digest: file.Download.SHA256}
+	return in.stageVerified(src, dest, "")
+}
+
 func (r *repository) writeGenerated(dir, prefix string, c repositoryCache) error {
 	links := map[string]string{}
 	for name, file := range r.Generated {
@@ -1078,13 +1123,8 @@ func (r *repository) writeGenerated(dir, prefix string, c repositoryCache) error
 			return err
 		}
 		mode := 0444 | file.Exec&0111
-		if pin := file.Download; pin != nil {
-			src, err := c.downloadPath(pin)
-			if err != nil {
-				return err
-			}
-			in := artifact{mode: mode, digest: file.Download.SHA256}
-			if err := in.stageVerified(src, dest, ""); err != nil {
+		if file.Download != nil {
+			if err := file.stageDownload(dest, mode, c); err != nil {
 				return err
 			}
 		} else {

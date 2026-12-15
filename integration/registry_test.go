@@ -1339,9 +1339,11 @@ func TestGeneratedRepositoryPayload(t *testing.T) {
 generate = use_repo_rule("//:generate.bzl", "generate")
 generate(name="assets")`,
 		"generate.bzl": fmt.Sprintf(`def _impl(ctx):
-    ctx.download("https://example.invalid/seed.txt", "seed", sha256="%x")
-    ctx.file("payload", ctx.read("seed") * 300000, executable=False)
-    ctx.file("prefix", "start:")
+    pin = "%x"
+    ctx.download("https://example.invalid/seed.txt", "inputs/seed", sha256=pin)
+    ctx.download("https://example.invalid/seed.txt", "prefix", sha256=pin)
+    ctx.file("prefix", "start:", executable=True)
+    ctx.file("payload", ctx.read("inputs/seed") * 300000, executable=False)
     ctx.file("empty", "")
     ctx.file("BUILD", 'exports_files(["payload", "prefix", "empty"])')
     return ctx.repo_metadata(reproducible=True, attrs_for_reproducibility={})
@@ -1350,6 +1352,16 @@ generate = repository_rule(implementation=_impl)`, sha256.Sum256([]byte("seed"))
     outs=["copy.txt"], cmd="test -x $(location @assets//:prefix) && cat $(SRCS) > $@")`,
 		"suffix": "",
 	})
+	// A bad download must fail even when the rule replaces the file
+	// before anything reads it or requests its filesystem path.
+	rule := filepath.Join(dir, "generate.bzl")
+	editArchiveSource(t, rule, `"prefix", sha256=pin`, `"prefix", sha256="0" * 64`)
+	bad := exec.CommandContext(t.Context(), s.binary, "build", "--cache-dir="+local, "//:copy")
+	bad.Dir = dir
+	if out, err := bad.CombinedOutput(); err == nil || !bytes.Contains(out, []byte("download checksum mismatch for seed.txt")) {
+		t.Fatalf("overwritten download: %v %s", err, out)
+	}
+	editArchiveSource(t, rule, `"prefix", sha256="0" * 64`, `"prefix", sha256=pin`)
 	s.build(t, dir, local, "//:copy")
 	// Damage the published tree without changing size, mtime or mode.
 	files, err := filepath.Glob(filepath.Join(local, "repositories/*/payload"))
@@ -1398,7 +1410,6 @@ generate = repository_rule(implementation=_impl)`, sha256.Sum256([]byte("seed"))
 
 	// A rule can suggest pins for its next invocation, but it cannot
 	// simultaneously declare this invocation reproducible.
-	rule := filepath.Join(dir, "generate.bzl")
 	editArchiveSource(t, rule, `reproducible=True, attrs_for_reproducibility={}`, `attrs_for_reproducibility={"sha256": {"linux": "pin"}}`)
 	s.build(t, dir, local, "//:copy")
 	editArchiveSource(t, rule, `attrs_for_reproducibility=`, `reproducible=True, attrs_for_reproducibility=`)
