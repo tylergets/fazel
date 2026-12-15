@@ -218,7 +218,9 @@ nix develop -c env FAZEL_TEST_NETWORK=1 go test -count=1 -v -run '^TestNodeRelea
 ```
 
 `TestJSRunBinary` adds a shared `//architect/datum:main_types` generator to
-the eight tests. Upstream `js_run_binary` uses `Args.add_all(map_each=…)`
+the eight tests. It sets `chdir = package_name()` and reads its input
+relative to that package. Upstream `js_run_binary` uses `native.repo_name()`
+to resolve the working directory and `Args.add_all(map_each=…)`
 for the output directory and passes a JavaScript launcher with its runfiles
 to `spawn_binary`. `bazel_lib`'s `output_files` selects the generated
 declaration from a `js_library` by checking and indexing its `types`
@@ -227,9 +229,11 @@ runtime for `//architect/composer/concept_sdk:file_runtime_build`. A second
 `js_run_binary` expands `$(execpath :file_runtime_script_dist/file_runtime.js)`
 from its own `outs` and Vitest loads the generated module. The test compares
 829 products with Bazel 9, including the transitioned directory.
-A fresh HTTP worker restores 159 actions with downloads disabled and all
-npm tarballs removed. Editing the generator input reruns only its copy and
-the generator.
+A fresh HTTP worker restores 159 actions with downloads disabled and an
+empty distdir. Editing the generator input reruns only its copy and the
+generator. Those two actions need just coreutils, `spawn_binary` and the
+patched `rules_js` archive. [Paired measurements](benchmarks/FRESH_WORKER_BENCHMARKS.md#repository-tools-and-patched-rules)
+cover both Vitest and linked TypeScript.
 
 `TestPatchedVite` also loads `@npm//:vite/package_json.bzl` and patches
 Vite 7.3.8 through `npm_translate_lock`. The upstream `aspect_rules_ts`
@@ -243,9 +247,13 @@ rules read the root-relative patch `//:3rdparty/vite/vite.patch` even
 though `3rdparty/vite` has its own BUILD file. Ordinary target dependencies
 still respect package boundaries. `rules_js` copies the package with `bazel_lib`'s
 `copy_directory` toolchain. The test compares 3,539 products across the
-target and execution configurations with Bazel 9 and on a fresh HTTP worker.
-Editing the patch reruns one of 198 actions. Editing the TypeScript source
-reruns the source copy and compiler. The workspace registers upstream
+target and execution configurations with Bazel 9. A fresh HTTP worker
+restores all 198 actions with an empty distdir and downloads disabled.
+With a populated distdir, [median restore time](benchmarks/FRESH_WORKER_BENCHMARKS.md#typescript-sdk-directories)
+fell from 4.91 s to 0.79 s across ten alternating pairs.
+It can then recompile a TypeScript edit using the restored SDK without
+the npm tarballs. Only the source copy and compiler rerun. Editing the
+Vite patch reruns one action. The workspace registers upstream
 `@llvm//toolchain:all` from `llvm` 0.8.27 with `rules_cc` 0.2.30 and
 two local toolchains using `rules_venv` 0.40.0 and `rules_python` 2.5.2.
 The JavaScript tests and `TestGofumpt` also register `@tf_toolchains//:all`
@@ -456,6 +464,21 @@ actions and the merge. Both tools reject an undeclared direct import.
 cp -R "$ORTOOLS_DESCRIPTORS_SRC" "$demo/descriptors"
 chmod u+w "$demo/descriptors"
 (cd "$demo/descriptors" && USE_BAZEL_VERSION=9.3.3 "$fazel" build --stats //:ortools)
+```
+
+The [Python benchmark](benchmarks/PYPROTO_BENCHMARKS.md) runs Protobuf's
+`py_proto_library` aspect on the same 51 schemas. MathOpt imports
+`model.proto` through a source-less library and a virtual import path.
+The [consumer](integration/pyproto) uses `PyInfo` and default runfiles
+to serialize and parse a `SolveRequest` with the pinned Python runtime.
+All 105 products match Bazel 9.3.3, including 51 Python modules and 51
+type stubs. A fresh HTTP worker restores 54 actions. The GLPK edit reruns
+three `protoc` actions and the consumer.
+
+```sh
+cp -R "$ORTOOLS_PYTHON_SRC" "$demo/pyproto"
+chmod u+w "$demo/pyproto"
+(cd "$demo/pyproto" && USE_BAZEL_VERSION=9.3.3 "$fazel" build --stats //:request)
 ```
 
 The [GLOP example](https://github.com/google/or-tools/blob/v9.11/ortools/glop/samples/simple_glop_program.cc)
@@ -966,13 +989,13 @@ With this file in `docs/BUILD`, `fazel build //docs:manual` writes
 | `Args.use_param_file`, `set_param_file_format` and `ctx.actions.write` with `Args`, including generated directory inputs | Custom `--min_param_file_size` and persistent workers |
 | `Args.add`, `add_all` and `add_joined` with labels, scalar values, formatting, deduplication, automatic tree expansion, `map_each` with analysis-time closures and `DirectoryExpander.expand` | Closures and complex captured globals in tree callbacks |
 | `declare_directory` alongside files and other trees in one action, `declare_symlink` with a relative in-tree `target_path`, `symlink(target_file=…)` for files | Links inside tree artifacts and absolute unresolved links |
-| Native `py_binary`, `py_library` and `py_test` with local Python 3, Bazel 7's launcher and the `rules_python` 0.25.0 `py_binary` macro | Custom Python runtimes, zip launchers and full `rules_python` support |
+| Native `py_binary`, `py_library` and `py_test` with local Python 3, Bazel 7's launcher, the `rules_python` 0.25.0 `py_binary` macro and `rules_python` 2.5.2 `py_library` with runtime environment toolchains | Custom Python runtimes, zip launchers and full `rules_python` support |
 | Bzlmod `rules_java` 7.11.1 binaries, libraries and tests with `.java` sources, `deps`, `runtime_deps`, `exports`, `javacopts`, `jvm_flags`, JUnit or a test main, and Java binaries as genrule tools | Other Java toolchains, resources and deploy JARs |
 | `java_import` with upstream `ijar` for compilation and full runtime JARs, `java_plugin` with a processor class, `plugins` and `exported_plugins` | `generates_api` processors and full Starlark `JavaInfo` APIs |
 | `cc_library`, `cc_binary`, `cc_test` with Nix GCC; `include_prefix`, `strip_include_prefix`, `copts`, `--cxxopt`, `-c fastbuild`, `-c opt`, `-c dbg` | Custom C++ toolchains and full C++ rule attributes |
 | Package and target `features` and repeatable `--features` for `default_compile_flags`, `default_link_libs`, `no_copts_tokenization`, `random_seed`, `supports_start_end_lib` and `treat_warnings_as_errors`, including `alwayslink` archives | Arbitrary toolchain feature graphs |
 | Local GCC `cc_common.configure_features`, `is_enabled`, C/C++ compile and static archive command lines and environments, static `CcInfo` creation and merging, `rules_cc` 0.2.30 `cc_common.compile`, Starlark `cc_library` and statically linked `cc_binary` and `cc_test` targets | Custom C++ toolchains, header modules, full `CcInfo` inspection and general `cc_common.link` |
-| `proto_library` descriptor sets, direct import checks, `import_prefix`, `strip_import_prefix`, `cc_proto_library` with Nix protobuf 21.12 or 27.5, and Protobuf 36.2 Starlark descriptor generation and merging | Other proto toolchains, Java/Python proto generation and full `ProtoInfo` APIs |
+| `proto_library` descriptor sets, direct import checks, `import_prefix`, `strip_import_prefix`, `cc_proto_library` with Nix protobuf 21.12 or 27.5, and Protobuf 36.2 Starlark descriptor merging and `py_proto_library` with a registered Python language toolchain | Java proto generation, building the Python runtime from source and full `ProtoInfo` APIs |
 | `filegroup`, multi-output `genrule`, `tools`, `cmd_bash`, `$(location)`, `$(execpath)`, `$(rootpath)`, `$(rlocationpath)` | Windows command variants |
 | Shell rules, `test_suite`, `package_group` package patterns, cross-package `config_setting`, `select` and the default Linux exec transition | Nested package groups and other language rulesets |
 
@@ -1078,8 +1101,14 @@ and applies them before the ordered, checksummed patches. It publishes
 verified trees under the local cache’s `repositories/` directory. On an HTTP
 analysis hit, a fresh worker skips pinned archives used only to load rules
 and toolchains. It checks their declarations and registry inputs, including
-patches and overlays. Repository executables and override patches or commands
-can still require the archive. `http_file` and `http_jar` accept hex
+patches and overlays. The worker also skips pinned executables used only
+by repository rules. For up to 32 file or directory inputs per archive,
+the graph records digests and modes. Directory digests cover member names,
+file contents and executable bits. On a miss, Fazel extracts the archive
+once and checks the bytes it stages. Runfiles,
+published links and override patch commands can still require extraction.
+
+`http_file` and `http_jar` accept hex
 `sha256` or `sha256-…` integrity pins. `http_jar`
 exposes the JAR as `//jar:file` and a Java import as `//jar:jar`. The default
 filename is `downloaded.jar`; set `downloaded_file_name` to change it.
@@ -1294,6 +1323,7 @@ nix develop -c go test -count=1 -v ./...          # Run tests with verbose outpu
 ./scripts/benchmark.sh --starlark 3               # Bazel interpreter, JUnit and processor edits
 ./scripts/benchmark.sh --proto 3                  # OR-Tools descriptors, C++ and GLPK schema edit
 ./scripts/benchmark.sh --descriptors 3            # Protobuf 36.2 Starlark rules and official protoc
+./scripts/benchmark.sh --pyproto 3                # Python bindings, type stubs and a MathOpt request
 ./scripts/benchmark.sh --glop 3                   # OR-Tools GLOP solver and objective edit
 ./scripts/benchmark.sh --cpsat 3                  # OR-Tools CP-SAT solver and runner edit
 ./scripts/benchmark.sh --vitest 3                 # Linked Vitest, source and toolchain edits

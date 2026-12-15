@@ -131,3 +131,56 @@ out the second revision and select `rules_cc`, `Protobuf` or `rules_js`:
 FAZEL_BENCHMARK_BASELINE=/absolute/path/to/old/fazel nix develop -c go test \
   -run '^$' -bench '^BenchmarkFreshWorker$/rules_js' -benchtime=15x -count=1 -v ./integration
 ```
+
+## Repository tools and patched rules
+
+`npm_translate_lock` runs yq, bsdtar and coreutils during analysis.
+Previously a worker with a cached graph still reconstructed those tools
+and applied the workspace's `rules_js` patch. Fazel now checks the pins
+and patch inputs and defers extraction until an action needs the files.
+
+| Workload | Revision | Wall (ms) | Analysis | Inputs | Execution |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Vitest | `33a243f` | 338.9 | 180.7 | 0.874 | 121.6 |
+| Vitest | `15a1d64` | 155.8 | 15.97 | 0.417 | 130.4 |
+| Linked TypeScript | `33a243f` | 212.4 | 136.8 | 0.169 | 66.29 |
+| Linked TypeScript | `15a1d64` | 95.97 | 18.55 | 0.130 | 70.06 |
+
+These are medians from 15 alternating pairs per workload using the
+`rules_js` command above. The shared host was busier during this run,
+so compare revisions within each pair of rows. Vitest finished faster
+in 14 pairs and linked TypeScript in all 15. All 60 builds matched
+Bazel 9.3.3's 819 or 323 products, restored 149 or 20 actions and ran
+no actions or BUILD evaluations.
+
+The separate [generator test](../integration/node_test.go) starts a worker
+with an empty distdir and downloads disabled. It restores all 159 actions
+and compares 829 products. With just coreutils, `spawn_binary` and the
+`rules_js` archive available, an input edit reruns two actions and restores
+the other 157.
+
+## TypeScript SDK directories
+
+`rules_ts` 3.9.2 sets up TypeScript 7.0.2 and 20 native platform packages.
+Previously, even when every action hit the cache, a fresh worker unpacked
+the SDK and hashed the package directories. The worker now reads those
+digests from the analysis graph. It also restores the patched Vite package
+without fetching the original tarball.
+
+| Worker | Wall (ms) | Analysis | Inputs | Execution |
+| --- | ---: | ---: | ---: | ---: |
+| `d46de98` | 4,908 | 3,784 | 133.0 | 833.3 |
+| `88f6ddc` | 791.4 | 41.93 | 1.787 | 744.8 |
+
+Median wall time fell 84% across ten alternating pairs on a shared Linux
+host. The new worker finished faster in every pair. All 20 builds restored
+198 actions, evaluated no BUILD files and matched all 3,539 Bazel 9.3.3
+products across the target and execution configurations. Both binaries
+had a populated distdir. Separately, `TestPatchedVite` restores the same
+products with an empty distdir and recompiles a source edit without npm
+tarballs.
+
+```sh
+FAZEL_BENCHMARK_BASELINE=/absolute/path/to/old/fazel nix develop -c go test \
+  -run '^$' -bench '^BenchmarkFreshWorker$/rules_ts' -benchtime=10x -count=1 -v ./integration
+```
