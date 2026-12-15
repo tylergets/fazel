@@ -19,8 +19,8 @@ import (
 // graphs. A leading zero distinguishes the lookup index from a JSON graph.
 type graphIndex struct {
 	Paths      []string
-	LockDigest string            `json:",omitempty"`
-	Facts      map[string]string `json:",omitempty"`
+	LockDigest string     `json:",omitempty"`
+	Facts      factInputs `json:",omitempty"`
 }
 
 func (a *analyzer) saveGraph(store cache.Store, key string, data []byte) {
@@ -57,8 +57,8 @@ func (index *graphIndex) refreshFacts() bool {
 		if err != nil {
 			return false
 		}
-		for name := range index.Facts {
-			index.Facts[name] = cache.Digest(facts[name])
+		for name, input := range index.Facts {
+			index.Facts.observe(facts, name, input.Version)
 		}
 		index.LockDigest = digest
 	}

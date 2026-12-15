@@ -1198,8 +1198,12 @@ dependency lists against the repositories the extension declared. A name
 in both lists is an error. Listing a repository does not fetch it.
 
 Fazel reads `module_ctx.facts` from the root `MODULE.bazel.lock` without
-modifying it. Changes to unrelated extensions' facts reuse cached analysis.
-An explicit watched read of the lockfile still tracks the whole file.
+modifying it. When `module_extension(facts_version=...)` differs from the
+locked version, the extension sees an empty dictionary. An omitted version
+defaults to zero. Edits to incompatible or unrelated facts reuse cached
+analysis. In the [lint benchmark](benchmarks/LINT_BENCHMARKS.md#editing-unrelated-extension-facts)
+this cut median rebuild time from 650 ms to 10 ms. An explicit watched
+read of the lockfile still tracks the whole file.
 When pins aren't known yet, `module_ctx.download` also accepts small, non-executable
 GitHub release JSON files, Rust `.tar.xz.sha256` files, versioned Node.js
 `SHASUMS256.txt` files and the Go release index from `go.dev`. Both module

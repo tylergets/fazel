@@ -538,7 +538,7 @@ type resolver struct {
 	overrides  map[string]string
 	single     map[string]versionOverride
 	extensions map[string]bool
-	facts      map[string]json.RawMessage
+	facts      *lockFacts
 	lockDigest string
 	versions   map[string]string
 	archives   map[string]*archiveSource
@@ -1086,7 +1086,12 @@ func (r *resolver) invokeExtension(p *loader, l label, ext *extension, mod starl
 	fields["extension_metadata"] = starlark.NewBuiltin("extension_metadata", r.extensionMetadata)
 	ctx := &moduleContext{Struct: work.context("module_ctx", fields)}
 	ctx.facts = sync.OnceValues(func() (starlark.Value, error) {
-		return work.extensionFacts(thread, l, ext.symbol)
+		v, _ := def.Attr("facts_version")
+		var version int32
+		if err := starlark.AsInt(v, &version); err != nil {
+			return nil, err
+		}
+		return work.extensionFacts(thread, l, ext.symbol, version)
 	})
 	result, err := starlark.Call(thread, impl.(starlark.Callable), starlark.Tuple{ctx}, nil)
 	if meta, ok := result.(*extensionMetadata); ok && err == nil {
@@ -1124,22 +1129,42 @@ func readModuleLock() ([]byte, string, error) {
 	return data, cache.Digest(data), nil
 }
 
-func parseLockFacts(data []byte) (map[string]json.RawMessage, error) {
-	var lock struct{ Facts map[string]json.RawMessage }
+type lockFacts struct {
+	Facts         map[string]json.RawMessage
+	FactsVersions map[string]int32
+}
+
+func parseLockFacts(data []byte) (*lockFacts, error) {
+	var lock lockFacts
 	if data != nil {
 		if err := json.Unmarshal(data, &lock); err != nil {
 			return nil, fmt.Errorf("%s: %w", moduleLock, err)
 		}
 	}
-	if lock.Facts == nil {
-		lock.Facts = map[string]json.RawMessage{}
+	return &lock, nil
+}
+
+type factInput struct {
+	Version int32
+	Digest  string
+}
+
+type factInputs map[string]factInput
+
+// Missing versions default to zero. On a schema mismatch Bazel exposes an
+// empty dictionary, so edits to incompatible facts don't affect this graph.
+func (inputs factInputs) observe(lock *lockFacts, key string, version int32) json.RawMessage {
+	var raw json.RawMessage
+	if lock.FactsVersions[key] == version {
+		raw = lock.Facts[key]
 	}
-	return lock.Facts, nil
+	inputs[key] = factInput{version, cache.Digest(raw)}
+	return raw
 }
 
 // The lockfile can also contain large repository specifications and facts
 // for unrelated languages. Track only the dictionary exposed to this usage.
-func (w *repoWork) extensionFacts(thread *starlark.Thread, l label, symbol string) (starlark.Value, error) {
+func (w *repoWork) extensionFacts(thread *starlark.Thread, l label, symbol string, version int32) (starlark.Value, error) {
 	if w.facts == nil {
 		data, digest, err := readModuleLock()
 		if err != nil {
@@ -1150,7 +1175,7 @@ func (w *repoWork) extensionFacts(thread *starlark.Thread, l label, symbol strin
 			return nil, err
 		}
 		w.lockDigest = digest
-		w.a.graph.ExtensionFacts = make(map[string]string)
+		w.a.graph.ExtensionFacts = make(factInputs)
 	}
 	repo, pkg := splitRepository(l.pkg)
 	key := label{pkg, l.name}.String() + "%" + symbol
@@ -1158,9 +1183,8 @@ func (w *repoWork) extensionFacts(thread *starlark.Thread, l label, symbol strin
 		// Bazel introduced facts after switching canonical names to '+'.
 		key = "@@" + strings.ReplaceAll(repo, "~", "+") + key
 	}
-	w.a.graph.ExtensionFacts[key] = cache.Digest(w.facts[key])
 	var facts starlark.Value = starlark.NewDict(0)
-	if raw := w.facts[key]; raw != nil {
+	if raw := w.a.graph.ExtensionFacts.observe(w.facts, key, version); raw != nil {
 		var err error
 		facts, err = starlark.Call(thread, starlarkjson.Module.Members["decode"], starlark.Tuple{starlark.String(raw)}, nil)
 		if err != nil {
@@ -1177,10 +1201,16 @@ func moduleExtension(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tupl
 	var doc string
 	// Both host axes already participate in the analysis cache key.
 	var osDependent, archDependent bool
+	var version int32
 	env := starlark.NewList(nil)
 	if err := starlark.UnpackArgs("module_extension", args, kwargs, "implementation", &impl, "tag_classes?", &classes, "doc?", &doc,
-		"environ?", &env, "os_dependent?", &osDependent, "arch_dependent?", &archDependent); err != nil {
+		"environ?", &env, "os_dependent?", &osDependent, "arch_dependent?", &archDependent, "facts_version?", &version); err != nil {
 		return nil, err
 	}
-	return record("module_extension", starlark.StringDict{"implementation": impl, "tag_classes": classes, "environ": env}), nil
+	if version < 0 {
+		return nil, fmt.Errorf("facts_version must be non-negative, got %d", version)
+	}
+	return record("module_extension", starlark.StringDict{
+		"implementation": impl, "tag_classes": classes, "environ": env, "facts_version": starlark.MakeInt(int(version)),
+	}), nil
 }

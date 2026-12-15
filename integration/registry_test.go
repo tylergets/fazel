@@ -1905,9 +1905,31 @@ tools = module_extension(implementation=_impl)`,
 	build(locked, "locked", false)
 	build(`{"facts":{}}`, "empty", true)
 	build(locked, "locked", true)
+	const versioned = `{"factsVersions":{"//:ext.bzl%tools":1},"facts":{"//:ext.bzl%tools":{"version":"locked"}}}`
+	build(versioned, "empty", true) // undeclared facts_version defaults to zero
 	for _, n := range []int{1, 2} {
 		lock := fmt.Sprintf(`{"facts":{"//:ext.bzl%%tools":{"version":"read"}},"other":%d}`, n)
 		build(lock, lock, false)
+	}
+	ext := filepath.Join(dir, "ext.bzl")
+	editArchiveSource(t, ext, "implementation=_impl)", "implementation=_impl, facts_version=1)")
+	build(locked, "empty", false)
+	build(`{"facts":{"//:ext.bzl%tools":{"version":"ignored"}}}`, "empty", true)
+	build(versioned, "locked", false)
+	build(locked, "empty", true)
+	build(versioned, "locked", true)
+	for _, tc := range []struct{ value, want string }{
+		{"-1", "facts_version must be non-negative"},
+		{"2147483648", "out of range"},
+		{`"1"`, "got string"},
+	} {
+		editArchiveSource(t, ext, "facts_version=1)", "facts_version="+tc.value+")")
+		cmd := exec.CommandContext(t.Context(), s.binary, "build", "--cache-dir="+t.TempDir(), "//:result")
+		cmd.Dir = dir
+		if log, err := cmd.CombinedOutput(); err == nil || !bytes.Contains(log, []byte(tc.want)) {
+			t.Fatalf("facts_version=%s: %v %s", tc.value, err, log)
+		}
+		editArchiveSource(t, ext, "facts_version="+tc.value+")", "facts_version=1)")
 	}
 }
 
