@@ -245,6 +245,8 @@ func TestSplitSettings(t *testing.T) {
 	s := setup(t)
 	files := map[string]string{
 		"WORKSPACE": "",
+		// Like rules_rust, use the rule repository's own transition allowlist.
+		"tools/allowlists/function_transition_allowlist/BUILD": `package_group(name = "function_transition_allowlist", packages = ["//..."])`,
 		"BUILD": `load(":defs.bzl", "flag", "names", "count", "info", "collect")
 flag(name = "flag", build_setting_default = False)
 names(name = "names", build_setting_default = [])
@@ -290,7 +292,7 @@ def _collect(ctx):
 collect = rule(implementation = _collect, attrs = {
     "dep": attr.label(cfg = variants),
     "_allowlist_function_transition": attr.label(
-        default = "@bazel_tools//tools/allowlists/function_transition_allowlist"),
+        default = Label("//tools/allowlists/function_transition_allowlist")),
 })`,
 	}
 	ref, dir := t.TempDir(), t.TempDir()

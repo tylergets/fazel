@@ -14,6 +14,7 @@ import (
 var templateVariableInfo = &provider{key: "TemplateVariableInfo"}
 var constraintValueInfo = &provider{key: "ConstraintValueInfo"}
 var toolchainInfo = &provider{key: "ToolchainInfo"}
+var featureFlagInfo = &provider{key: "FeatureFlagInfo", fields: map[string]bool{"value": true}}
 var testToolchainType = label{"external/bazel_tools/tools/test", "default_test_toolchain_type"}
 
 // rules_cc constructs an empty compilation context at module load, even
@@ -131,7 +132,7 @@ func (a *analyzer) requiredToolchain(l label) (*resolvedToolchain, error) {
 }
 
 var configCommon = record("config_common", starlark.StringDict{
-	"FeatureFlagInfo": &provider{key: "FeatureFlagInfo", fields: map[string]bool{"value": true}},
+	"FeatureFlagInfo": featureFlagInfo,
 	"toolchain_type": starlark.NewBuiltin("toolchain_type", func(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 		var name starlark.Value
 		mandatory := true

@@ -82,7 +82,9 @@ func (c *ruleContext) Attr(name string) (starlark.Value, error) {
 			env.Freeze()
 			a.config = record("configuration", starlark.StringDict{
 				"coverage_enabled": starlark.False, "default_shell_env": env,
-				"is_tool_configuration": constantBuiltin("is_tool_configuration", starlark.Bool(a.isExec())),
+				"is_tool_configuration":           constantBuiltin("is_tool_configuration", starlark.Bool(a.isExec())),
+				"is_sibling_repository_layout":    constantBuiltin("is_sibling_repository_layout", starlark.False),
+				"has_separate_genfiles_directory": constantBuiltin("has_separate_genfiles_directory", starlark.False),
 			})
 		}
 		return a.config, nil

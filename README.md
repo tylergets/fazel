@@ -121,9 +121,12 @@ and variable construction for `//examples/my_c_compile:foo`. `TestModernCC`
 compares the object, C++17 command line, platform labels and Make variables
 with Bazel 9.3.3 in `fastbuild` and `opt`. The optimized build disables
 `random_seed`, enables `treat_warnings_as_errors` and adds a `--cxxopt`.
-Upstream `cc_helper` classifies sources and public and private headers.
-The fixture also checks header ordering, filegroup versus direct-file
-extension checks and `semantics.get_def_parser()` selection by tag.
+Upstream `cc_helper` classifies sources and headers, expands compiler
+options, defines and include paths, and looks up the optional C++ runtime.
+That lookup traverses registrations from Java, Kotlin, Rust and Android
+without building their SDKs. The fixture checks header ordering,
+filegroup versus direct-file extension checks, `config_feature_flag`
+defaults and `semantics.get_def_parser()` selection by tag.
 The [action catalog](integration/cc9/cc/private/rules_impl) uses the
 upstream delegated implementation and `config.none()` rules to enumerate
 the full and filtered toolchain action sets. Its `cpp_compile` execution

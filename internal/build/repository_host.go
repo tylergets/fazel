@@ -171,18 +171,25 @@ func (p workspacePath) Attr(name string) (starlark.Value, error) {
 		g.RepoExists[p.name] = err == nil
 		return starlark.Bool(err == nil), nil
 	case "get_child":
-		return starlark.NewBuiltin(name, func(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
-			var child string
-			if err := starlark.UnpackArgs(name, args, kwargs, "child_path", &child); err != nil {
-				return nil, err
-			}
-			if !validPath(child) {
-				return nil, fmt.Errorf("invalid child path %q", child)
-			}
-			return p.work.workspacePath(filepath.Join(p.name, child))
-		}), nil
+		return starlark.NewBuiltin(name, getChild).BindReceiver(p), nil
 	}
 	return nil, nil
+}
+
+func getChild(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+	var child string
+	if err := starlark.UnpackArgs(fn.Name(), args, kwargs, "child_path", &child); err != nil {
+		return nil, err
+	}
+	if !validPath(child) {
+		return nil, fmt.Errorf("invalid child path %q", child)
+	}
+	if p, ok := fn.Receiver().(workspacePath); ok {
+		return p.work.workspacePath(filepath.Join(p.name, child))
+	}
+	p := fn.Receiver().(repoPath)
+	p.name = filepath.Join(p.name, child)
+	return p, nil
 }
 
 type parentPath string

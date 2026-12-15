@@ -39,6 +39,14 @@ def _impl(ctx):
         if cc_common.is_enabled(feature_configuration = config, feature_name = name)
     ]
     lines = [str(argv), str(enabled), str(ctx.fragments.platform.platform), str(ctx.fragments.platform.host_platform)]
+    substitutions = cc_helper.get_toolchain_global_make_variables(cc, config)
+    substitutions.update(cc_helper.get_cc_flags_make_variable(ctx, config, cc))
+    lines.append(str(sorted(substitutions.items())))
+    lines.append(str([str(t.label) for t in cc_helper.get_cc_runtimes(ctx, True)]))
+    lines.append(str(cc_helper.get_cc_runtimes_copts(ctx) + cc_helper.get_copts(ctx, config, substitutions)))
+    lines.append(str(cc_helper.defines(ctx, substitutions)))
+    lines.append(str(cc_helper.include_dirs(ctx, substitutions)))
+    lines.append(ctx.attr._abi[config_common.FeatureFlagInfo].value)
     for inputs in [cc_helper.get_srcs(ctx), cc_helper.get_private_hdrs(ctx), cc_helper.get_public_hdrs(ctx)]:
         lines.append(str([(f.path, str(label)) for f, label in inputs]))
     lines.append(str([f.path for f in ctx.files.hdrs]))
@@ -55,10 +63,14 @@ def _impl(ctx):
 
 flags = rule(
     implementation = _impl,
-    toolchains = use_cc_toolchain(),
+    toolchains = use_cc_toolchain() + semantics.get_runtimes_toolchain(),
     fragments = ["cpp", "platform"],
     attrs = {
         "_def_parser": semantics.get_def_parser(),
+        "_abi": attr.label(default = ":abi", providers = [config_common.FeatureFlagInfo]),
+        "copts": attr.string_list(),
+        "defines": attr.string_list(),
+        "includes": attr.string_list(),
         "srcs": attr.label_list(allow_files = True, flags = ["DIRECT_COMPILE_TIME_INPUT"]),
         "hdrs": attr.label_list(allow_files = True, flags = ["ORDER_INDEPENDENT", "DIRECT_COMPILE_TIME_INPUT"]),
         "deps": attr.label_list(allow_files = [".ld"], flags = ["SKIP_ANALYSIS_TIME_FILETYPE_CHECK"]),

@@ -310,6 +310,11 @@ func ccAction(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwa
 	if err := starlark.UnpackArgs(fn.Name(), args, kwargs, params...); err != nil {
 		return nil, err
 	}
+	// The local GCC configuration has no sysroot or other flags for the
+	// synthetic action rules_cc expands when constructing $(CC_FLAGS).
+	if action == "cc-flags-make-variable" && fn.Name() == "get_memory_inefficient_command_line" {
+		return starlark.NewList(nil), nil
+	}
 	archive := action == "c++-link-static-library"
 	if !archive && action != "c-compile" && action != "c++-compile" {
 		return nil, fmt.Errorf("unsupported C++ toolchain action %q", action)

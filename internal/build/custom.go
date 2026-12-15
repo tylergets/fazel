@@ -458,7 +458,7 @@ func (p *loader) ruleFields(impl starlark.Callable, attrs *starlark.Dict, groups
 		required, _ := attr.Attr("mandatory")
 		if !required.Truth() {
 			f.def, _ = attr.Attr("default")
-			if f.kind == "string_keyed_label_dict" || f.kind == "label_keyed_string_dict" {
+			if f.kind == "string_keyed_label_dict" || f.kind == "label_keyed_string_dict" || name == "_allowlist_function_transition" {
 				origin, _ := attr.Attr("default_package")
 				from, _ := starlark.AsString(origin)
 				var err error
@@ -472,15 +472,16 @@ func (p *loader) ruleFields(impl starlark.Callable, attrs *starlark.Dict, groups
 			}
 		}
 		if name == "_allowlist_function_transition" {
-			// rules_python normalizes the default to a Label in its attribute builder.
-			if f.kind == "files" {
-				switch f.def {
-				case starlark.String("@bazel_tools//tools/allowlists/function_transition_allowlist"),
-					labelValue{label{"external/bazel_tools/tools/allowlists/function_transition_allowlist", "function_transition_allowlist"}}:
-					continue
-				}
+			// Bazel checks the package and target name, not the repository.
+			// rules_rust supplies its own package_group at this path.
+			l, ok := f.def.(labelValue)
+			repo, pkg := splitRepository(l.pkg)
+			if !ok || f.kind != "files" || pkg != "tools/allowlists/function_transition_allowlist" || l.name != "function_transition_allowlist" {
+				return nil, fmt.Errorf("expected Bazel's function transition allowlist")
 			}
-			return nil, fmt.Errorf("expected Bazel's function transition allowlist")
+			if repo == "bazel_tools" {
+				continue
+			}
 		}
 		if fn, ok := f.def.(*starlark.Function); ok {
 			if !strings.HasPrefix(name, "_") || (f.kind != "label" && f.kind != "files" && f.kind != "executable" && f.kind != "label_list") {
@@ -516,7 +517,7 @@ func (p *loader) defineRule(thread *starlark.Thread, _ *starlark.Builtin, args s
 	var groups execGroups
 	var outputs starlark.Value
 	if err := starlark.UnpackArgs("rule", args, kwargs, "implementation", &impl, "attrs?", &attrs, "doc?", &doc,
-		"initializer?", &initializer, "exec_groups?", &groups, "exec_compatible_with?", &execConstraints, "outputs?", &outputs, "subrules?", &subrules,
+		"initializer??", &initializer, "exec_groups?", &groups, "exec_compatible_with?", &execConstraints, "outputs?", &outputs, "subrules?", &subrules,
 		"cfg??", &cfg, "build_setting?", &setting,
 		"output_to_genfiles?", &genfiles, "toolchains?", &toolchains, "fragments?", &fragments,
 		"executable?", &executable, "test?", &test, "analysis_test?", &analysisTest, "provides?", &provides); err != nil {
@@ -682,7 +683,7 @@ func (p *loader) defineRule(thread *starlark.Thread, _ *starlark.Builtin, args s
 			// this configured target to be visited, except for outputs needed
 			// to index the package. Computed defaults follow their inputs.
 			_, selected := cmp.Or(values[i], f.def).(*selectExpr)
-			if (selected || f.compute != nil) && f.kind != "output" && f.kind != "output_list" {
+			if (selected || f.compute != nil || f.name == "_allowlist_function_transition") && f.kind != "output" && f.kind != "output_list" {
 				c.deferred = append(c.deferred, pendingAttr{f, values[i]})
 				continue
 			}
@@ -699,6 +700,23 @@ func (p *loader) defineRule(thread *starlark.Thread, _ *starlark.Builtin, args s
 func (r *rule) bindAttr(p *loader, f *ruleField, supplied starlark.Value) error {
 	c, name := r.custom, f.name
 	val := cmp.Or(supplied, f.def)
+	if name == "_allowlist_function_transition" {
+		l := val.(labelValue)
+		pkg, err := p.a.load(l.pkg)
+		if err != nil {
+			return err
+		}
+		group := pkg.rules[l.name]
+		owner, _ := splitRepository(l.pkg)
+		allowed := func(from string) bool {
+			repo, rel := splitRepository(from)
+			return repo == owner && group.matchesPackage(rel) || slices.Contains(group.packages, "public")
+		}
+		if group == nil || group.kind != "package_group" || !allowed(c.defPkg) && !allowed(p.pkg) {
+			return fmt.Errorf("function transition not permitted by %s", l)
+		}
+		return nil
+	}
 	if fn := f.compute; fn != nil {
 		args := make(starlark.Tuple, fn.NumParams())
 		for j := range args {

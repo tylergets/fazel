@@ -24,9 +24,12 @@ func (s repoSource) String() string        { return s.filename }
 func (s repoSource) Freeze()               {}
 func (s repoSource) Truth() starlark.Bool  { return true }
 func (s repoSource) Hash() (uint32, error) { return starlark.String(s.filename).Hash() }
-func (s repoSource) AttrNames() []string   { return []string{"exists"} }
+func (s repoSource) AttrNames() []string   { return []string{"basename", "exists"} }
 func (s repoSource) Attr(name string) (starlark.Value, error) {
-	if name == "exists" {
+	switch name {
+	case "basename":
+		return starlark.String(filepath.Base(s.filename)), nil
+	case "exists":
 		return s.observe()
 	}
 	return nil, nil

@@ -68,6 +68,7 @@ type rule struct {
 	proto                                            *protoAttrs
 	custom                                           *customRule
 	platform                                         *platformAttrs
+	flag                                             *featureFlag
 	toolchainType                                    string
 	targetSettings                                   stringList
 	outputGroup                                      string
@@ -243,6 +244,7 @@ func (a *analyzer) newLoader(pkg string) *loader {
 		env[name] = starlark.NewBuiltin(name, p.builtin)
 	}
 	env["label_flag"] = starlark.NewBuiltin("label_flag", p.declare)
+	env["config_feature_flag"] = starlark.NewBuiltin("config_feature_flag", p.declare)
 	env["starlark_doc_extract"] = starlark.NewBuiltin("starlark_doc_extract", p.declare)
 	env["toolchain_type"] = starlark.NewBuiltin("toolchain_type", p.declare)
 	env["platform"] = starlark.NewBuiltin("platform", p.declare)
@@ -296,13 +298,19 @@ func (a *analyzer) newLoader(pkg string) *loader {
 		var impl starlark.Callable
 		var attrs *starlark.Dict
 		var fragments stringList
-		if err := starlark.UnpackArgs(fn.Name(), args, kwargs, "implementation", &impl, "attrs?", &attrs, "fragments?", &fragments); err != nil {
+		var tools toolchainRequirements
+		if err := starlark.UnpackArgs(fn.Name(), args, kwargs, "implementation", &impl, "attrs?", &attrs, "fragments?", &fragments, "toolchains?", &tools); err != nil {
 			return nil, err
 		}
 		return starlark.NewBuiltin("subrule", unsupportedBuiltin), nil
 	})
 	env["proto_common_do_not_use"] = record("proto_common", starlark.StringDict{"ProtoLangToolchainInfo": &provider{key: "ProtoLangToolchainInfo"}})
-	env["java_common"] = record("java_common", starlark.StringDict{"JavaRuntimeInfo": &provider{key: "JavaRuntimeInfo"}})
+	env["java_common"] = record("java_common", starlark.StringDict{
+		"JavaRuntimeInfo": &provider{key: "JavaRuntimeInfo"},
+		"internal_DO_NOT_USE": constantBuiltin("internal_DO_NOT_USE", record("java_internal", starlark.StringDict{
+			"google_legacy_api_enabled": constantBuiltin("google_legacy_api_enabled", starlark.False),
+		})),
+	})
 	env["struct"] = starlark.NewBuiltin("struct", starlarkstruct.Make)
 	env["json"] = json.Module
 	env["rule"] = starlark.NewBuiltin("rule", p.defineRule)
@@ -738,7 +746,7 @@ func (p *loader) unpackNative(r *rule, kwargs []starlark.Tuple) error {
 			"target_settings?", (*labelList)(&r.targetSettings), "use_target_platform_constraints?", &useTargetPlatform,
 			"exec_compatible_with?", (*labelList)(&r.execConstraints))
 	case "genrule":
-		params = append(params, "toolchains?", &r.templateDeps)
+		params = append(params, "toolchains?", (*labelList)(&r.templateDeps))
 		params = append(params, "outs", &r.outs, "cmd?", &r.cmd, "cmd_bash?", &bash, "cmd_bat?", &bat, "tools?", (*labelList)(&r.tools), "executable?", &r.executable, "message?", &r.message, "output_to_bindir?", &bindir)
 	case "filegroup":
 		params = append(params, "output_group?", &r.outputGroup)
@@ -749,6 +757,9 @@ func (p *loader) unpackNative(r *rule, kwargs []starlark.Tuple) error {
 		// providers of its default target just like an alias.
 		r.kind = "alias"
 		params = append(params, "build_setting_default", &r.actual)
+	case "config_feature_flag":
+		r.flag = new(featureFlag)
+		params = append(params, "allowed_values", &r.flag.allowed, "default_value?", &r.flag.value)
 	case "test_suite":
 		params = append(params, "tests?", &r.tests)
 	case "package_group":
@@ -800,7 +811,7 @@ func (p *loader) unpackNative(r *rule, kwargs []starlark.Tuple) error {
 			params = append(params, "linkshared?", &linkshared)
 		}
 		r.cc = new(ccAttrs)
-		params = append(params, "toolchains?", &r.templateDeps)
+		params = append(params, "toolchains?", (*labelList)(&r.templateDeps))
 		params = append(params, r.cc.params()...)
 	}
 	if r.kind != "alias" && r.kind != "test_suite" && r.kind != "java_import" && r.kind != "cc_proto_library" {
@@ -829,6 +840,9 @@ func (p *loader) unpackNative(r *rule, kwargs []starlark.Tuple) error {
 		for _, value := range p.a.platform {
 			r.execConstraints = append(r.execConstraints, labelValue{value}.String())
 		}
+	}
+	if r.flag != nil {
+		r.selectErr = r.flag.validate()
 	}
 	if properties != nil {
 		if _, err := stringDictAttr("exec_properties", "string_dict", properties); err != nil {
@@ -896,7 +910,7 @@ func (p *loader) condition(l label) (bool, error) {
 			if len(condition.flags) != 0 && condition.match {
 				owner := loader{a: p.a, pkg: l.pkg, rules: rules, configured: p.configured}
 				for _, flag := range condition.flags {
-					v, err := owner.flagValue(flag.key)
+					v, err := owner.flagValue(flag)
 					if err != nil {
 						return false, fmt.Errorf("%s: %w", l, err)
 					}
@@ -1062,10 +1076,10 @@ func (p *loader) builtin(thread *starlark.Thread, fn *starlark.Builtin, args sta
 			}
 		}
 	case "config_setting":
-		var name string
+		var name, deprecation string
 		var values, flags, defines *starlark.Dict
 		var constraints, visibility, tags stringList
-		if err := unpack("name", &name, "values?", &values, "constraint_values?", &constraints, "flag_values?", &flags, "define_values?", &defines, "visibility?", &visibility, "tags?", &tags); err != nil {
+		if err := unpack("name", &name, "values?", &values, "constraint_values?", &constraints, "flag_values?", &flags, "define_values?", &defines, "visibility?", &visibility, "tags?", &tags, "deprecation?", &deprecation); err != nil {
 			return nil, err
 		}
 		// No --define values are set in the default configuration.

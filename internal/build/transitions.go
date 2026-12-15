@@ -206,8 +206,27 @@ func buildSetting(l label, r *rule) (starlark.Value, error) {
 	return r.custom.setting, nil
 }
 
-func (p *loader) flagValue(key string) (starlark.Value, error) {
-	l, err := p.a.parseLabel(p.pkg, key)
+type featureFlag struct {
+	allowed stringList
+	value   starlark.Value
+}
+
+func (f *featureFlag) validate() error {
+	slices.Sort(f.allowed)
+	if len(slices.Compact(f.allowed)) != len(f.allowed) {
+		return fmt.Errorf("allowed_values cannot contain duplicates")
+	}
+	if f.value == nil {
+		return fmt.Errorf("feature flag has no default value")
+	}
+	if value, ok := starlark.AsString(f.value); !ok || !slices.Contains(f.allowed, value) {
+		return fmt.Errorf("default_value must be one of %v", f.allowed)
+	}
+	return nil
+}
+
+func (p *loader) flagValue(match flagMatch) (starlark.Value, error) {
+	l, err := p.a.parseLabel(p.pkg, match.key)
 	if err != nil {
 		return nil, err
 	}
@@ -225,6 +244,15 @@ func (p *loader) flagValue(key string) (starlark.Value, error) {
 	r := rules[l.name]
 	if r == nil {
 		return nil, errForwardCondition
+	}
+	if r.flag != nil {
+		if r.selectErr != nil {
+			return nil, r.selectErr
+		}
+		if !slices.Contains(r.flag.allowed, match.value) {
+			return nil, fmt.Errorf("%s: %q is not one of %v", l, match.value, r.flag.allowed)
+		}
+		return r.flag.value, nil
 	}
 	if r.custom != nil && r.custom.setting == nil {
 		if !p.configured {

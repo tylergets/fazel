@@ -417,11 +417,13 @@ func (p repoPath) String() string        { return filepath.Join(p.dir, p.name) }
 func (p repoPath) Freeze()               {}
 func (p repoPath) Truth() starlark.Bool  { return true }
 func (p repoPath) Hash() (uint32, error) { return starlark.String(p.String()).Hash() }
-func (p repoPath) AttrNames() []string   { return []string{"basename", "exists"} }
+func (p repoPath) AttrNames() []string   { return []string{"basename", "exists", "get_child"} }
 func (p repoPath) Attr(name string) (starlark.Value, error) {
 	switch name {
 	case "basename":
 		return starlark.String(filepath.Base(p.String())), nil
+	case "get_child":
+		return starlark.NewBuiltin(name, getChild).BindReceiver(p), nil
 	case "exists":
 		if p.work.archive != nil {
 			repo, err := p.work.finish()

@@ -880,6 +880,10 @@ func (a *analyzer) resolveRule(l label, r *rule) (target, error) {
 	if r.custom != nil {
 		return a.resolveCustom(l, r)
 	}
+	if r.flag != nil {
+		info := starlarkstruct.FromStringDict(featureFlagInfo, starlark.StringDict{"value": r.flag.value})
+		return target{providers: starlark.StringDict{featureFlagInfo.key: info}}, nil
+	}
 	binPrefix := a.binPrefix()
 	locations := make(map[label][]string)
 	var roots rootLinks
