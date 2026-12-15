@@ -313,7 +313,7 @@
           mkdir "$out"
           cd "$out"
           tar -xzf ${(moduleArchive "rules_cc/0.2.30").path} --strip-components=1 \
-            rules_cc-0.2.30/examples/my_c_compile \
+            rules_cc-0.2.30/examples/{my_c_archive,my_c_compile} \
             rules_cc-0.2.30/cc/{action_names.bzl,private/rules_impl/function_providing_rule.bzl} \
             rules_cc-0.2.30/cc/toolchains/{actions,actions.bzl,cc_toolchain_info.bzl,impl/collect.bzl}
           # Keep the action provider consumer inside its upstream load visibility.

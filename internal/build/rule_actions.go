@@ -150,15 +150,16 @@ func (*actionMethods) Type() string { return "actions" }
 
 func (s *ruleActions) builtins() starlark.HasAttrs {
 	return record("actions", starlark.StringDict{
-		"write":             starlark.NewBuiltin("write", s.text),
-		"expand_template":   starlark.NewBuiltin("expand_template", s.text),
-		"declare_file":      starlark.NewBuiltin("declare_file", s.declareFile),
-		"declare_directory": starlark.NewBuiltin("declare_directory", s.declareFile),
-		"declare_symlink":   starlark.NewBuiltin("declare_symlink", s.declareFile),
-		"symlink":           starlark.NewBuiltin("symlink", s.symlink),
-		"run_shell":         starlark.NewBuiltin("run_shell", s.runShell),
-		"run":               starlark.NewBuiltin("run", s.run),
-		"args":              starlark.NewBuiltin("args", newArgs),
+		"write":                      starlark.NewBuiltin("write", s.text),
+		"expand_template":            starlark.NewBuiltin("expand_template", s.text),
+		"declare_file":               starlark.NewBuiltin("declare_file", s.declareFile),
+		"declare_directory":          starlark.NewBuiltin("declare_directory", s.declareFile),
+		"declare_symlink":            starlark.NewBuiltin("declare_symlink", s.declareFile),
+		"declare_shareable_artifact": starlark.NewBuiltin("declare_shareable_artifact", s.declareFile),
+		"symlink":                    starlark.NewBuiltin("symlink", s.symlink),
+		"run_shell":                  starlark.NewBuiltin("run_shell", s.runShell),
+		"run":                        starlark.NewBuiltin("run", s.run),
+		"args":                       starlark.NewBuiltin("args", newArgs),
 	})
 }
 
@@ -204,10 +205,17 @@ func (s *ruleActions) declare(name, kind string) (*ruleFile, error) {
 	if !validTargetName(name) {
 		return nil, fmt.Errorf("invalid output %q", name)
 	}
-	if err := s.analyzer.checkBoundary(label{s.owner.pkg, name}); err != nil {
+	short := path.Join(s.owner.pkg, name)
+	if kind == "declare_shareable_artifact" {
+		// rules_cc collects shared libraries in one configuration-wide
+		// directory, regardless of the package that declares the symlink.
+		if !strings.HasPrefix(name, "_solib_k8/") {
+			return nil, fmt.Errorf("unsupported shareable artifact %q", name)
+		}
+		short = name
+	} else if err := s.analyzer.checkBoundary(label{s.owner.pkg, name}); err != nil {
 		return nil, err
 	}
-	short := path.Join(s.owner.pkg, name)
 	full := s.analyzer.binPrefix() + short
 	directory, symlink := kind == "declare_directory", kind == "declare_symlink"
 	// ts_project calls declare_file for paths already predeclared by

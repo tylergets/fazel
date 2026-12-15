@@ -134,7 +134,10 @@ link order. The shared library input appears once, after both dependents.
 The [compile fixture](integration/cc9/objects.bzl) uses `cc_common.compile`
 with a generated header, transitive headers and both C and C++17 sources.
 It checks PIC and non-PIC objects in `opt`. Changing a header used only
-by the C++ source rebuilds one of seven actions in `fastbuild`.
+by the C++ source rebuilds one of ten actions in `fastbuild`. The upstream
+`//examples/my_c_archive:bar` target runs `cc_library` through its Starlark
+implementation, including archive and shared-library linking. Both modes
+compare every object, static archive and shared library with Bazel 9.
 The [action catalog](integration/cc9/cc/private/rules_impl) uses the
 upstream delegated implementation and `config.none()` rules to enumerate
 the full and filtered toolchain action sets. Its `cpp_compile` execution
@@ -321,7 +324,7 @@ link, human and machine diagnostics, exit codes and SARIF report. Disabling
 SC2086 in `.shellcheckrc` clears the warning and reuses the cached tool.
 
 Together with the Bazel 7 suite and `TestModernCC`, that covers **40 workloads
-and 3,660 products per cache state**.
+and 3,663 products per cache state**.
 
 `TestBuildifier` runs `//:format` with upstream `buildifier_prebuilt`
 10.3.0.1 and Buildifier 10.3.0, registered after Protobuf and `rules_python`
@@ -944,7 +947,7 @@ With this file in `docs/BUILD`, `fazel build //docs:manual` writes
 | `java_import` with upstream `ijar` for compilation and full runtime JARs, `java_plugin` with a processor class, `plugins` and `exported_plugins` | `generates_api` processors and full Starlark `JavaInfo` APIs |
 | `cc_library`, `cc_binary`, `cc_test` with Nix GCC; `include_prefix`, `strip_include_prefix`, `copts`, `--cxxopt`, `-c fastbuild`, `-c opt`, `-c dbg` | Custom C++ toolchains and full C++ rule attributes |
 | Package and target `features` and repeatable `--features` for `default_compile_flags`, `default_link_libs`, `no_copts_tokenization`, `random_seed`, `supports_start_end_lib` and `treat_warnings_as_errors`, including `alwayslink` archives | Arbitrary toolchain feature graphs |
-| Local GCC `cc_common.configure_features`, `is_enabled`, C/C++ compile and static archive command lines and environments, static `CcInfo` creation and merging, `rules_cc` 0.2.30 `cc_common.compile` for C/C++ objects | Custom C++ toolchains, header modules, full `CcInfo` inspection and `cc_common.link` |
+| Local GCC `cc_common.configure_features`, `is_enabled`, C/C++ compile and static archive command lines and environments, static `CcInfo` creation and merging, `rules_cc` 0.2.30 `cc_common.compile` and Starlark `cc_library` static and shared outputs | Custom C++ toolchains, header modules, full `CcInfo` inspection and general `cc_common.link` |
 | `proto_library` descriptor sets, direct import checks, `import_prefix`, `strip_import_prefix` and `cc_proto_library` with Nix protobuf 21.12 or 27.5 | Other proto toolchains, Java/Python proto generation and Starlark `ProtoInfo` APIs |
 | `filegroup`, multi-output `genrule`, `tools`, `cmd_bash`, `$(location)`, `$(execpath)`, `$(rootpath)`, `$(rlocationpath)` | Windows command variants |
 | Shell rules, `test_suite`, `package_group` package patterns, cross-package `config_setting`, `select` and the default Linux exec transition | Nested package groups and other language rulesets |

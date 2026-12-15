@@ -69,6 +69,15 @@ func (a *analyzer) gccConfiguration(fields, providers starlark.StringDict) error
 	fields["_all_files_including_libc"] = fields["all_files"]
 	fields["_cpp_configuration"] = a.cppFragment()
 	fields["_is_tool_configuration"] = starlark.Bool(a.isExec())
+	fields["_stamp_binaries"] = starlark.False
+	fields["_supports_param_files"] = starlark.True
+	fields["_ar_files"], fields["_linker_files"] = fields["all_files"], fields["all_files"]
+	fields["_solib_dir"] = starlark.String("_solib_k8")
+	fields["_build_variables_dict"] = starlark.NewDict(0)
+	fields["_if_so_builder"] = starlark.None
+	for _, name := range []string{"static_runtime_lib", "dynamic_runtime_lib", "needs_pic_for_dynamic_libraries"} {
+		fields[name] = starlark.NewBuiltin(name, ccRuntimeSetting)
+	}
 	fields["_supports_header_parsing"] = starlark.False
 	fields["_cc_info"] = record("CcInfo", starlark.StringDict{
 		"compilation_context": gccCompilationContext,
@@ -106,6 +115,7 @@ var gccFeatureDefaults = stringList{
 	"supports_start_end_lib", "random_seed", "pic", "supports_pic",
 	"include_paths", "includes", "preprocessor_defines", "dependency_file",
 	"supports_dynamic_linker", "archive_param_file", "gcc_quoting_for_param_files", "sysroot",
+	"set_soname",
 }
 
 // rules_cc already removed unsupported features from the request. Action
@@ -147,6 +157,7 @@ func ccVariableSet(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple
 	var framework *fileSet
 	var strip stringList
 	items := dict.Items()
+	isLink := false
 	for _, item := range items {
 		if _, ok := starlark.AsString(item[0]); !ok {
 			return nil, fmt.Errorf("expected a string toolchain variable name")
@@ -156,6 +167,12 @@ func ccVariableSet(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple
 		if file, ok := item[1].(*ruleFile); ok {
 			item[1] = starlark.String(file.name)
 		}
+		if item[0] == starlark.String("libraries_to_link") {
+			isLink = true
+		}
+	}
+	if isLink {
+		return gccLinkVariableSet(items)
 	}
 	if err := starlark.UnpackArgs(fn.Name(), nil, items,
 		"source_file?", &v.source, "output_file?", &v.output, "dependency_file?", &v.depfile, "pic?", &pic, "user_compile_flags?", &v.flags,

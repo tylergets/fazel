@@ -15,12 +15,17 @@ var ccToolchainInfo = &provider{key: "CcToolchainInfo"}
 func (a *analyzer) cppFragment() starlark.Value {
 	return record("cpp", starlark.StringDict{
 		"copts": starlark.NewList(nil), "conlyopts": starlark.NewList(nil),
-		"cxxopts":          stringList(a.opts.Cxxopts).list(),
-		"compilation_mode": constantBuiltin("compilation_mode", starlark.String(a.opts.Mode)),
-		"force_pic":        constantBuiltin("force_pic", starlark.False),
+		"cxxopts":       stringList(a.opts.Cxxopts).list(),
+		"linkopts":      starlark.NewList(nil),
+		"start_end_lib": constantBuiltin("start_end_lib", starlark.True),
+		"incompatible_remove_legacy_whole_archive":    constantBuiltin("incompatible_remove_legacy_whole_archive", starlark.True),
+		"should_strip_binaries":                       constantBuiltin("should_strip_binaries", starlark.Bool(a.opts.Mode == "fastbuild" || a.isExec())),
+		"compilation_mode":                            constantBuiltin("compilation_mode", starlark.String(a.opts.Mode)),
+		"force_pic":                                   constantBuiltin("force_pic", starlark.False),
 		"fission_active_for_current_compilation_mode": constantBuiltin("fission_active_for_current_compilation_mode", starlark.False),
 		"process_headers_in_dependencies":             constantBuiltin("process_headers_in_dependencies", starlark.False),
 		"save_temps":                                  constantBuiltin("save_temps", starlark.False),
+		"save_feature_state":                          constantBuiltin("save_feature_state", starlark.False),
 		"should_generate_dotd_files":                  constantBuiltin("should_generate_dotd_files", starlark.True),
 		"grte_top":                                    constantBuiltin("grte_top", starlark.None),
 		"apple_generate_dsym":                         starlark.False, "_dont_enable_host_nonhost": starlark.True,
@@ -160,6 +165,8 @@ func (c *featureConfiguration) enabled(name string) bool {
 	switch name {
 	case "fastbuild":
 		return c.features&modernGCC != 0 && slices.Contains(c.requested, name)
+	case "set_soname":
+		return c.features&modernGCC != 0
 	case "opt", "dbg", "static_link_cpp_runtimes":
 		return c.mode == name || slices.Contains(c.requested, name)
 	case "pic", "supports_pic", "user_compile_flags", "unfiltered_compile_flags",
@@ -202,6 +209,7 @@ type toolchainVariables struct {
 	flags                   stringList
 	pic, archive            bool
 	preprocessor            *ccPreprocessor
+	link                    *gccLinkVariables
 }
 
 func (*toolchainVariables) Type() string         { return "CcToolchainVariables" }
@@ -308,7 +316,7 @@ func ccAction(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwa
 	var action string
 	var v *toolchainVariables
 	params := []any{"feature_configuration", &c, "action_name", &action}
-	if fn.Name() != "get_tool_for_action" {
+	if fn.Name() == "get_environment_variables" || fn.Name() == "get_memory_inefficient_command_line" {
 		params = append(params, "variables", &v)
 	}
 	if err := starlark.UnpackArgs(fn.Name(), args, kwargs, params...); err != nil {
@@ -320,8 +328,16 @@ func ccAction(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwa
 		return starlark.NewList(nil), nil
 	}
 	archive := action == "c++-link-static-library"
-	if !archive && action != "c-compile" && action != "c++-compile" {
+	link := action == "c++-link-nodeps-dynamic-library" || action == "c++-link-dynamic-library" || action == "c++-link-executable"
+	known := archive || link || action == "c-compile" || action == "c++-compile"
+	if fn.Name() == "action_is_enabled" {
+		return starlark.Bool(known), nil
+	}
+	if !known {
 		return nil, fmt.Errorf("unsupported C++ toolchain action %q", action)
+	}
+	if fn.Name() == "get_execution_requirements" {
+		return starlark.NewList(nil), nil
 	}
 	if v == nil {
 		if c.paths != nil {
@@ -337,18 +353,27 @@ func ccAction(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwa
 		}
 		return c.toolchain.Attr("compiler_executable")
 	}
-	if v.archive != archive {
+	if v.link != nil && !archive && !link || v.link == nil && (link || v.archive != archive) {
 		return nil, fmt.Errorf("wrong variables for %s", action)
 	}
 	if fn.Name() == "get_environment_variables" {
 		env := starlark.NewDict(1)
-		if archive {
+		if archive && c.paths == nil {
 			env.SetKey(starlark.String("ZERO_AR_DATE"), starlark.String("1"))
 		}
 		return env, nil
 	}
 	var flags stringList
-	if archive {
+	if v.link != nil {
+		flags, err := v.link.flags(c, action)
+		if err != nil {
+			return nil, err
+		}
+		if v.link.param != "" {
+			flags = append(flags, "@"+v.link.param)
+		}
+		return flags.list(), nil
+	} else if archive {
 		flags = append(flags, "rcsD")
 		if v.output != "" {
 			flags = append(flags, v.output)

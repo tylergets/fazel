@@ -451,10 +451,7 @@ func (a *analyzer) link(bin string, info *ccInfo, shared bool) action {
 	if a.opts.Mode == "fastbuild" || a.isExec() {
 		args = append(args, "-Wl,-S")
 	}
-	args = append(args, "-fuse-ld=gold", "-Wl,-no-as-needed", "-Wl,-z,relro,-z,now", "-pass-exit-codes")
-	if a.opts.Mode == "opt" {
-		args = append(args, "-Wl,--gc-sections")
-	}
+	args = appendGCCLinkFlags(args, "", a.opts.Mode == "opt")
 	args = append(args, info.objects...)
 	objects := slices.Clone(info.objects)
 	var order []*ccInfo
@@ -489,11 +486,28 @@ func (a *analyzer) link(bin string, info *ccInfo, shared bool) action {
 	for _, dep := range order {
 		args = append(args, dep.linkopts...)
 	}
-	if info.features&defaultLinkLibs != 0 {
+	args = appendGCCLinkLibs(args, info.features)
+	return action{Inputs: objects, Outputs: []string{bin}, Args: args}
+}
+
+func appendGCCLinkFlags(args []string, toolDir string, opt bool) []string {
+	args = append(args, "-fuse-ld=gold")
+	if toolDir != "" {
+		args = append(args, "-B"+toolDir)
+	}
+	args = append(args, "-Wl,-no-as-needed", "-Wl,-z,relro,-z,now", "-pass-exit-codes")
+	if opt {
+		args = append(args, "-Wl,--gc-sections")
+	}
+	return args
+}
+
+func appendGCCLinkLibs(args []string, features ccFeatures) []string {
+	if features&defaultLinkLibs != 0 {
 		args = append(args, "-Wl,--push-state,-as-needed", "-lstdc++", "-Wl,--pop-state", "-Wl,--push-state,-as-needed", "-lm", "-Wl,--pop-state")
 	}
-	if info.features&warningsAsErrors != 0 {
+	if features&warningsAsErrors != 0 {
 		args = append(args, "-Wl,-fatal-warnings")
 	}
-	return action{Inputs: objects, Outputs: []string{bin}, Args: args}
+	return args
 }

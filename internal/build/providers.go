@@ -17,8 +17,13 @@ var instrumentedFilesInfo = &provider{key: "InstrumentedFilesInfo"}
 var coverageCommon = record("coverage_common", starlark.StringDict{
 	"instrumented_files_info": starlark.NewBuiltin("instrumented_files_info", func(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 		var ctx *ruleContext
-		var sources, deps, extensions stringList
-		if err := starlark.UnpackArgs(fn.Name(), args, kwargs, "ctx", &ctx, "source_attributes?", &sources, "dependency_attributes?", &deps, "extensions??", &extensions); err != nil {
+		var sources, deps stringList
+		var extensions, metadata starlark.Iterable
+		var support, mappings *fileSet
+		var env *starlark.Dict
+		if err := starlark.UnpackArgs(fn.Name(), args, kwargs, "ctx", &ctx, "source_attributes?", &sources,
+			"dependency_attributes?", &deps, "extensions??", &extensions, "metadata_files?", &metadata,
+			"coverage_support_files?", &support, "coverage_environment?", &env, "reported_to_actual_sources??", &mappings); err != nil {
 			return nil, err
 		}
 		return starlarkstruct.FromStringDict(instrumentedFilesInfo, starlark.StringDict{

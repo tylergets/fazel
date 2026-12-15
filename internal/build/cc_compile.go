@@ -26,6 +26,17 @@ var gccCompilationContext = func() *starlarkstruct.Struct {
 
 func ccActionContext(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 	var actions *actionMethods
+	var config *starlarkstruct.Struct
+	var shareable bool
+	if fn.Name() == "wrap_link_actions" {
+		if err := starlark.UnpackArgs(fn.Name(), args, kwargs, "actions", &actions, "build_config??", &config, "use_shareable_artifact_factory?", &shareable); err != nil {
+			return nil, err
+		}
+		if shareable || config != nil && config != actions.ctx.actions.analyzer.config {
+			return nil, fmt.Errorf("unsupported link output configuration")
+		}
+		return actions, nil
+	}
 	if err := starlark.UnpackArgs(fn.Name(), args, kwargs, "actions", &actions); err != nil {
 		return nil, err
 	}
@@ -59,6 +70,16 @@ func ccArtifactName(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tupl
 	}
 	var suffix string
 	switch category {
+	case "EXECUTABLE":
+	case "STATIC_LIBRARY", "ALWAYSLINK_STATIC_LIBRARY", "DYNAMIC_LIBRARY":
+		dir, base := path.Split(name)
+		name = dir + "lib" + base
+		suffix = ".a"
+		if category == "ALWAYSLINK_STATIC_LIBRARY" {
+			suffix = ".lo"
+		} else if category == "DYNAMIC_LIBRARY" {
+			suffix = ".so"
+		}
 	case "PIC_FILE":
 		suffix = ".pic"
 	case "OBJECT_FILE":
