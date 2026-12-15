@@ -93,6 +93,16 @@ func (e *executor) executable(tool string) (string, error) {
 }
 
 func (e *executor) execute(ctx context.Context, a *action, stageJobs int) (bool, error) {
+	if a.Text != nil && a.Text.Manifest != nil {
+		// The graph carries only logical paths. Once all producers are
+		// published, key the local write by the actual checkout-specific
+		// text without copying the entire runfiles closure into a sandbox.
+		text, err := e.manifestText(a.Text.Manifest)
+		if err != nil {
+			return false, err
+		}
+		a = &action{Outputs: a.Outputs, Text: &textAction{Content: text}, NoRemote: true}
+	}
 	if a.Link == executableLink && e.files[a.Inputs[0]].mode&0111 == 0 {
 		return false, fmt.Errorf("symlink target %s is not executable", a.Inputs[0])
 	}

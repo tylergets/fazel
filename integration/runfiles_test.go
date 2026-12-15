@@ -2,11 +2,15 @@ package integration_test
 
 import (
 	"bytes"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
+
+	"fazel/internal/cache"
 )
 
 func (s suite) checkRulePrograms(t *testing.T, dir, ref, cacheDir string) {
@@ -176,6 +180,83 @@ local_path_override(module_name="assets",path="vendor")`
 		got, err := os.ReadFile(filepath.Join(dir, "fazel-bin", "paths"))
 		if err != nil || !bytes.Equal(want, got) {
 			t.Fatalf("runfile paths: want %q, got %q (%v)", want, got, err)
+		}
+	}
+}
+
+// The manifest returned by FilesToRunProvider is itself an action input.
+// A shared graph must rebind absolute paths to the receiving checkout.
+func TestRunfilesManifest(t *testing.T) {
+	s := setup(t)
+	t.Setenv("USE_BAZEL_VERSION", "9.3.3")
+	module, err := os.ReadFile("cc9/MODULE.bazel")
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkout := func() string {
+		dir := t.TempDir()
+		writeWorkspace(t, dir, map[string]string{
+			"MODULE.bazel": string(module),
+			"BUILD": `load(":tools.bzl", "app", "inspect")
+app(name="app", data="name with spaces")
+alias(name="service", actual=":app")
+inspect(name="report", binary=":service")`,
+			"name with spaces": "value\n",
+			"tools.bzl": `def _app(ctx):
+    exe = ctx.actions.declare_file(ctx.label.name)
+    ctx.actions.write(exe, "#!/bin/sh\nexit 0\n", is_executable=True)
+    rf = ctx.runfiles(files=[ctx.file.data], symlinks={"alias":ctx.file.data}, root_symlinks={"root":exe})
+    return [DefaultInfo(executable=exe, runfiles=rf)]
+app = rule(implementation=_app, executable=True, attrs={"data":attr.label(allow_single_file=True)})
+
+def _inspect(ctx):
+    info = ctx.attr.binary[DefaultInfo].files_to_run
+    m = info.runfiles_manifest
+    out = ctx.actions.declare_file("report.txt")
+    ctx.actions.run_shell(inputs=[m], outputs=[out], use_default_shell_env=True,
+        arguments=[m.short_path, m.owner.name, m.path, out.path],
+        command='echo "$1 $2" > "$4"; cat "$3" >> "$4"')
+    return [DefaultInfo(files=depset([out]))]
+inspect = rule(implementation=_inspect, attrs={"binary":attr.label()})`,
+		})
+		return dir
+	}
+	read := func(dir, tool string) string {
+		t.Helper()
+		bin, err := filepath.EvalSymlinks(filepath.Join(dir, tool+"-bin"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		target, err := os.Readlink(filepath.Join(bin, "app.runfiles/MANIFEST"))
+		if err != nil || target != filepath.Join(bin, "app.runfiles_manifest") {
+			t.Fatalf("unexpected MANIFEST link: %q, %v", target, err)
+		}
+		data, err := os.ReadFile(filepath.Join(bin, "report.txt"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.NewReplacer(bin+"/", "output/", dir+"/", "source/").Replace(string(data))
+	}
+	ref := checkout()
+	run(t, ref, os.Getenv("BAZEL_9"), bazel9Args(t.TempDir(), "build", "//:report")...)
+	want := read(ref, "bazel")
+	seed := t.TempDir()
+	remote := httptest.NewServer(cache.Store{Dir: seed}.Handler())
+	defer remote.Close()
+	for i, strategy := range []string{"local", "local", "isolated"} {
+		dir := checkout()
+		local := seed
+		if i == 1 {
+			local = t.TempDir()
+		}
+		for _, warm := range []bool{false, true} {
+			st := s.build(t, dir, local, "--remote-cache="+remote.URL, "--spawn_strategy="+strategy, "//:report")
+			if warm && (!st.Hit || st.Executed != 0) || i == 1 && (!st.Hit || st.Evaluations != 0) {
+				t.Fatalf("checkout %d, warm=%v: %+v", i, warm, st)
+			}
+			if got := read(dir, "fazel"); got != want {
+				t.Fatalf("strategy %s, warm=%v\nBazel: %s\nFazel: %s", strategy, warm, want, got)
+			}
 		}
 	}
 }

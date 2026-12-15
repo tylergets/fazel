@@ -1013,7 +1013,7 @@ With this file in `docs/BUILD`, `fazel build //docs:manual` writes
 
 | Supported | Outside the current subset |
 | --- | --- |
-| `build`, `run`, `test`, `//:all`, `//...`, `--jobs` | Query commands, test sharding and runfiles manifests |
+| `build`, `run`, `test`, `//:all`, `//...`, `--jobs` | Query commands, test sharding and manifest-only execution |
 | `.bzl` macros, `native`, `glob`, `subpackages`, `package`, `exports_files`, `alias`, `local_repository`, WORKSPACE `http_archive` | General WORKSPACE macros and arbitrary network fetches |
 | Symbolic `macro()` with typed attributes, `configurable`, label defaults, visibility forwarding and selected `inherit_attrs` sources | Finalizers, full macro visibility and naming enforcement, and arbitrary native attribute inheritance |
 | `bazel_dep`, local registry selection with `max_compatibility_level`, `local_path_override`, `single_version_override`, `use_extension`, `use_repo`, `override_repo`, `use_repo_rule`, pinned `http_file`, `http_jar` and `http_archive` | Simultaneous versions of a module, root archive and Git overrides, network registries |
@@ -1058,6 +1058,10 @@ Tests have `TEST_SRCDIR`, `TEST_WORKSPACE`
 and `TEST_TMPDIR` set. Declare runtime files with `data` and shell libraries
 with `deps`. Fazel uses `_main` for projects with `MODULE.bazel` and reads
 literal `workspace(name = "...")` declarations in legacy projects.
+Starlark consumers can request `FilesToRunProvider.runfiles_manifest`
+and the Bzlmod `repo_mapping_manifest` as action inputs. The shared graph
+stores logical paths. Fazel resolves absolute manifest destinations in
+the receiving checkout and caches the resulting text locally.
 In a binary or test’s `args`, `$(location …)` expands to a runfiles path.
 Fazel splits quoted arguments and passes them before any arguments after `--`.
 

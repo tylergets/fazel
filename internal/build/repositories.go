@@ -330,7 +330,7 @@ func (g *graph) recordDeferredInputs(c repositoryCache, candidates map[string][]
 		keep(files.inputs())
 	}
 	for i := range g.Actions {
-		if act := &g.Actions[i]; act.Link != 0 || act.NoSandbox {
+		if act := &g.Actions[i]; act.Link != 0 || act.NoSandbox || act.Text != nil && act.Text.Manifest != nil {
 			keep(act.Inputs)
 		}
 	}

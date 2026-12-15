@@ -32,6 +32,93 @@ func (m runfileManifest) inputs() []string {
 	return slices.Concat(m.Files, m.shadowed, slices.Sorted(maps.Values(m.Roots)))
 }
 
+// FilesToRunProvider exposes the MANIFEST link, not the sibling file
+// containing the list. Defer both until a consumer asks for their bytes.
+func (a *analyzer) runfilesManifest(owner label, workspace string, r *dependencyRuntime, mapping *ruleFile) (*ruleFile, error) {
+	name := r.program + ".runfiles/MANIFEST"
+	if out := a.manifests[name]; out != nil {
+		return out, nil
+	}
+	m := r.manifest
+	paths := make(map[string]string, len(m.Files)+len(m.Roots)+2)
+	add := func(rel, file string) {
+		if repo, tail := splitRepository(rel); repo != "" {
+			paths[repo+"/"+tail] = file
+			if m.NoLegacy || strings.HasPrefix(a.bazelVersion, "9.") {
+				return
+			}
+		}
+		paths[workspace+"/"+rel] = file
+	}
+	if m.PythonInits {
+		for _, rel := range pythonInitFiles(m.Files) {
+			add(rel, "")
+		}
+	}
+	for _, file := range m.Files {
+		rel, _ := relativeFile(file, r.bin)
+		add(rel, file)
+	}
+	rel, _ := relativeFile(r.program, r.bin)
+	add(rel, r.program)
+	maps.Copy(paths, m.Roots)
+	if mapping != nil {
+		paths["_repo_mapping"] = mapping.name
+	}
+	inputs := slices.Sorted(maps.Values(paths))
+	inputs = slices.DeleteFunc(slices.Compact(inputs), func(name string) bool { return name == "" })
+	source := r.program + ".runfiles_manifest"
+	if err := a.deferAction(action{Inputs: inputs, Outputs: []string{source}, Text: &textAction{Manifest: paths}}); err != nil {
+		return nil, err
+	}
+	if err := a.deferAction(action{Inputs: []string{source}, Outputs: []string{name}, Link: fileLink}); err != nil {
+		return nil, err
+	}
+	out := r.file(name)
+	out.owner = owner
+	a.manifests[name] = out
+	return out, nil
+}
+
+func (e *executor) manifestText(paths map[string]string) (string, error) {
+	workspace, err := os.Getwd()
+	if err != nil {
+		return "", err
+	}
+	escapeName := strings.NewReplacer("\\", "\\b", " ", "\\s", "\n", "\\n")
+	escapeDest := strings.NewReplacer("\\", "\\b", "\n", "\\n")
+	var text strings.Builder
+	for _, name := range slices.Sorted(maps.Keys(paths)) {
+		file := paths[name]
+		var dest string
+		if file != "" {
+			in := e.files[file]
+			if in == nil {
+				return "", fmt.Errorf("unknown runfile %q", file)
+			}
+			dest = e.repos.sourcePath(file)
+			if in.producer != nil || isStatusFile(file) {
+				dest = e.outputPath(file)
+			}
+			if !filepath.IsAbs(dest) {
+				dest = filepath.Join(workspace, dest)
+			}
+		}
+		// Bazel marks escaped records with a leading space. Spaces in
+		// the destination are literal since it is the last field.
+		if strings.ContainsAny(name, " \n\\") || strings.ContainsAny(dest, "\n\\") {
+			text.WriteByte(' ')
+			name = escapeName.Replace(name)
+			dest = escapeDest.Replace(dest)
+		}
+		text.WriteString(name)
+		text.WriteByte(' ')
+		text.WriteString(dest)
+		text.WriteByte('\n')
+	}
+	return text.String(), nil
+}
+
 // Bzlmod uses the canonical main repository name. For legacy projects
 // read the literal workspace declaration without executing repository rules.
 func workspaceName() (string, error) {

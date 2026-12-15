@@ -1078,33 +1078,49 @@ type filesToRun struct {
 	dep *dependency
 }
 
-// Keep repository mapping generation off the hot path for tools which
-// only need the executable. Multiple consumers may request the same file.
+// Keep manifest generation off the hot path for tools which only need
+// the executable. Multiple consumers may request the same file.
 func (f *filesToRun) Attr(name string) (starlark.Value, error) {
 	d := f.dep
-	if name != "repo_mapping_manifest" || d.fileTool != nil || d.runtime == nil || d.runtime.program == "" || d.cfg == nil {
+	if (name != "repo_mapping_manifest" && name != "runfiles_manifest") || d.fileTool != nil || d.runtime == nil || d.runtime.program == "" || d.cfg == nil {
 		return f.HasAttrs.Attr(name)
 	}
 	a := d.cfg
 	workspace, err := a.graph.workspace()
-	if err != nil || workspace != "_main" {
-		return starlark.None, err
+	if err != nil {
+		return nil, err
 	}
 	owner := d.label
 	if d.actual != nil {
 		owner = *d.actual
 	}
-	out := d.runtime.file(d.runtime.program + ".repo_mapping")
-	out.owner = owner
-	text, err := a.repoMapping(owner, d.defaultRunfiles())
-	if err != nil {
-		return nil, err
+	if a.manifests == nil {
+		a.manifests = make(map[string]*ruleFile)
 	}
-	act := action{Outputs: []string{out.name}, Text: &textAction{Content: text}}
-	if prev := a.producers[out.name]; prev != nil && prev.shareableWith(&act) {
-		return out, nil
+	var mapping *ruleFile
+	if workspace == "_main" {
+		path := d.runtime.program + ".repo_mapping"
+		mapping = a.manifests[path]
+		if mapping == nil {
+			text, err := a.repoMapping(owner, d.defaultRunfiles())
+			if err != nil {
+				return nil, err
+			}
+			if err := a.deferAction(action{Outputs: []string{path}, Text: &textAction{Content: text}}); err != nil {
+				return nil, err
+			}
+			mapping = d.runtime.file(path)
+			mapping.owner = owner
+			a.manifests[path] = mapping
+		}
 	}
-	return out, a.deferAction(act)
+	if name == "repo_mapping_manifest" {
+		if mapping == nil {
+			return starlark.None, nil
+		}
+		return mapping, nil
+	}
+	return a.runfilesManifest(owner, workspace, d.runtime, mapping)
 }
 
 func (d *dependency) defaultInfo() *starlarkstruct.Struct {
@@ -1124,7 +1140,7 @@ func (d *dependency) defaultInfo() *starlarkstruct.Struct {
 	}
 	tool := starlark.StringDict{
 		"executable": executable, "repo_mapping_manifest": starlark.None,
-		"runfiles_manifest": starlark.None, // runfiles are staged as a symlink tree
+		"runfiles_manifest": starlark.None,
 	}
 	return record("DefaultInfo", starlark.StringDict{
 		"files": d.files, "default_runfiles": files, "data_runfiles": data,
