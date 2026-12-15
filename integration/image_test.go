@@ -15,6 +15,47 @@ var imageIndexProject = project{"rules_img 0.3.28 OCI index", imageProject.src, 
 	"//multi:image", "//multi:tarball", "//multi:layout",
 }, 30}
 
+var goImageProject = project{"rules_go 0.65.0 + rules_img 0.3.28", goGenerator.src, []string{
+	"//maestro/otel_collector:image", "//maestro/otel_collector:tarball", "//maestro/otel_collector:layout",
+}, 802}
+
+func goImageWorkspace(t testing.TB) {
+	t.Helper()
+	dir := t.TempDir()
+	writeWorkspace(t, dir, map[string]string{
+		"MODULE.bazel": "module(name=\"demo\")\n" + goGeneratorModule(t, dir) + `
+bazel_dep(name="protobuf", version="36.2")
+bazel_dep(name="rules_python", version="2.5.2")
+bazel_dep(name="bazel_lib", version="3.7.0")
+bazel_dep(name="rules_img", version="0.3.28")
+bazel_dep(name="bazel_features", version="1.55.0")`,
+		"BUILD": "",
+		"maestro/otel_collector/BUILD": `load("@rules_go//go:def.bzl", "go_binary")
+load("@rules_img//img:image.bzl", "image_from_binary")
+platform(name="linux_arm64", constraint_values=["@platforms//os:linux", "@platforms//cpu:aarch64"])
+platform(name="linux_amd64", constraint_values=["@platforms//os:linux", "@platforms//cpu:x86_64"])
+go_binary(name="collector", pure="on", srcs=["main.go"] + select({
+    "@platforms//cpu:aarch64": ["config_arm64.go"],
+    "@platforms//cpu:x86_64": ["config_amd64.go"],
+}))
+image_from_binary(name="image", binary=":collector", path="/app/collector", platforms=[":linux_amd64", ":linux_arm64"])
+filegroup(name="tarball", srcs=[":image"], output_group="oci_tarball")
+filegroup(name="layout", srcs=[":image"], output_group="oci_layout")`,
+		"maestro/otel_collector/main.go": `package main
+import ("fmt"; "runtime")
+func main() { fmt.Println("collector", runtime.GOOS, runtime.GOARCH, config) }
+`,
+		"maestro/otel_collector/config_amd64.go": "package main\nconst config = 1\n",
+		"maestro/otel_collector/config_arm64.go": "package main\nconst config = 2\n",
+	})
+	t.Setenv(goImageProject.src, dir)
+}
+
+func editGoImage(t testing.TB, dir string) {
+	t.Helper()
+	writeWorkspace(t, dir, map[string]string{"maestro/otel_collector/config_arm64.go": "package main\nconst config = 3\n"})
+}
+
 func imageIndexWorkspace(t testing.TB) {
 	t.Helper()
 	imageWorkspace(t)
@@ -49,32 +90,60 @@ func editImageIndex(t testing.TB, dir string) {
 }
 
 func TestOCIIndex(t *testing.T) {
-	s := setup(t)
 	imageIndexWorkspace(t)
+	checkImageIndex(t, imageIndexProject, editImageIndex, "multi/image_digest", 6)
+}
+
+func TestGoOCIIndex(t *testing.T) {
+	goImageWorkspace(t)
+	checkImageIndex(t, goImageProject, editGoImage, "maestro/otel_collector/image_digest", 7)
+}
+
+func checkImageIndex(t *testing.T, p project, edit func(testing.TB, string), digest string, rerun int) {
+	t.Helper()
+	s := setup(t)
 	t.Setenv("USE_BAZEL_VERSION", "9.3.3")
-	p := imageIndexProject
 	ref, root := p.checkout(t), t.TempDir()
 	build := func() map[string]fingerprint {
 		t.Helper()
-		flags := append([]string{"--jobs=8", "--shell_executable=" + os.Getenv("EXAMPLES_SHELL")}, p.targets...)
+		flags := []string{"--jobs=8", "--shell_executable=" + os.Getenv("EXAMPLES_SHELL")}
+		if p.name == goImageProject.name {
+			flags = append(flags, "--spawn_strategy=processwrapper-sandbox")
+		}
+		flags = append(flags, p.targets...)
 		run(t, ref, os.Getenv("BAZEL_9"), bazel9Args(root, "build", flags...)...)
 		return p.products(t, filepath.Join(ref, "bazel-bin"))
 	}
 	want := build()
-	p.targets = p.buildArgs()
-	dir, local, _ := s.checkProjectCaches(t, p, want)
-	editImageIndex(t, dir)
-	editImageIndex(t, ref)
+	fz := p
+	fz.targets = p.buildArgs()
+	dir, local, _ := s.checkProjectCaches(t, fz, want)
+	edit(t, dir)
+	edit(t, ref)
 	edited := build()
-	if want["multi/image_digest"] == edited["multi/image_digest"] {
+	if want[digest] == edited[digest] {
 		t.Fatal("ARM64 edit did not reach image index")
 	}
-	st := s.build(t, dir, local, p.targets...)
-	if !st.Hit || st.Executed != 6 || st.Restored != 7 {
-		t.Fatalf("expected ARM64 executable, layer, manifest, shared index, layout and tarball: %+v", st)
+	st := s.build(t, dir, local, fz.targets...)
+	if !st.Hit || st.Executed != rerun || st.Restored != p.actions()-rerun {
+		t.Fatalf("expected %d actions for ARM64 branch and shared outputs: %+v", rerun, st)
 	}
 	compareProducts(t, edited, p.products(t, filepath.Join(dir, "fazel-bin")))
 	t.Logf("ARM64 edit matched %d Bazel products: %+v", len(edited), st)
+}
+
+func BenchmarkGoOCI(b *testing.B) {
+	goImageWorkspace(b)
+	benchmarkProjects(b, []project{goImageProject}, `- Reproduce with `+"`./scripts/benchmark.sh --go-oci 3`"+`. Build a pure Go
+  collector with Go 1.27.4 for Linux AMD64 and ARM64 via image_from_binary.
+  Compare the two standard libraries and binaries, execution tools, layers,
+  manifests, index, OCI tarball and unpacked layout, including symlinks.
+- Eight jobs, offline inputs and alternating tool order. Bazel runs in batch
+  mode with processwrapper sandboxing and a pre-extracted installation.
+  Checkout and verification are untimed. HTTP workers start with empty caches.
+- Editing the ARM64 configuration rebuilds its binary, layer and manifest,
+  then the shared index, layout and tarball.
+`)
 }
 
 func BenchmarkOCIIndex(b *testing.B) {

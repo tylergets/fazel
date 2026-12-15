@@ -117,6 +117,9 @@ func (p project) usesJava() bool {
 }
 
 func (p project) actions() int {
+	if p.name == goImageProject.name {
+		return 21 // shared Go tools, two standard libraries, binaries and images, then the index and exports
+	}
 	if p.name == imageIndexProject.name {
 		return 13 // five per platform, then index, tarball and layout
 	}
@@ -308,6 +311,9 @@ func (p project) productsWithCache(t testing.TB, root, local string) map[string]
 			pattern, count = "*-ST-*", 3
 		} else if p.name == imageIndexProject.name {
 			pattern, count = "*-ST-*", 2
+		} else if p.name == goImageProject.name {
+			// Two images, two Go configurations and two execution configurations.
+			pattern, count = "*-*-*", 6
 		}
 		dirs, err := filepath.Glob(filepath.Join(out, pattern, "bin"))
 		if err != nil || len(dirs) != count {
@@ -339,7 +345,7 @@ func (p project) scanWithRepositories(t testing.TB, root, workspace, repositorie
 		}
 		if entry.IsDir() {
 			if strings.HasPrefix(name, "node_modules/") || strings.Contains(name, "/node_modules/") ||
-				p.src == imageProject.src && strings.Contains(name, "/image_oci_layout") ||
+				(p.src == imageProject.src || p.name == goImageProject.name) && strings.Contains(name, "/image_oci_layout") ||
 				p.src == goGenerator.src && strings.HasPrefix(name, "external/rules_go+/stdlib_/pkg") {
 				// Bazel makes tree artifacts read-only, including nested
 				// directories. Let TempDir remove them after comparison.
@@ -371,7 +377,7 @@ func (p project) scanWithRepositories(t testing.TB, root, workspace, repositorie
 		if strings.HasSuffix(name, ".d") && strings.Contains("/"+name, "/_objs/") {
 			return nil // Bazel's compiler dependency manifests
 		}
-		if strings.HasSuffix(name, ".params") || strings.HasSuffix(name, ".repo_mapping") && p.src != imageProject.src || strings.HasSuffix(name, ".runfiles_manifest") {
+		if strings.HasSuffix(name, ".params") || strings.HasSuffix(name, ".repo_mapping") && p.src != imageProject.src && p.name != goImageProject.name || strings.HasSuffix(name, ".runfiles_manifest") {
 			return nil
 		}
 		full := filepath.Join(root, name)
@@ -396,6 +402,9 @@ func (p project) scanWithRepositories(t testing.TB, root, workspace, repositorie
 			}
 			if rel, err := filepath.Rel(bin, target); err == nil && filepath.IsLocal(rel) {
 				link = "output:" + rel
+			} else if rel, err := filepath.Rel(filepath.Dir(filepath.Dir(bin)), target); p.name == goImageProject.name && err == nil && filepath.IsLocal(rel) {
+				// rules_go resets the configuration of its builder and pack tools.
+				link = "configured:" + rel
 			} else if rel, err := filepath.Rel(workspace, target); err == nil && filepath.IsLocal(rel) {
 				link = "source:" + rel
 			} else if repositories != "" {
@@ -1615,6 +1624,10 @@ func benchmarkProjects(b *testing.B, projects []project, scope string) {
 		case goGenerator.src:
 			editSource, changedProduct, rerun = editGoAPI, "schema.json", 4
 			cacheableActions, strategy = 6, "processwrapper-sandbox"
+			if projects[0].name == goImageProject.name {
+				editSource, changedProduct, rerun = editGoImage, "maestro/otel_collector/image_oci_layout.tar", 7
+				cacheableActions = 14
+			}
 		case conversionProject.src, modernConversionProject.src:
 			editSource, checkArchive, changedProduct = editConversion, checkConversion, "cctest"
 		case descriptorProject.src:
@@ -1662,7 +1675,7 @@ func benchmarkProjects(b *testing.B, projects []project, scope string) {
 		same := "1 process: 1 internal"
 		if modern {
 			count := p.actions()
-			if modernCC || descriptors || goTool || pyTool {
+			if modernCC || descriptors || goTool && p.name != goImageProject.name || pyTool {
 				count += 4 // Bazel also counts internal actions for the executable.
 			} else if pyExec {
 				count += 8 // Two launchers, each with four internal runfiles actions.
