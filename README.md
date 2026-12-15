@@ -491,6 +491,9 @@ cache. In Bazel 9 mode it also compares the generated launcher.
 `workspace_root` wrapper. The extension renders the hub and platform
 toolchain definitions from a lockfile. A fresh HTTP worker restores
 both actions and runs the formatter in the new checkout.
+The [large hub benchmark](benchmarks/MULTITOOL.md) compares 256 generated
+tool links with Bazel after each BUILD edit.
+
 `TestBashRunfiles` runs an upstream `rules_shell` 0.10.0 script both
 directly and as a genrule tool. It sources Bazel 7's bundled Bash library
 or Bazel 9's `rules_shell` wrapper and its companion POSIX library.
