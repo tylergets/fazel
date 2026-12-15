@@ -187,7 +187,11 @@ func (p project) buildArgs() []string {
 	if p.src == modernConversionProject.src {
 		return append([]string{"--jobs=8", "--repository_disable_download", "--features=-supports_start_end_lib"}, p.targets...)
 	}
-	if p.src == ccAPIProject.src || p.src == descriptorProject.src || p.src == pyProtoProject.src || p.src == goGenerator.src || p.src == imageProject.src || p.src == lintProject.src || p.usesVenv() {
+	if p.src == descriptorProject.src || p.src == pyProtoProject.src {
+		// Protobuf's compiler validation uses grep in run_shell.
+		return append([]string{"--jobs=8", "--repository_disable_download", "--shell_executable=" + os.Getenv("EXAMPLES_SHELL")}, p.targets...)
+	}
+	if p.src == ccAPIProject.src || p.src == goGenerator.src || p.src == imageProject.src || p.src == lintProject.src || p.usesVenv() {
 		return append([]string{"--jobs=8", "--repository_disable_download"}, p.targets...)
 	}
 	if p.src == conversionProject.src {

@@ -80,6 +80,7 @@ func BenchmarkFreshWorker(b *testing.B) {
 					args = p.buildArgs()
 					flags = append(flags, "--dynamic_mode=off", "--features=-supports_start_end_lib")
 				case descriptorProject.src:
+					args = p.buildArgs()
 					flags = append(flags, "--shell_executable="+os.Getenv("EXAMPLES_SHELL"))
 				}
 				run(b, oracle, os.Getenv("BAZEL_9"), bazel9Args(b.TempDir(), "build", append(flags, p.targets...)...)...)

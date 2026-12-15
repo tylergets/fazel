@@ -68,10 +68,11 @@ func TestPyExecutables(t *testing.T) {
 	dir, local, _ := s.checkProjectCaches(t, p, want)
 	check := func() {
 		t.Helper()
-		if got := run(t, dir, s.binary, "run", "--cache-dir="+local, "--repository_disable_download", "//:consumer", "--", "MathOpt model"); !bytes.Equal(got, binary) {
+		shell := "--shell_executable=" + os.Getenv("EXAMPLES_SHELL")
+		if got := run(t, dir, s.binary, "run", "--cache-dir="+local, "--repository_disable_download", shell, "//:consumer", "--", "MathOpt model"); !bytes.Equal(got, binary) {
 			t.Fatalf("py_binary: got %q, want %q", got, binary)
 		}
-		if got := run(t, dir, s.binary, "test", "--cache-dir="+local, "--repository_disable_download", "//:consumer_test"); !bytes.Equal(got, test) {
+		if got := run(t, dir, s.binary, "test", "--cache-dir="+local, "--repository_disable_download", shell, "//:consumer_test"); !bytes.Equal(got, test) {
 			t.Fatalf("py_test: got %q, want %q", got, test)
 		}
 	}
