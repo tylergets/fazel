@@ -247,19 +247,30 @@ func TestRuleExecutionConstraints(t *testing.T) {
 		"defs.bzl": `def _impl(ctx):
     return []
 linux = rule(implementation=_impl, exec_compatible_with=[Label("@platforms//os:linux")])
-windows = rule(implementation=_impl, exec_compatible_with=["@platforms//os:windows"])`,
-		"BUILD": `load(":defs.bzl", "linux", "windows")
+windows = rule(implementation=_impl, exec_compatible_with=["@platforms//os:windows"])
+cross = rule(implementation=_impl, exec_groups={"link": exec_group(exec_compatible_with=[Label("@platforms//cpu:aarch64")])})
+def _misnamed(ctx):
+    ctx.actions.run(outputs=[ctx.outputs.out], executable="/bin/false", exec_group="compile")
+misnamed = rule(implementation=_misnamed, attrs={"out": attr.output()}, exec_groups={"link": exec_group()})`,
+		"BUILD": `load(":defs.bzl", "cross", "linux", "misnamed", "windows")
 linux(name="host", exec_compatible_with=["@platforms//cpu:x86_64"])
 linux(name="wrong_cpu", exec_compatible_with=["@platforms//cpu:aarch64"])
+cross(name="wrong_group_cpu")
+misnamed(name="unknown_group", out="ignored")
 windows(name="wrong_os", exec_compatible_with=["@platforms//cpu:x86_64"])`,
 	})
 	for _, version := range []string{"", "9.3.3"} {
 		t.Setenv("USE_BAZEL_VERSION", version)
 		s.build(t, dir, local, "//:host")
-		for _, target := range []string{"//:wrong_cpu", "//:wrong_os"} {
+		for target, message := range map[string]string{
+			"//:wrong_cpu":       "incompatible rule constraints",
+			"//:wrong_os":        "incompatible rule constraints",
+			"//:wrong_group_cpu": `execution group "link" has incompatible rule constraints`,
+			"//:unknown_group":   `unknown execution group "compile"`,
+		} {
 			cmd := exec.CommandContext(t.Context(), s.binary, "build", "--cache-dir="+local, target)
 			cmd.Dir = dir
-			if log, err := cmd.CombinedOutput(); err == nil || !bytes.Contains(log, []byte("incompatible rule constraints")) {
+			if log, err := cmd.CombinedOutput(); err == nil || !bytes.Contains(log, []byte(message)) {
 				t.Fatalf("%s: %s: %v", target, log, err)
 			}
 		}

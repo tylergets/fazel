@@ -124,6 +124,14 @@ type ruleActions struct {
 	outputs      map[string]declaredOutput
 	toolFiles    map[*ruleFile]runfileManifest
 	templateVars map[string]string
+	execGroups   *starlark.Dict
+}
+
+func (s *ruleActions) checkExecGroup(name string) error {
+	if name == "" || hasExecGroup(s.execGroups, name) {
+		return nil
+	}
+	return fmt.Errorf("unknown execution group %q", name)
 }
 
 type declaredOutput struct {
@@ -317,13 +325,16 @@ func sequence(value starlark.Value) (starlark.Iterable, error) {
 func (s *ruleActions) runShell(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 	var outputs, arguments *starlark.List
 	var inputs, tools starlark.Value = starlark.Tuple{}, starlark.Tuple{}
-	var command, progress, mnemonic string
+	var command, progress, mnemonic, group string
 	var toolchain labelText
 	var useEnv bool
 	var requirements *starlark.Dict
 	if err := starlark.UnpackArgs("run_shell", args, kwargs, "outputs", &outputs, "command", &command,
 		"inputs?", &inputs, "arguments?", &arguments, "progress_message?", &progress, "use_default_shell_env?", &useEnv,
-		"tools?", &tools, "mnemonic?", &mnemonic, "execution_requirements??", &requirements, "toolchain??", &toolchain); err != nil {
+		"tools?", &tools, "mnemonic?", &mnemonic, "execution_requirements??", &requirements, "toolchain??", &toolchain, "exec_group??", &group); err != nil {
+		return nil, err
+	}
+	if err := s.checkExecGroup(group); err != nil {
 		return nil, err
 	}
 	files, err := sequence(inputs)
@@ -414,7 +425,7 @@ func (s *ruleActions) run(_ *starlark.Thread, _ *starlark.Builtin, args starlark
 	var inputs, tools starlark.Value = starlark.Tuple{}, starlark.Tuple{}
 	var outputs, arguments *starlark.List
 	var env, requirements *starlark.Dict
-	var progress, mnemonic string
+	var progress, mnemonic, group string
 	var toolchain labelText
 	var unusedInputs *ruleFile
 	var resourceSet starlark.Callable
@@ -423,7 +434,10 @@ func (s *ruleActions) run(_ *starlark.Thread, _ *starlark.Builtin, args starlark
 		"inputs?", &inputs, "tools?", &tools, "arguments?", &arguments, "mnemonic??", &mnemonic,
 		"progress_message??", &progress, "use_default_shell_env?", &act.Run.DefaultEnv, "env??", &env,
 		"execution_requirements??", &requirements, "toolchain??", &toolchain, "resource_set??", &resourceSet,
-		"unused_inputs_list??", &unusedInputs); err != nil {
+		"unused_inputs_list??", &unusedInputs, "exec_group??", &group); err != nil {
+		return nil, err
+	}
+	if err := s.checkExecGroup(group); err != nil {
 		return nil, err
 	}
 	if unusedInputs != nil {

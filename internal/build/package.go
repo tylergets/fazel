@@ -276,14 +276,7 @@ func (a *analyzer) newLoader(pkg string) *loader {
 	env["sh_binary"], env["sh_library"], env["sh_test"] = shBinary, shLibrary, shTest
 	delete(env, "bazel_version")
 	env["macro"] = starlark.NewBuiltin("macro", p.defineMacro)
-	env["exec_group"] = starlark.NewBuiltin("exec_group", func(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
-		var types toolchainRequirements
-		var constraints stringList
-		if err := starlark.UnpackArgs("exec_group", args, kwargs, "toolchains?", &types, "exec_compatible_with?", &constraints); err != nil {
-			return nil, err
-		}
-		return starlarkstruct.FromKeywords(starlark.String("exec_group"), kwargs), nil
-	})
+	env["exec_group"] = starlark.NewBuiltin("exec_group", defineExecGroup)
 	env["aspect"] = starlark.NewBuiltin("aspect", p.defineAspect)
 	env["testing"] = record("testing", starlark.StringDict{"ExecutionInfo": &provider{key: "ExecutionInfo"}})
 	env["coverage_common"] = coverageCommon

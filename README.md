@@ -123,8 +123,9 @@ with Bazel 9.3.3 in `fastbuild` and `opt`. The optimized build disables
 `random_seed`, enables `treat_warnings_as_errors` and adds a `--cxxopt`.
 The [action catalog](integration/cc9/cc/private/rules_impl) uses the
 upstream delegated implementation and `config.none()` rules to enumerate
-the full and filtered toolchain action sets. Changing one action name
-regenerates only the catalog.
+the full and filtered toolchain action sets. Its `cpp_compile` execution
+group selects GCC and supplies `CC`. A separate `index` group writes the
+catalog. Changing one action name regenerates only the catalog.
 The newer `cc_binary` and `cc_library` implementations aren't supported yet.
 
 The [rules_cc benchmark](benchmarks/CCAPI_BENCHMARKS.md) runs the archive
@@ -901,7 +902,7 @@ With this file in `docs/BUILD`, `fazel build //docs:manual` writes
 | `tag_class`, label and label-list tags, `module_ctx.modules`, dev dependencies, `repository_rule` attributes, `path`, `workspace_root`, `which`, `execute`, `read`, `delete`, generated files and `symlink` to files within the repository | Arbitrary absolute host commands and links to other repositories or directories |
 | `repository_ctx.download` and `module_ctx.download` with SHA-256 or SHA-256/384/512 integrity pins, `block = False` and `wait()`; automatic public npm, GitHub release asset and pinned registry archive downloads | Arbitrary network downloads |
 | `repository_ctx.download_and_extract` with SHA-256/384/512 pins, `canonical_id`, `stripPrefix`, additional archives in separate new directories, reads, file writes and `repository_ctx.template` | Overlapping extractions and extraction into a writable command tree |
-| Root and dependency `register_toolchains` labels, `:all` and recursive `...` patterns, toolchain type aliases, Linux x86-64 constraints, `ToolchainInfo` and `ctx.toolchains` | Cross-compilation |
+| Root and dependency `register_toolchains` labels, `:all` and recursive `...` patterns, toolchain type aliases, Linux x86-64 constraints, `ToolchainInfo`, `ctx.toolchains` and named `ctx.exec_groups` for rules and aspects | Cross-compilation and automatic execution groups |
 | `toolchains` with `TemplateVariableInfo` in genrules and C++ `copts`, `ctx.var` for `COMPILATION_MODE`, `TARGET_CPU`, `BINDIR` and `GENDIR` | Full Make variable expansion |
 | Computed private label and label-list defaults, `values` constraints for strings and integers, forward references in `select` | Configurable attributes as inputs to rule transitions |
 | Starlark rule and attribute transitions, `config.none()`, named splits, `ctx.split_attr`, `ctx.build_setting_value`, `flag_values`, native `cpu`, `compilation_mode`, `platform_suffix`, `platforms` and `test_arg`, host settings and local host execution priority | Arbitrary execution platforms, command-line overrides for Starlark settings and user-defined transitions inside exec configurations |

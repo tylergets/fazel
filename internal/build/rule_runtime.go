@@ -35,7 +35,7 @@ func (*ruleContext) Freeze()               {}
 func (*ruleContext) Truth() starlark.Bool  { return true }
 func (*ruleContext) Hash() (uint32, error) { return 0, fmt.Errorf("unhashable: ctx") }
 func (c *ruleContext) AttrNames() []string {
-	names := []string{"actions", "attr", "bin_dir", "build_file_path", "build_setting_value", "configuration", "disabled_features", "executable", "expand_location", "expand_make_variables", "features", "file", "files", "fragments", "info_file", "label", "outputs", "runfiles", "split_attr", "target_platform_has_constraint", "toolchains", "var", "version_file", "workspace_name"}
+	names := []string{"actions", "attr", "bin_dir", "build_file_path", "build_setting_value", "configuration", "disabled_features", "exec_groups", "executable", "expand_location", "expand_make_variables", "features", "file", "files", "fragments", "info_file", "label", "outputs", "runfiles", "split_attr", "target_platform_has_constraint", "toolchains", "var", "version_file", "workspace_name"}
 	if c.rule != nil {
 		names = append(names, "rule")
 	}
@@ -148,6 +148,11 @@ func (c *ruleContext) Attr(name string) (starlark.Value, error) {
 		return labelValue{c.actions.owner}, nil
 	case "toolchains":
 		return c.toolchains, nil
+	case "exec_groups":
+		if c.actions.execGroups == nil {
+			return emptyDict, nil
+		}
+		return c.actions.execGroups, nil
 	case "actions":
 		if c.methods == nil {
 			c.methods = c.actions.builtins()

@@ -24,6 +24,7 @@ type customRule struct {
 	incoming      starlark.StringDict
 	setting       starlark.Value
 	toolchains    toolchainRequirements
+	groups        execGroups
 	provides      *starlark.List
 	impl          starlark.Callable
 	values        starlark.StringDict
@@ -354,7 +355,7 @@ func checkAllowed(name string, val starlark.Value, allowed *starlark.List) error
 	return fmt.Errorf("%s: got %s, expected one of %s", name, val, allowed)
 }
 
-func (p *loader) ruleFields(impl starlark.Callable, attrs *starlark.Dict) ([]ruleField, error) {
+func (p *loader) ruleFields(impl starlark.Callable, attrs *starlark.Dict, groups execGroups) ([]ruleField, error) {
 	fields := make([]ruleField, 0, attrs.Len())
 	var computed []ruleField
 	for _, pair := range attrs.Items() {
@@ -416,10 +417,16 @@ func (p *loader) ruleFields(impl starlark.Callable, attrs *starlark.Dict) ([]rul
 				return nil, err
 			}
 		}
-		for _, opt := range []string{"flags", "exec_group"} {
-			if v, _ := attr.Attr(opt); v != nil {
-				f.unsupported = opt
+		if v, _ := attr.Attr("flags"); v != nil {
+			f.unsupported = "flags"
+		}
+		if v, _ := attr.Attr("exec_group"); v != nil {
+			key, _ := v.(*starlarkstruct.Struct).Attr("group")
+			group, _ := starlark.AsString(key)
+			if !hasExecGroup(groups.declared, group) {
+				return nil, fmt.Errorf("%s: unknown execution group %q", name, group)
 			}
+			f.exec = true
 		}
 		required, _ := attr.Attr("mandatory")
 		if !required.Truth() {
@@ -474,7 +481,7 @@ func (p *loader) defineRule(thread *starlark.Thread, _ *starlark.Builtin, args s
 	var setting *settingType
 	var initializer starlark.Callable
 	var subrules *starlark.List
-	var groups *starlark.Dict
+	var groups execGroups
 	var outputs starlark.Value
 	if err := starlark.UnpackArgs("rule", args, kwargs, "implementation", &impl, "attrs?", &attrs, "doc?", &doc,
 		"initializer?", &initializer, "exec_groups?", &groups, "exec_compatible_with?", &execConstraints, "outputs?", &outputs, "subrules?", &subrules,
@@ -487,15 +494,15 @@ func (p *loader) defineRule(thread *starlark.Thread, _ *starlark.Builtin, args s
 		return starlark.NewBuiltin("analysis_test", p.unsupportedRule), nil
 	}
 	// Language rule sets export toolchain helpers alongside rules with
-	// initializers, implicit outputs and extra execution groups.
-	if initializer != nil || groups != nil || outputs != nil || subrules != nil || cfg != nil && cfg != noneTransition && cfg.impl == nil {
+	// initializers and implicit outputs.
+	if initializer != nil || outputs != nil || subrules != nil || cfg != nil && cfg != noneTransition && cfg.impl == nil {
 		return starlark.NewBuiltin(impl.Name(), p.unsupportedRule), nil
 	}
 	if attrs == nil {
 		attrs = starlark.NewDict(0)
 	}
 	defPkg, _ := thread.Local("package").(string)
-	fields, err := p.ruleFields(impl, attrs)
+	fields, err := p.ruleFields(impl, attrs, groups)
 	if err != nil {
 		return nil, err
 	}
@@ -506,7 +513,7 @@ func (p *loader) defineRule(thread *starlark.Thread, _ *starlark.Builtin, args s
 		if len(args) != 0 {
 			return nil, fmt.Errorf("rules require named arguments")
 		}
-		c := &customRule{defPkg: defPkg, impl: impl, cfg: cfg, toolchains: toolchains, provides: provides, values: starlark.StringDict{}, inputs: map[string]inputAttr{}}
+		c := &customRule{defPkg: defPkg, impl: impl, cfg: cfg, toolchains: toolchains, groups: groups, provides: provides, values: starlark.StringDict{}, inputs: map[string]inputAttr{}}
 		c.class = p.ruleNames[fn]
 		r := &rule{kind: "custom", custom: c, visibility: p.visibility, executable: executable || test}
 		if test {
@@ -1051,6 +1058,9 @@ func (a *analyzer) configureContext(l label, r *rule, ctx *ruleContext) ([]label
 		return nil, err
 	}
 	ctx.files, ctx.toolchains = filesByAttr, toolchains
+	if err := a.resolveExecGroups(c.defPkg, c.groups, actions); err != nil {
+		return nil, err
+	}
 	ctx.attr, ctx.file, ctx.executable = record("attr", c.values), record("file", inputs), record("executable", executables)
 	if ctx.rule == nil {
 		outputs.Freeze()

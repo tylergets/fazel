@@ -146,6 +146,71 @@ var configCommon = record("config_common", starlark.StringDict{
 	}),
 })
 
+type execGroup struct {
+	*starlarkstruct.Struct
+	types       toolchainRequirements
+	constraints labelList
+}
+
+func defineExecGroup(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+	group := new(execGroup)
+	if err := starlark.UnpackArgs("exec_group", args, kwargs, "toolchains?", &group.types, "exec_compatible_with?", &group.constraints); err != nil {
+		return nil, err
+	}
+	group.Struct = starlarkstruct.FromKeywords(starlark.String("exec_group"), kwargs)
+	return group, nil
+}
+
+// Keep declaration order for TemplateVariableInfo precedence. Each group
+// has its own toolchain requirements but shares the local execution platform.
+type execGroups struct{ declared *starlark.Dict }
+
+func (groups *execGroups) Unpack(v starlark.Value) error {
+	dict, ok := v.(*starlark.Dict)
+	if !ok {
+		return fmt.Errorf("expected a dictionary of execution groups")
+	}
+	groups.declared = starlark.NewDict(dict.Len())
+	for key, value := range dict.Entries() {
+		name, ok := starlark.AsString(key)
+		_, valid := value.(*execGroup)
+		if !ok || name == "" || !valid {
+			return fmt.Errorf("invalid execution group %s", key)
+		}
+		groups.declared.SetKey(key, value)
+	}
+	return nil
+}
+
+func hasExecGroup(groups *starlark.Dict, name string) bool {
+	if groups == nil {
+		return false
+	}
+	_, ok, _ := groups.Get(starlark.String(name))
+	return ok
+}
+
+func (a *analyzer) resolveExecGroups(pkg string, groups execGroups, actions *ruleActions) error {
+	if groups.declared == nil {
+		return nil
+	}
+	result := starlark.NewDict(groups.declared.Len())
+	for name, v := range groups.declared.Entries() {
+		group := v.(*execGroup)
+		if !compatible(group.constraints) {
+			return fmt.Errorf("execution group %s has incompatible rule constraints", name)
+		}
+		tools, err := a.resolveToolchains(pkg, group.types, actions)
+		if err != nil {
+			return fmt.Errorf("execution group %s: %w", name, err)
+		}
+		result.SetKey(name, record("exec_group", starlark.StringDict{"toolchains": tools}))
+	}
+	result.Freeze()
+	actions.execGroups = result
+	return nil
+}
+
 type toolchainRequirement struct {
 	name      starlark.Value
 	mandatory bool

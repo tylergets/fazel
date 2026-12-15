@@ -83,6 +83,7 @@ type aspect struct {
 	attrs, fragments   stringList
 	defaults           []pendingAttr
 	toolchains         toolchainRequirements
+	groups             execGroups
 	required, provides *starlark.List
 	requires           []*aspect
 	aspectProviders    *starlark.List
@@ -126,13 +127,13 @@ func (p *loader) defineAspect(thread *starlark.Thread, _ *starlark.Builtin, args
 	var requires *starlark.List
 	var doc string
 	if err := starlark.UnpackArgs("aspect", args, kwargs, "implementation", &def.impl, "attr_aspects?", &def.attrs, "doc?", &doc,
-		"fragments?", &def.fragments, "toolchains_aspects?", &propagated,
+		"fragments?", &def.fragments, "toolchains_aspects?", &propagated, "exec_groups?", &def.groups,
 		"required_aspect_providers?", &def.aspectProviders, "requires?", &requires,
 		"attrs?", &fields, "required_providers?", &def.required, "provides?", &def.provides, "toolchains?", &def.toolchains); err != nil {
 		return nil, err
 	}
 	if fields != nil {
-		schema, err := p.ruleFields(def.impl, fields)
+		schema, err := p.ruleFields(def.impl, fields, def.groups)
 		if err != nil {
 			return nil, err
 		}
@@ -630,12 +631,12 @@ func (a *analyzer) aspectProviders(l label, child target, scope aspectScope) (*a
 	// ctx.rule holds the visited target; ctx.attr and ctx.toolchains belong
 	// to the aspect and resolve relative to the aspect's defining package.
 	value := &aspectResult{}
-	if len(def.defaults) == 0 && len(def.toolchains) == 0 {
+	if len(def.defaults) == 0 && len(def.toolchains) == 0 && def.groups.declared == nil {
 		ctx.attr, ctx.file = record("attr", nil), record("file", nil)
 		ctx.executable, ctx.toolchains = record("executable", nil), emptyDict
 	} else {
 		params := &rule{name: l.name, custom: &customRule{
-			defPkg: def.defPkg, toolchains: def.toolchains, deferred: def.defaults,
+			defPkg: def.defPkg, toolchains: def.toolchains, groups: def.groups, deferred: def.defaults,
 			values: starlark.StringDict{}, inputs: map[string]inputAttr{},
 		}}
 		if _, err := a.configureContext(l, params, ctx); err != nil {

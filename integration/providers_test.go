@@ -184,12 +184,14 @@ lib = rule(implementation = _lib, attrs = {
 })
 def _sources(target, ctx):
     check = ctx.actions.declare_file(ctx.label.name + ".validation")
-    ctx.actions.write(check, ctx.label.name)
+    ctx.actions.run_shell(outputs = [check], arguments = [check.path, ctx.label.name],
+        command = """printf '%s' "$2" > "$1" """, exec_group = "validate")
     return [
         Sources(names = depset([ctx.label.name], transitive = [d[Sources].names for d in ctx.rule.attr.deps])),
         OutputGroupInfo(inputs = [ctx.file._config], _validation = [check]),
     ]
 sources = aspect(implementation = _sources, attr_aspects = ["deps"],
+    exec_groups = {"validate": exec_group()},
     attrs = {"_config": attr.label(default = ":BUILD", allow_single_file = True)})
 def _index(target, ctx):
     return [Index(names = target[Sources].names.to_list(), config = ctx.rule.attr._config.label.name)]
