@@ -135,6 +135,9 @@ func (p project) actions() int {
 	if p.name == protoProject.name {
 		return p.count - 48 // each protoc action produces a .pb.h and .pb.cc pair
 	}
+	if p.src == pyProtoProject.src {
+		return p.count - 51 // protoc generates a Python module and stub together
+	}
 	if p.src == starlarkProject.src {
 		return 76 // 23 Java actions, 29 native objects, ijar and 23 interface JARs
 	}
@@ -155,7 +158,7 @@ func (p project) buildArgs() []string {
 	if p.src == modernConversionProject.src {
 		return append([]string{"--jobs=8", "--repository_disable_download", "--features=-supports_start_end_lib"}, p.targets...)
 	}
-	if p.src == ccAPIProject.src || p.src == descriptorProject.src || p.usesVenv() {
+	if p.src == ccAPIProject.src || p.src == descriptorProject.src || p.src == pyProtoProject.src || p.usesVenv() {
 		return append([]string{"--jobs=8", "--repository_disable_download"}, p.targets...)
 	}
 	if p.src == conversionProject.src {
@@ -1523,8 +1526,9 @@ func benchmarkProjects(b *testing.B, projects []project, scope string) {
 	s := setup(b)
 	bazel, version := "bazel", "7.6.0"
 	descriptors := projects[0].src == descriptorProject.src
+	pyProto := projects[0].src == pyProtoProject.src
 	modernCC := projects[0].src == modernConversionProject.src
-	modern := descriptors || modernCC || projects[0].src == vitestProject.src || projects[0].src == npmProject.src || projects[0].name == tarProject.name || projects[0].usesVenv()
+	modern := descriptors || pyProto || modernCC || projects[0].src == vitestProject.src || projects[0].src == npmProject.src || projects[0].name == tarProject.name || projects[0].usesVenv()
 	if modern {
 		bazel, version = os.Getenv("BAZEL_9"), "9.3.3"
 	}
@@ -1556,6 +1560,9 @@ func benchmarkProjects(b *testing.B, projects []project, scope string) {
 			editSource, checkArchive, changedProduct = editConversion, checkConversion, "cctest"
 		case descriptorProject.src:
 			editSource, changedProduct, rerun = editProto, "ortools.pb", 4
+		case pyProtoProject.src:
+			editSource, changedProduct, rerun = editProto, "ortools/math_opt/solvers/glpk_pb2.pyi", 4
+			cacheableActions-- // Bazel creates the virtual import symlink internally.
 		case ccAPIProject.src:
 			editSource, changedProduct = editCCAPI, "examples/my_c_archive/main"
 			checkArchive = func(t testing.TB, bin string) { run(t, bin, filepath.Join(bin, changedProduct)) }
@@ -1571,7 +1578,7 @@ func benchmarkProjects(b *testing.B, projects []project, scope string) {
 	modernArgs := func(p project, flags ...string) []string {
 		if modernCC {
 			flags = append(flags, "--dynamic_mode=off", "--features=-supports_start_end_lib")
-		} else if descriptors {
+		} else if descriptors || pyProto {
 			flags = append(flags, "--shell_executable="+os.Getenv("EXAMPLES_SHELL"))
 		}
 		return append(bazel9Args(install, "build", flags...), p.targets...)
@@ -1799,6 +1806,10 @@ func benchmarkProjects(b *testing.B, projects []project, scope string) {
 		title = "OR-Tools schema generation with Protobuf 36.2 and Bazel 9"
 		inputs = "Both tools use Protobuf's Starlark rules and prebuilt protoc toolchain."
 		workspace = "builds the same descriptor set"
+	} else if pyProto {
+		title = "OR-Tools Python bindings with Protobuf 36.2 and Bazel 9"
+		inputs = "Both tools use upstream py_proto_library, rules_python and the prebuilt protoc toolchain."
+		workspace = "generates Python modules and type stubs and runs a MathOpt consumer"
 	} else if projects[0].src == ruffProject.src {
 		workspace = "checks the same Python library"
 	} else if editSource != nil {

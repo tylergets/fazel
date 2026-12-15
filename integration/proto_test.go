@@ -14,6 +14,52 @@ import (
 
 var protoProject = project{"OR-Tools 9.11 protobuf", "MODULE_ORTOOLS_SRC", protoTargets(), 292}
 var descriptorProject = project{"OR-Tools 9.11 + Protobuf 36.2", "ORTOOLS_DESCRIPTORS_SRC", []string{"//:ortools"}, 55}
+var pyProtoProject = project{"OR-Tools 9.11 + rules_python 2.5.2", "ORTOOLS_PYTHON_SRC", []string{"//:request"}, 105}
+
+func TestPyProto(t *testing.T) {
+	s := setup(t)
+	t.Setenv("USE_BAZEL_VERSION", "9.3.3")
+	p := pyProtoProject
+	oracle := p.checkout(t)
+	args := append(bazel9Args(t.TempDir(), "build", "--jobs=8", "--shell_executable="+os.Getenv("EXAMPLES_SHELL")), p.targets...)
+	run(t, oracle, os.Getenv("BAZEL_9"), args...)
+	want := p.products(t, filepath.Join(oracle, "bazel-bin"))
+	p.targets = p.buildArgs()
+	dir, local, _ := s.checkProjectCaches(t, p, want)
+
+	editProto(t, oracle)
+	editProto(t, dir)
+	run(t, oracle, os.Getenv("BAZEL_9"), args...)
+	edited := p.products(t, filepath.Join(oracle, "bazel-bin"))
+	for _, ext := range []string{".py", ".pyi"} {
+		name := "ortools/math_opt/solvers/glpk_pb2" + ext
+		if edited[name] == want[name] {
+			t.Fatalf("GLPK field missing from %s", name)
+		}
+	}
+	if st := s.build(t, dir, local, p.targets...); !st.Hit || st.Executed != 4 || st.Restored != 50 {
+		t.Fatalf("GLPK edit after HTTP restore: %+v", st)
+	}
+	compareProducts(t, edited, p.products(t, filepath.Join(dir, "fazel-bin")))
+}
+
+func BenchmarkPyProto(b *testing.B) {
+	benchmarkProjects(b, []project{pyProtoProject}, `- Reproduce with `+"`./scripts/benchmark.sh --pyproto 3`"+`. The [Nix fixture](../integration/proto.nix)
+  derives BUILD declarations from 49 OR-Tools schemas and two well-known types.
+  MathOpt reaches model.proto through a source-less library and a virtual import.
+- Protobuf's Python aspect generates 51 module/stub pairs. A consumer uses
+  PyInfo imports and default runfiles to serialize and parse a SolveRequest
+  with Nix Python and the pinned pure Python protobuf 7.36.2 wheel.
+- Eight jobs, offline inputs, local execution, alternating tool order and
+  batch Bazel with a pre-extracted installation. Checkout and comparison
+  are untimed. Cold starts empty. Same checkout and source edit reuse the
+  original workspace. Fresh checkout reuses disk; the HTTP worker has an
+  empty disk cache and an independently primed loopback server.
+- Bazel caches 53 spawns and creates the virtual import internally. Fazel
+  caches all 54 actions. The GLPK edit reruns three protoc actions and the
+  Python consumer. The harness verifies that the GLPK type stub changes.
+`)
+}
 
 func TestProtoDescriptors(t *testing.T) {
 	s := setup(t)

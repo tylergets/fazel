@@ -249,6 +249,7 @@
         FAZEL_PROTOBUF_27 = proto.glopToolchain;
         MODULE_ORTOOLS_SRC = proto.workspace;
         ORTOOLS_DESCRIPTORS_SRC = proto.descriptors;
+        ORTOOLS_PYTHON_SRC = proto.python;
         MODULE_GLOP_SRC = proto.glop;
         MODULE_CPSAT_SRC = proto.cpsat;
         MODULE_JS_SRC = import ./integration/js.nix { inherit pkgs; };

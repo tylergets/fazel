@@ -44,38 +44,63 @@ let
     )
     EOF
   '';
-in rec {
-  toolchain = mkToolchain pkgs.protobuf_21 false;
+  pythonRuntime = pkgs.fetchurl {
+    url = "https://files.pythonhosted.org/packages/e4/04/d52c7016b04b6c5108f26691f9d33ec82a9b65d041f1a9c771137693d618/protobuf-7.36.2-py3-none-any.whl";
+    hash = "sha256-vbOjRdSNuVjmzh8Y5Qi+sMyYHWTyQIhCdUnIZs0Dnx4=";
+  };
   # OR-Tools 9.11 uses older native proto rules. Derive the Bazel 9
   # declarations from the imports, including the service without a target.
   # Both builders load the actual compiler toolchain from Protobuf's module.
-  descriptors = pkgs.runCommand "ortools-descriptors-9.11" {} ''
+  schemas = python: pkgs.runCommand "ortools-${if python then "python" else "descriptors"}-9.11" {} ''
     mkdir "$out"
     cd ${ortools}
     find ortools -name '*.proto' | tar -cT - | tar -xC "$out"
     cd "$out"
-    cp ${./cc9/MODULE.bazel} MODULE.bazel
+    cat ${./cc9/MODULE.bazel} > MODULE.bazel
     mkdir -p google/protobuf
     ${pkgs.unzip}/bin/unzip -qj ${protoc36.path} include/google/protobuf/{duration,wrappers}.proto -d google/protobuf
-    ${pkgs.python3}/bin/python3 - <<'PY' > BUILD
+    ${pkgs.lib.optionalString python ''
+      # Supply the matching pure Python runtime without compiling a second
+      # protoc and Abseil or downloading a host Python toolchain.
+      ${pkgs.unzip}/bin/unzip -q ${pythonRuntime} 'google/protobuf/*.py' -d runtime
+      echo 'register_toolchains("//:lang_toolchain", "@rules_python//python/runtime_env_toolchains:all")' >> MODULE.bazel
+      cp ${./pyproto/roundtrip.bzl} roundtrip.bzl
+      cp ${./pyproto/roundtrip.py} roundtrip.py
+      substitute ${./pyproto/BUILD} BUILD --replace-fail '@python@' '${pkgs.python3}/bin/python3'
+    ''}
+    ${pkgs.python3}/bin/python3 - <<'PY' >> BUILD
     import re
     from pathlib import Path
 
     def label(src):
         return src.replace("/", "_").removesuffix(".proto") + "_proto"
 
-    print('load("@protobuf//bazel:proto_library.bzl", "proto_library")')
-    print('load("@protobuf//bazel:proto_descriptor_set.bzl", "proto_descriptor_set")')
+    python = ${if python then "True" else "False"}
+    if not python:
+        print('load("@protobuf//bazel:proto_library.bzl", "proto_library")')
+        print('load("@protobuf//bazel:proto_descriptor_set.bzl", "proto_descriptor_set")')
     roots = []
     for path in sorted(Path(".").rglob("*.proto")):
         src = str(path)
         deps = [label(dep) for dep in re.findall(r'^import "([^"]+)";', path.read_text(), re.M)]
-        print(f'proto_library(name={label(src)!r}, srcs=[{src!r}], deps={deps!r})')
+        if python and src == "ortools/math_opt/model.proto":
+            # Route MathOpt through a source-less library and a virtual import.
+            Path("schema").mkdir()
+            path.rename("schema/model.proto")
+            print(f'proto_library(name="model", srcs=["schema/model.proto"], deps={deps!r}, strip_import_prefix="schema", import_prefix="ortools/math_opt")')
+            print(f'proto_library(name={label(src)!r}, deps=[":model"])')
+        else:
+            print(f'proto_library(name={label(src)!r}, srcs=[{src!r}], deps={deps!r})')
         if src.startswith("ortools/"):
             roots.append(label(src))
-    print(f'proto_descriptor_set(name="ortools", deps={roots!r})')
+    rule = "py_proto_library" if python else "proto_descriptor_set"
+    print(f'{rule}(name="ortools", deps={roots!r})')
     PY
   '';
+in rec {
+  toolchain = mkToolchain pkgs.protobuf_21 false;
+  descriptors = schemas false;
+  python = schemas true;
   # OR-Tools' text-format error collector uses the newer RecordError API.
   glopToolchain = mkToolchain pkgs.protobuf_27 true;
   glop = pkgs.runCommand "ortools-glop-9.11" {} ''

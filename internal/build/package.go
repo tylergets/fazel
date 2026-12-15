@@ -290,10 +290,17 @@ func (a *analyzer) newLoader(pkg string) *loader {
 	for _, name := range []string{"AnalysisFailureInfo", "AnalysisTestResultInfo", "PyInfo", "PyRuntimeInfo", "PyCcLinkParamsProvider", "JavaInfo", "JavaPluginInfo", "ProtoInfo", "OutputGroupInfo", "CcToolchainConfigInfo", "CcSharedLibraryInfo", "CcSharedLibraryHintInfo", "PackageSpecificationInfo", "DebugPackageInfo"} {
 		env[name] = &provider{key: name}
 	}
-	// Bazel 7 feature detection re-exports these globals without using them.
-	// rules_python detects py_internal via native.starlark_doc_extract.
+	// rules_python uses these helpers in runtime selection and py_library.
 	env["py_internal"] = record("py_internal", starlark.StringDict{
 		"PackageSpecificationInfo": env["PackageSpecificationInfo"],
+		"is_singleton_depset":      starlark.NewBuiltin("is_singleton_depset", isSingletonDepset),
+		"get_label_repo_runfiles_path": starlark.NewBuiltin("get_label_repo_runfiles_path", func(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+			var l labelValue
+			if err := starlark.UnpackPositionalArgs(fn.Name(), args, kwargs, 1, &l); err != nil {
+				return nil, err
+			}
+			return starlark.String(shortPath(l.pkg)), nil
+		}),
 	})
 	env["cc_proto_aspect"] = record("aspect", nil)
 	env["subrule"] = starlark.NewBuiltin("subrule", func(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {

@@ -429,6 +429,9 @@ func (act *action) requirements(req *starlark.Dict) error {
 			// Already executed locally.
 		case "supports-path-mapping":
 			// Optional capability; the executor uses unmapped paths.
+		case "supports-workers", "supports-multiplex-workers", "supports-multiplex-sandboxing", "supports-worker-cancellation", "requires-worker-protocol":
+			// These describe the optional worker strategy. Local spawns use
+			// the tool's ordinary command line, including its parameter file.
 		default:
 			return fmt.Errorf("unsupported execution requirement %q", key)
 		}

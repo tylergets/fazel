@@ -1285,10 +1285,10 @@ func (a *analyzer) resolveCustom(l label, r *rule) (target, error) {
 			}
 		}
 	}
-	if err := ctx.outputs.checkExecutable(&t); err != nil {
+	if err := ctx.checkExecutable(&t); err != nil {
 		return target{}, err
 	}
-	if r.executable && t.defaultSet != nil {
+	if len(t.programs) != 0 && t.defaultSet != nil {
 		t.runfiles, t.shadowed = runfilePaths(t.defaultSet.files.appendNames(nil), a.binPrefix())
 		t.roots = t.defaultSet.roots
 	}

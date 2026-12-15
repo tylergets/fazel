@@ -13,7 +13,7 @@ import (
 )
 
 type ruleFragments struct {
-	cpp, platform, coverage, proto bool
+	cpp, platform, coverage, proto, py bool
 }
 
 // Without --protocopt or suffix overrides these values are identical in
@@ -28,6 +28,12 @@ var protoFragment = func() starlark.Value {
 	return f
 }()
 
+// Bazel defaults on Linux, with automatic __init__.py creation enabled.
+var pyFragment = record("py", starlark.StringDict{
+	"build_python_zip":            starlark.False,
+	"default_to_explicit_init_py": starlark.False,
+})
+
 func parseFragments(names stringList) (ruleFragments, bool) {
 	var f ruleFragments
 	for _, name := range names {
@@ -40,6 +46,8 @@ func parseFragments(names stringList) (ruleFragments, bool) {
 			f.coverage = true
 		case "proto":
 			f.proto = true
+		case "py":
+			f.py = true
 		default:
 			return ruleFragments{}, false
 		}
@@ -96,6 +104,9 @@ func (c *ruleContext) Attr(name string) (starlark.Value, error) {
 		}
 		if c.fragments.proto {
 			fragments["proto"] = protoFragment
+		}
+		if c.fragments.py {
+			fragments["py"] = pyFragment
 		}
 		if c.fragments.platform {
 			var target starlark.Value = labelValue{hostPlatform}
@@ -243,11 +254,12 @@ func (o *ruleOutputs) AttrNames() []string {
 	return names
 }
 
-func (o *ruleOutputs) checkExecutable(t *target) error {
-	if o.actions == nil {
-		if len(t.programs) != 0 {
-			return fmt.Errorf("non-executable rule returned an executable")
-		}
+func (c *ruleContext) checkExecutable(t *target) error {
+	o := c.outputs
+	// executable=True makes the output mandatory and enables the legacy
+	// ctx.outputs.executable. Other rules can still supply their own
+	// executable via DefaultInfo, e.g. rules_python's interpreter programs.
+	if o.actions == nil && len(t.programs) == 0 {
 		return nil
 	}
 	if o.legacy != nil {
@@ -256,7 +268,7 @@ func (o *ruleOutputs) checkExecutable(t *target) error {
 		}
 		t.programs = []string{o.legacy.name}
 	}
-	if len(t.programs) != 1 || o.actions.outputs[t.programs[0]].producer == nil {
+	if len(t.programs) != 1 || c.actions.outputs[t.programs[0]].producer == nil {
 		return fmt.Errorf("executable rule must produce its own executable")
 	}
 	if t.defaults == nil && !slices.Contains(t.files, t.programs[0]) {
@@ -270,6 +282,8 @@ type ruleRunfiles struct {
 	files *fileSet
 	roots rootLinks
 }
+
+func (*ruleRunfiles) Type() string { return "runfiles" }
 
 func runfilesValue(set *fileSet) *ruleRunfiles {
 	return &ruleRunfiles{Struct: record("runfiles", starlark.StringDict{"files": set}), files: set}
@@ -328,11 +342,14 @@ func (r *ruleRunfiles) Attr(name string) (starlark.Value, error) {
 func (c *ruleContext) makeRunfiles(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 	var files *starlark.List
 	var transitive *fileSet
-	var roots *starlark.Dict
+	var roots, symlinks *starlark.Dict
 	var collect, skipConflicts bool
 	if err := starlark.UnpackArgs("runfiles", args, kwargs, "files?", &files, "transitive_files??", &transitive,
-		"root_symlinks?", &roots, "skip_conflict_checking?", &skipConflicts, "collect_default?", &collect); err != nil {
+		"root_symlinks?", &roots, "symlinks?", &symlinks, "skip_conflict_checking?", &skipConflicts, "collect_default?", &collect); err != nil {
 		return nil, err
+	}
+	if symlinks != nil && symlinks.Len() > 0 {
+		return nil, fmt.Errorf("non-empty runfiles symlinks are unsupported")
 	}
 	set := new(fileSet)
 	if files != nil {
@@ -350,7 +367,7 @@ func (c *ruleContext) makeRunfiles(_ *starlark.Thread, _ *starlark.Builtin, args
 		set.transitive = []*fileSet{transitive}
 	}
 	result := runfilesValue(set)
-	if roots != nil {
+	if roots != nil && roots.Len() != 0 {
 		result.roots = make(rootLinks, roots.Len())
 		for _, pair := range roots.Items() {
 			name, ok := starlark.AsString(pair[0])

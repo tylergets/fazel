@@ -115,6 +115,14 @@ func newFileSet(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kw
 	return set, nil
 }
 
+func isSingletonDepset(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+	var set *fileSet
+	if err := starlark.UnpackPositionalArgs(fn.Name(), args, kwargs, 1, &set); err != nil {
+		return nil, err
+	}
+	return starlark.Bool(len(set.flatten()) == 1), nil
+}
+
 func (s *fileSet) appendNames(names []string) []string {
 	for _, item := range s.flatten() {
 		names = append(names, item.(*ruleFile).name)
