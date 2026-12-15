@@ -79,6 +79,21 @@ func TestRunfiles(t *testing.T) {
     )
 split = rule(implementation=_split)
 
+def _collect(ctx):
+    out = ctx.actions.declare_file("collected")
+    lines = []
+    for data, default in [(True, False), (False, True), (True, True)]:
+        rf = ctx.runfiles(collect_data=data, collect_default=default)
+        lines.append(str([f.basename for f in rf.files.to_list()]))
+        lines.append(str([s.path for s in rf.symlinks.to_list()]))
+    ctx.actions.write(out, "\n".join(lines))
+    return DefaultInfo(files=depset([out]))
+collect = rule(implementation=_collect, attrs={
+    "srcs": attr.label_list(allow_files=True),
+    "deps": attr.label_list(),
+    "data": attr.label_list(allow_files=True),
+})
+
 def _env_test(ctx):
     exe = ctx.outputs.executable
     ctx.actions.write(exe, "#!` + bash + `\nset -eu\ntest \"$FIXED\" = declared\necho \"inherited=$FAZEL_ENV_TEST\"\n", is_executable=True)
@@ -92,8 +107,9 @@ def _env_test(ctx):
     ]
 env_test = rule(implementation=_env_test, test=True)
 env_binary = rule(implementation=_env_test, executable=True)`,
-		"BUILD": `load(":defs.bzl", "split", "env_test", "env_binary")
+		"BUILD": `load(":defs.bzl", "split", "env_test", "env_binary", "collect")
 split(name="dep")
+collect(name="inherit", srcs=["read.sh", ":text"], deps=[":dep"], data=["lib.sh"])
 env_test(name="env")
 env_binary(name="program")
 genrule(name="text", outs=["out.txt"], cmd="echo answer > $@")
@@ -101,7 +117,7 @@ sh_library(name="lib", srcs=["lib.sh"], data=[":text"])
 sh_binary(name="reader", srcs=["read.sh"], deps=[":lib"])
 genrule(name="locations", srcs=["@assets//texts:message"], outs=["paths"],
     cmd="echo $(rootpath @assets//texts:message) $(rlocationpath @assets//texts:message) > $@")
-sh_test(name="read_test", srcs=["check.sh"], data=[":dep", ":reader", ":locations", "@assets//texts:message", "@assets//texts:input.txt"],
+sh_test(name="read_test", srcs=["check.sh"], data=[":dep", ":reader", ":locations", ":inherit", "@assets//texts:message", "@assets//texts:input.txt"],
     args=["$(location :dep)", "$(execpath :dep)", "$(rlocationpath :dep)"])
 test_suite(name="suite", tests=[":read_test", ":env"])`,
 		"vendor/WORKSPACE":    `workspace(name="assets")`,
@@ -173,13 +189,15 @@ local_path_override(module_name="assets",path="vendor")`
 		if got := run(t, dir, s.binary, "run", "--cache-dir="+cache, "//:program"); string(got) != "inherited=fallback\n" {
 			t.Fatalf("unset shell variable: %s", got)
 		}
-		want, err := os.ReadFile(filepath.Join(dir, "bazel-bin", "paths"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		got, err := os.ReadFile(filepath.Join(dir, "fazel-bin", "paths"))
-		if err != nil || !bytes.Equal(want, got) {
-			t.Fatalf("runfile paths: want %q, got %q (%v)", want, got, err)
+		for _, file := range []string{"paths", "collected"} {
+			want, err := os.ReadFile(filepath.Join(dir, "bazel-bin", file))
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := os.ReadFile(filepath.Join(dir, "fazel-bin", file))
+			if err != nil || !bytes.Equal(want, got) {
+				t.Fatalf("%s: want %q, got %q (%v)", file, want, got, err)
+			}
 		}
 	}
 }

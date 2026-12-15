@@ -270,11 +270,11 @@ func (a *analyzer) dependency(dep label, child target) *dependency {
 			d.runtime.program = child.programs[0]
 		}
 	}
-	// An executable genrule can be invoked as a tool, but Bazel doesn't
-	// construct a runfiles tree for it. Its outputs are data runfiles.
+	// These native rules expose their outputs only in data runfiles.
+	// Avoid constructing a runfiles object for every source-only edge.
+	d.outputsAsData = child.class == "genrule" || child.class == "filegroup"
 	if child.class == "genrule" && len(child.programs) == 1 {
 		d.fileTool = d.runtime.file(child.programs[0])
-		d.runtime.data = runfilesValue(d.files)
 	}
 	return d
 }
@@ -1070,13 +1070,14 @@ func defineProvider(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple
 // Label-valued ctx.attr entries are configured targets, not label strings.
 type dependency struct {
 	labelValue
-	actual    *label
-	cfg       *analyzer
-	generator *analyzer
-	files     *fileSet
-	fileTool  *ruleFile
-	providers starlark.StringDict
-	runtime   *dependencyRuntime
+	actual        *label
+	cfg           *analyzer
+	generator     *analyzer
+	files         *fileSet
+	fileTool      *ruleFile
+	providers     starlark.StringDict
+	runtime       *dependencyRuntime
+	outputsAsData bool
 }
 
 func (d *dependency) aspectConfig() *analyzer {
@@ -1099,8 +1100,18 @@ func (r *dependencyRuntime) file(name string) *ruleFile {
 }
 
 func (d *dependency) defaultRunfiles() *ruleRunfiles {
+	return d.runfiles(false)
+}
+
+func (d *dependency) runfiles(data bool) *ruleRunfiles {
+	if data && d.runtime != nil && d.runtime.data != nil {
+		return d.runtime.data
+	}
 	files := new(fileSet)
 	result := runfilesValue(files)
+	if data && d.outputsAsData {
+		files.transitive = []*fileSet{d.files}
+	}
 	if d.fileTool != nil && d.runtime != nil && d.runtime.program != "" {
 		return result
 	}
@@ -1113,7 +1124,9 @@ func (d *dependency) defaultRunfiles() *ruleRunfiles {
 			result.pythonInits, result.noLegacy = r.defaults.pythonInits, r.defaults.noLegacy
 		} else {
 			result.links = r.links
-			files.transitive = []*fileSet{d.files}
+			if !d.outputsAsData {
+				files.transitive = []*fileSet{d.files}
+			}
 			for _, name := range r.manifest.Files {
 				files.direct = append(files.direct, r.file(name))
 			}
@@ -1188,9 +1201,9 @@ func (d *dependency) defaultInfo() *starlarkstruct.Struct {
 		if r.program != "" {
 			executable = r.file(r.program)
 		}
-		if r.data != nil {
-			data = r.data
-		}
+	}
+	if d.outputsAsData || d.runtime != nil && d.runtime.data != nil {
+		data = d.runfiles(true)
 	}
 	tool := starlark.StringDict{
 		"executable": executable, "repo_mapping_manifest": starlark.None,
@@ -1217,7 +1230,9 @@ func (d *dependency) Attr(name string) (starlark.Value, error) {
 		return d.labelValue, nil
 	case "default_runfiles":
 		return d.defaultRunfiles(), nil
-	case "data_runfiles", "files_to_run":
+	case "data_runfiles":
+		return d.runfiles(true), nil
+	case "files_to_run":
 		return d.defaultInfo().Attr(name)
 	}
 	return nil, nil

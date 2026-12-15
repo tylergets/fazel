@@ -485,9 +485,10 @@ func (c *ruleContext) makeRunfiles(_ *starlark.Thread, _ *starlark.Builtin, args
 	var files *starlark.List
 	var transitive *fileSet
 	var roots, symlinks starlark.Value
-	var collect, skipConflicts bool
+	var collectData, collectDefault, skipConflicts bool
 	if err := starlark.UnpackArgs("runfiles", args, kwargs, "files?", &files, "transitive_files??", &transitive,
-		"root_symlinks?", &roots, "symlinks?", &symlinks, "skip_conflict_checking?", &skipConflicts, "collect_default?", &collect); err != nil {
+		"collect_data?", &collectData, "collect_default?", &collectDefault,
+		"symlinks?", &symlinks, "root_symlinks?", &roots, "skip_conflict_checking?", &skipConflicts); err != nil {
 		return nil, err
 	}
 	set := new(fileSet)
@@ -520,8 +521,10 @@ func (c *ruleContext) makeRunfiles(_ *starlark.Thread, _ *starlark.Builtin, args
 			return nil, err
 		}
 	}
-	if collect {
-		for _, key := range []string{"srcs", "deps", "data"} {
+	// Both collection modes put data outputs and their data runfiles
+	// first. The flag chooses which runfiles to inherit from srcs and deps.
+	collect := func(data bool, keys ...string) error {
+		for _, key := range keys {
 			v, _ := c.attr.Attr(key)
 			list, ok := v.(*starlark.List)
 			if !ok {
@@ -535,12 +538,28 @@ func (c *ruleContext) makeRunfiles(_ *starlark.Thread, _ *starlark.Builtin, args
 				if key == "data" {
 					set.transitive = append(set.transitive, d.files)
 				}
-				if d.runtime != nil {
-					if err := result.merge(d.defaultRunfiles()); err != nil {
-						return nil, err
+				if d.runtime != nil || data && d.outputsAsData {
+					if err := result.merge(d.runfiles(data)); err != nil {
+						return err
 					}
 				}
 			}
+		}
+		return nil
+	}
+	if collectData || collectDefault {
+		if err := collect(true, "data"); err != nil {
+			return nil, err
+		}
+	}
+	if collectData {
+		if err := collect(true, "srcs", "deps"); err != nil {
+			return nil, err
+		}
+	}
+	if collectDefault {
+		if err := collect(false, "srcs", "deps"); err != nil {
+			return nil, err
 		}
 	}
 	return result, nil
