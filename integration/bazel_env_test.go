@@ -1,11 +1,17 @@
 package integration_test
 
 import (
+	"encoding/json"
 	"fmt"
+	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
+	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -20,6 +26,7 @@ func BenchmarkBazelEnv(b *testing.B) {
 	checkout := envCheckout(b)
 	type client struct {
 		name, dir, disk, remote string
+		downloaded              *atomic.Int64
 		suite
 	}
 	clients := []client{{name: "bazel", dir: checkout(), disk: b.TempDir()}}
@@ -31,11 +38,19 @@ func BenchmarkBazelEnv(b *testing.B) {
 			}
 		}
 		disk := b.TempDir()
-		server := httptest.NewServer(cache.Store{Dir: disk}.Handler())
+		handler := cache.Store{Dir: disk}.Handler()
+		downloaded := new(atomic.Int64)
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			handler.ServeHTTP(w, r)
+			if r.Method == http.MethodGet {
+				n, _ := strconv.ParseInt(w.Header().Get("Content-Length"), 10, 64)
+				downloaded.Add(n)
+			}
+		}))
 		defer server.Close()
-		clients = append(clients, client{name: name, dir: checkout(), disk: disk, remote: server.URL, suite: s})
+		clients = append(clients, client{name: name, dir: checkout(), disk: disk, remote: server.URL, downloaded: downloaded, suite: s})
 	}
-	samples := map[string][]time.Duration{}
+	samples := map[string][]float64{}
 	round := 0
 	var want map[string]fingerprint
 	edited := map[string]map[string]fingerprint{}
@@ -45,9 +60,12 @@ func BenchmarkBazelEnv(b *testing.B) {
 			writeWorkspace(b, dir, map[string]string{"version": fmt.Sprintf("edited SDK %d\n", round)})
 		}
 		key := c.name + "-" + state
+		sample := func(metric string, value float64) {
+			k := key + "-" + metric
+			samples[k] = append(samples[k], value)
+		}
 		add := func(stage string, elapsed time.Duration) {
-			k := key + "-" + stage + "-ms"
-			samples[k] = append(samples[k], elapsed)
+			sample(stage+"-ms", elapsed.Seconds()*1000)
 		}
 		var got map[string]fingerprint
 		var wall time.Duration
@@ -70,14 +88,26 @@ func BenchmarkBazelEnv(b *testing.B) {
 			add("build", build)
 			got = envProducts(b, dir, "bazel", c.disk)
 		} else {
-			args := []string{"--jobs=8", "--cleanup=immediate", "--repository_disable_download"}
+			args := []string{"build", "--stats", "--jobs=8", "--cleanup=immediate", "--repository_disable_download"}
 			if state == "http" {
 				c.disk = b.TempDir()
 				args = append(args, "--remote-cache="+c.remote)
 			}
+			args = append(args, "--cache-dir="+c.disk)
+			cmd := exec.CommandContext(b.Context(), c.binary, append(args, envTargets...)...)
+			cmd.Dir = dir
+			cmd.Stderr = os.Stderr
 			start := time.Now()
-			st := c.build(b, dir, c.disk, append(args, envTargets...)...)
+			log, err := cmd.Output()
 			wall = time.Since(start)
+			var st stats
+			if err != nil || json.Unmarshal(log, &st) != nil {
+				b.Fatalf("%s: %v: %s", cmd, err, log)
+			}
+			sample("rss-MiB", float64(cmd.ProcessState.SysUsage().(*syscall.Rusage).Maxrss)/1024)
+			if state == "http" {
+				sample("download-bytes", float64(c.downloaded.Swap(0)))
+			}
 			cold := state == "cold"
 			wantHits := 14
 			if cold {
@@ -127,6 +157,7 @@ func BenchmarkBazelEnv(b *testing.B) {
 		slices.Reverse(clients)
 	}
 	for key, values := range samples {
-		b.ReportMetric(medianSeconds(values)*1000, key)
+		slices.Sort(values)
+		b.ReportMetric((values[(len(values)-1)/2]+values[len(values)/2])/2, key)
 	}
 }

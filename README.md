@@ -935,6 +935,15 @@ patches and overlays. It still restores archives that supply action inputs
 or repository executables, or have override patches or commands. For
 `http_file`, Fazel checks the SHA-256 of the input on every build.
 
+For XZ tarballs of at least 8 MiB, Fazel also compresses the original tar
+stream with Zstandard during extraction. It publishes the snapshot only
+after verifying the source pin and decoder checksum. A fresh worker with
+an analysis hit can restore a primary archive from this snapshot even when
+the XZ file is absent. It checks the snapshot against the SHA-256 in the
+graph before extraction and reapplies the repository's overlays and patches.
+Missing or corrupt snapshots fall back to the pinned archive. This trades
+cache space and network traffic for faster decompression on fast links.
+
 Repository rules can write top-level files before extracting an archive into
 a separate directory. After extraction, `repository_ctx.execute` runs in a
 private tree. Commands can add files and directories. Fazel rejects changes

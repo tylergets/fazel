@@ -82,6 +82,54 @@ nix develop -c bash -c '
 '
 ```
 
+## Verified XZ snapshots
+
+`4513ca4` compresses the original tar stream with Zstandard while it
+extracts large XZ archives. Fazel publishes a snapshot only after extraction
+succeeds and the source digest matches. The analysis graph carries the
+snapshot's SHA-256. Both encodings use the same tar reader and replay the
+same repository recipe. A warm repository needs neither archive.
+
+Against `9ad5d99`, the first four-round run reduced median empty-worker
+wall time from 1,478 to 742 ms and analysis from 1,369 to 634 ms. The
+single cold observations were 2,115 and 2,282 ms respectively. Some
+samples overlapped integration tests. All 47 builds matched 17 products.
+
+The loopback cache served 61,501,142 response body bytes per new worker,
+up from 215,125. The snapshot record accounts for 61,285,940 bytes.
+The baseline read the 31,029,996-byte XZ archive from the Nix distdir,
+outside the HTTP byte count. On a slower network the extra transfer can
+outweigh the decompression savings. The integration test also removes
+the XZ distribution on the new worker, disables repository downloads
+and checks the installed runtime, npm, npx and corepack links against Bazel.
+
+### Overlapping input hashing
+
+The Node executable is the third of 5,866 tar entries. `ab2cc99` starts
+hashing the executable as soon as it is written, while the decoder and tar
+reader process the remaining 77 MB. It reuses the digest only if the
+archive verifies and the file still matches its local identity stamp.
+Patches or replacements that change this stamp require another read.
+
+The second four-round comparison measures both changes against `9ad5d99`.
+Times are milliseconds; cold is one observation per binary. All 47 builds
+again matched 17 products. Each empty-disk build restored 14 actions,
+executed one and evaluated zero BUILD files.
+
+| State | Prior wall | New wall | Analysis before → after | Inputs before → after | New execution | Bazel 9.3.3 batch wall |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Cold | 2,105 | 2,095 | 1,986 → 2,057 | 82.12 → 7.85 | 15.08 | 8,665 |
+| Same checkout | 34.19 | 34.91 | 12.90 → 13.94 | 0.32 → 0.26 | 13.44 | 3,508 |
+| Fresh checkout | 33.96 | 33.35 | 14.61 → 13.68 | 0.57 → 0.65 | 11.96 | 3,665 |
+| Source edit | 35.05 | 31.42 | 14.88 → 13.49 | 0.28 → 0.33 | 12.37 | 3,507 |
+| Empty disk, HTTP | 1,449 | 622.3 | 1,343 → 594.2 | 88.11 → 6.29 | 14.41 | — |
+
+Empty-disk wall time fell 57% at the median, with a win in all four pairs.
+Linux `ru_maxrss` for the command fell from 65.82 to 19.29 MiB on those
+workers. HTTP body sizes were identical to the first comparison. The cold
+input savings offset the additional analysis cost in this sample. Warm
+and fresh disk times were within a millisecond of the baseline.
+
 ## Reproduce
 
 ```sh
@@ -92,3 +140,10 @@ To compare two versions, set `FAZEL_BENCHMARK_BASELINE` to the absolute
 path of a second Fazel binary built in the same Nix shell. Use a filesystem
 supporting Linux `FICLONE` for the execution tree and the repository cache.
 On other filesystems, Fazel streams and hashes the staged bytes.
+
+```sh
+tmp=$(mktemp -d)
+git archive 9ad5d99 | tar -x -C "$tmp"
+nix develop -c go build -C "$tmp" -o "$tmp/baseline" ./cmd/fazel
+FAZEL_BENCHMARK_BASELINE="$tmp/baseline" ./scripts/benchmark.sh --bazel-env 4
+```
