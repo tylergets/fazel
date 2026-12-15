@@ -998,8 +998,9 @@ Within each request, packages that load the same macro reuse its compiled
 Starlark program. For `.bzl` files of 16 KiB or more, Fazel also caches
 bytecode locally across requests. The key includes the file path, source
 digest, compiler version and predeclared names. Each package still evaluates
-the program with its own bindings. Globs share directory listings and skip
-unrelated subtrees.
+the program with its own bindings. Identical globs across configurations
+share one directory walk and one cache validation. Each Starlark caller
+gets a separate mutable list.
 
 **Execution.** An edit to a source file can reuse analysis. Fazel checks each
 action's expanded command, input paths, bytes, executable bits, platform and

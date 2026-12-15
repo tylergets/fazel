@@ -1152,20 +1152,27 @@ func (p *loader) builtin(thread *starlark.Thread, fn *starlark.Builtin, args sta
 			return nil, fmt.Errorf("exclude_directories must be 0 or 1")
 		}
 		g.Directories = excludeDirs == 0
-		files, err := p.a.glob(g)
-		if err != nil {
-			return nil, err
+		// Transitions evaluate a BUILD file in multiple configurations,
+		// but directory membership and package boundaries are shared.
+		key := cache.Key("glob-pattern", g)
+		files, ok := p.a.globResults[key]
+		if !ok {
+			var err error
+			files, err = p.a.glob(g)
+			if err != nil {
+				return nil, err
+			}
+			if p.a.globResults == nil {
+				p.a.globResults = make(map[string]stringList)
+			}
+			p.a.globResults[key] = files
+			g.Digest = cache.Key("glob", files)
+			p.a.graph.Globs = append(p.a.graph.Globs, g)
 		}
 		if len(files) == 0 && !allowEmpty {
 			return nil, fmt.Errorf("empty %s %v", fn.Name(), g.Include)
 		}
-		g.Digest = cache.Key("glob", files)
-		p.a.graph.Globs = append(p.a.graph.Globs, g)
-		list := make([]starlark.Value, len(files))
-		for i, name := range files {
-			list[i] = starlark.String(name)
-		}
-		return starlark.NewList(list), nil
+		return files.list(), nil // each caller owns a mutable list
 	}
 	return starlark.None, nil
 }

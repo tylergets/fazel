@@ -194,6 +194,7 @@ type analysisState struct {
 	pythonInterpreter string
 	repos             *resolver
 	listings          map[string][]fs.DirEntry
+	globResults       map[string]stringList
 	ignored           map[string]bool
 	modules           map[string]*starlark.Program
 	watched           map[string]string // root extension inputs, including absent files
