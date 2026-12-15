@@ -355,8 +355,15 @@ var attributes = func() starlark.Value {
 	return record("attr", fields)
 }()
 
-// Dictionary attributes accept tuple or list inputs, but expose lists to
-// the implementation. bazel_features uses pairs of version bounds.
+// Bazel accepts tuples for list attributes but exposes lists to the
+// implementation. Copy the elements so a macro cannot mutate the tuple.
+func listAttribute(v starlark.Value) starlark.Value {
+	if tuple, ok := v.(starlark.Tuple); ok {
+		return starlark.NewList(slices.Clone(tuple))
+	}
+	return v
+}
+
 func stringDictAttr(name, kind string, val starlark.Value) (*starlark.Dict, error) {
 	dict, ok := val.(*starlark.Dict)
 	if !ok {
@@ -369,9 +376,7 @@ func stringDictAttr(name, kind string, val starlark.Value) (*starlark.Dict, erro
 		}
 		v := item[1]
 		if kind == "string_list_dict" {
-			if tuple, ok := v.(starlark.Tuple); ok {
-				v = starlark.NewList(tuple)
-			}
+			v = listAttribute(v)
 			var list stringList
 			if err := list.Unpack(v); err != nil {
 				return nil, fmt.Errorf("%s[%s]: %w", name, item[0], err)
@@ -943,6 +948,10 @@ func (r *rule) bindAttr(p *loader, f *ruleField, supplied starlark.Value) error 
 		if err := checkAllowed(name, val, f.allowed); err != nil {
 			return err
 		}
+	}
+	switch f.kind {
+	case "string_list", "int_list", "output_list":
+		val = listAttribute(val)
 	}
 	c.values[name] = val
 	switch f.kind {

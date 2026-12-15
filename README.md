@@ -344,7 +344,8 @@ compressed layers and OCI tarballs. Changing one configuration file reran
 only its layer, manifest and tarball in 82 ms. `TestOCIImages` also checks
 both unpacked layouts, relative blob links and executable runfiles packaged
 by `image_from_binary` and `image_layer`. It registers upstream `rules_buf`
-0.6.1 before resolving the image tools. A fresh HTTP worker restored all
+0.6.1 and APE 1.0.1 before resolving the image tools, including APE's
+Cosmos metadata repository. A fresh HTTP worker restored all
 16 actions and matched all 37 products, including the repository mapping.
 Editing a file reachable only through runfiles symlinks rebuilt two layers
 and one manifest.

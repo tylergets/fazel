@@ -204,7 +204,7 @@ func (a *analyzer) coerceAttribute(from, fn, k string, kind, value starlark.Valu
 			return asLabel(value)
 		}
 	case starlark.String("label_list"):
-		list, ok := value.(*starlark.List)
+		list, ok := listAttribute(value).(*starlark.List)
 		if !ok {
 			return nil, fmt.Errorf("%s: expected a list of labels for %s", fn, k)
 		}
@@ -259,11 +259,13 @@ func (a *analyzer) coerceAttribute(from, fn, k string, kind, value starlark.Valu
 			return nil, fmt.Errorf("%s: expected %s for %s", fn, kind, k)
 		}
 	case starlark.String("string_list"):
+		value = listAttribute(value)
 		var list stringList
 		if err := list.Unpack(value); err != nil {
 			return nil, fmt.Errorf("%s: %s: %w", fn, k, err)
 		}
 	case starlark.String("int_list"):
+		value = listAttribute(value)
 		list, ok := value.(*starlark.List)
 		if !ok {
 			return nil, fmt.Errorf("%s: expected a list of integers for %s", fn, k)
