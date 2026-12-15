@@ -136,25 +136,81 @@ func pythonRepoMapping(_ *starlark.Thread, fn *starlark.Builtin, args starlark.T
 	return starlark.None, s.register(act, starlark.Tuple{output}, "")
 }
 
+// The source side of a repository mapping includes all transitive target
+// packages, even dependencies with no runfiles. Share their DAG and omit
+// same-repository leaves instead of copying a closure into every target.
+type mappingDeps struct {
+	repo string
+	deps []*mappingDeps
+}
+
+func (m *mappingDeps) add(l label, child *mappingDeps) {
+	if n := len(m.deps); child != nil && n != 0 && m.deps[n-1] == child {
+		return
+	}
+	if child == nil {
+		repo, _ := splitRepository(l.pkg)
+		if repo == m.repo {
+			return
+		}
+		if n := len(m.deps); n != 0 && m.deps[n-1].repo == repo {
+			return
+		}
+		child = &mappingDeps{repo: repo}
+	}
+	m.deps = append(m.deps, child)
+}
+
+func (m *mappingDeps) collect(repos map[string]bool, seen map[*mappingDeps]bool) {
+	if seen[m] {
+		return
+	}
+	seen[m] = true
+	repos[m.repo] = true
+	for _, child := range m.deps {
+		child.collect(repos, seen)
+	}
+}
+
 func (a *analyzer) repoMapping(l label, files *ruleRunfiles) (string, error) {
 	r, err := a.resolver()
 	if err != nil {
 		return "", err
 	}
-	// Only emit mappings to repositories represented in the runfiles.
-	// Don't force unrelated module extensions to run to enumerate aliases.
+	// Python can request the mapping during its own implementation. A
+	// files_to_run consumer instead needs the completed producer's scope.
 	owner, _ := splitRepository(l.pkg)
+	sources := map[string]bool{owner: true}
+	scope := &a.mappingScope
+	if t, done := a.done[l]; done {
+		scope = t.mappingDeps
+	}
+	if scope != nil {
+		scope.collect(sources, make(map[*mappingDeps]bool))
+	}
+	// Only emit mappings to repositories represented in runfiles paths.
+	// Don't force unrelated module extensions to run to enumerate aliases.
 	repos := map[string]bool{owner: true}
+	for _, link := range files.links.entries {
+		// A root symlink can introduce a repository directory even when
+		// its target lives elsewhere. Ordinary links are under _main.
+		repo := ""
+		if link.root {
+			repo, _, _ = strings.Cut(link.name, "/")
+		}
+		repos[repo] = true
+	}
 	for _, item := range files.files.flatten() {
 		file := item.(*ruleFile)
 		rel, _ := relativeFile(file.name, a.binPrefix())
 		repo, _ := splitRepository(rel)
 		repos[repo] = true
+		sources[repo] = true
 	}
 	var rows []string
-	for from := range repos {
+	for from := range sources {
 		for alias, imp := range r.imports[from] {
-			if imp.ext != nil || imp.rootAlias != "" || !repos[imp.name] {
+			if alias == "" || imp.ext != nil || imp.rootAlias != "" || !repos[imp.name] {
 				continue
 			}
 			dest := imp.name

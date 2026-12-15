@@ -228,26 +228,36 @@ func TestRunfilesManifest(t *testing.T) {
 	checkout := func() string {
 		dir := t.TempDir()
 		writeWorkspace(t, dir, map[string]string{
-			"MODULE.bazel": string(module),
+			"MODULE.bazel": string(module) + `
+bazel_dep(name="support")
+bazel_dep(name="libdata")
+local_path_override(module_name="support", path="support")
+local_path_override(module_name="libdata", path="libdata")`,
+			"libdata/MODULE.bazel": `module(name="libdata")`,
+			"support/MODULE.bazel": `module(name="support")
+bazel_dep(name="libdata", repo_name="data_alias")`,
+			"support/BUILD": `filegroup(name="marker", visibility=["//visibility:public"])`,
 			"BUILD": `load(":tools.bzl", "app", "inspect")
-app(name="app", data="name with spaces")
+filegroup(name="helper", srcs=["@support//:marker"])
+app(name="app", data="name with spaces", helper=":helper")
 alias(name="service", actual=":app")
 inspect(name="report", binary=":service")`,
 			"name with spaces": "value\n",
 			"tools.bzl": `def _app(ctx):
     exe = ctx.actions.declare_file(ctx.label.name)
     ctx.actions.write(exe, "#!/bin/sh\nexit 0\n", is_executable=True)
-    rf = ctx.runfiles(files=[ctx.file.data], symlinks={"alias":ctx.file.data}, root_symlinks={"root":exe})
+    rf = ctx.runfiles(files=[ctx.file.data], symlinks={"alias":ctx.file.data}, root_symlinks={"libdata+/root":exe})
     return [DefaultInfo(executable=exe, runfiles=rf)]
-app = rule(implementation=_app, executable=True, attrs={"data":attr.label(allow_single_file=True)})
+app = rule(implementation=_app, executable=True, attrs={"data":attr.label(allow_single_file=True), "helper":attr.label()})
 
 def _inspect(ctx):
     info = ctx.attr.binary[DefaultInfo].files_to_run
     m = info.runfiles_manifest
     out = ctx.actions.declare_file("report.txt")
-    ctx.actions.run_shell(inputs=[m], outputs=[out], use_default_shell_env=True,
-        arguments=[m.short_path, m.owner.name, m.path, out.path],
-        command='echo "$1 $2" > "$4"; cat "$3" >> "$4"')
+    mapping = info.repo_mapping_manifest
+    ctx.actions.run_shell(inputs=[m, mapping], outputs=[out], use_default_shell_env=True,
+        arguments=[m.short_path, m.owner.name, m.path, mapping.path, out.path],
+        command='echo "$1 $2" > "$5"; cat "$3" "$4" >> "$5"')
     return [DefaultInfo(files=depset([out]))]
 inspect = rule(implementation=_inspect, attrs={"binary":attr.label()})`,
 		})

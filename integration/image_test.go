@@ -21,6 +21,10 @@ var imageIndexProject = project{"rules_img 0.3.28 OCI index", imageProject.src, 
 	"//multi:image", "//multi:tarball", "//multi:layout",
 }, 30}
 
+var pyImageProject = project{"rules_python 2.5.2 + rules_img 0.3.28", imageProject.src, []string{
+	"//tools/oci/hermetic_python:image", "//tools/oci/hermetic_python:tarball", "//tools/oci/hermetic_python:layout",
+}, 21}
+
 var goImageProject = project{"rules_go 0.65.0 + rules_img 0.3.28", goGenerator.src, []string{
 	"//maestro/otel_collector:image", "//maestro/otel_collector:tarball", "//maestro/otel_collector:layout",
 }, 802}
@@ -97,12 +101,44 @@ func editImageIndex(t testing.TB, dir string) {
 
 func TestOCIIndex(t *testing.T) {
 	imageIndexWorkspace(t)
-	checkImageIndex(t, imageIndexProject, editImageIndex, "multi/image_digest", 6)
+	checkImageEdit(t, imageIndexProject, editImageIndex, "multi/image_digest", 6)
 }
 
 func TestGoOCIIndex(t *testing.T) {
 	goImageWorkspace(t)
-	checkImageIndex(t, goImageProject, editGoImage, "maestro/otel_collector/image_digest", 7)
+	checkImageEdit(t, goImageProject, editGoImage, "maestro/otel_collector/image_digest", 7)
+}
+
+func pyImageWorkspace(t testing.TB) {
+	t.Helper()
+	dir := t.TempDir()
+	writeWorkspace(t, dir, map[string]string{
+		"MODULE.bazel": imageModule(t) + `
+register_toolchains("@rules_python//python/runtime_env_toolchains:all")`,
+		"tools/oci/hermetic_python/BUILD": `load("@rules_python//python:py_library.bzl", "py_library")
+load("@rules_python//python:py_binary.bzl", "py_binary")
+load("@rules_img//img:image.bzl", "image_from_binary")
+py_library(name="core", srcs=["core.py"])
+py_binary(name="worker", srcs=["worker.py"], deps=[":core"], legacy_create_init=False)
+image_from_binary(name="image", binary=":worker", path="/app/worker")
+filegroup(name="tarball", srcs=[":image"], output_group="oci_tarball")
+filegroup(name="layout", srcs=[":image"], output_group="oci_layout")`,
+		"tools/oci/hermetic_python/worker.py": "from tools.oci.hermetic_python import core\nprint(core.status())\n",
+		"tools/oci/hermetic_python/core.py":   "def status(): return 'ready'\n",
+	})
+	t.Setenv(imageProject.src, dir)
+}
+
+func editPyImage(t testing.TB, dir string) {
+	t.Helper()
+	writeWorkspace(t, dir, map[string]string{"tools/oci/hermetic_python/core.py": "def status(): return 'changed'\n"})
+}
+
+// The layer includes the executable's repository mapping. Even dependencies
+// with no files in the layer (such as bazel_tools) can contribute rows.
+func TestPyOCI(t *testing.T) {
+	pyImageWorkspace(t)
+	checkImageEdit(t, pyImageProject, editPyImage, "tools/oci/hermetic_python/image_digest", 4)
 }
 
 // Exercise the upstream images extension and its sync-oci-ref-graph tool,
@@ -180,7 +216,7 @@ genrule(name="list", srcs=["@rules_img_images.bzl//:inventory.json"], outs=["inv
 	}
 }
 
-func checkImageIndex(t *testing.T, p project, edit func(testing.TB, string), digest string, rerun int) {
+func checkImageEdit(t *testing.T, p project, edit func(testing.TB, string), digest string, rerun int) {
 	t.Helper()
 	s := setup(t)
 	t.Setenv("USE_BAZEL_VERSION", "9.3.3")
@@ -203,14 +239,14 @@ func checkImageIndex(t *testing.T, p project, edit func(testing.TB, string), dig
 	edit(t, ref)
 	edited := build()
 	if want[digest] == edited[digest] {
-		t.Fatal("ARM64 edit did not reach image index")
+		t.Fatalf("source edit did not change %s", digest)
 	}
 	st := s.build(t, dir, local, fz.targets...)
 	if !st.Hit || st.Executed != rerun || st.Restored != p.actions()-rerun {
-		t.Fatalf("expected %d actions for ARM64 branch and shared outputs: %+v", rerun, st)
+		t.Fatalf("expected %d actions after editing %s: %+v", rerun, p.name, st)
 	}
 	compareProducts(t, edited, p.products(t, filepath.Join(dir, "fazel-bin")))
-	t.Logf("ARM64 edit matched %d Bazel products: %+v", len(edited), st)
+	t.Logf("source edit matched %d Bazel products: %+v", len(edited), st)
 }
 
 func BenchmarkGoOCI(b *testing.B) {
@@ -241,17 +277,22 @@ func BenchmarkOCIIndex(b *testing.B) {
 `)
 }
 
-func imageWorkspace(t testing.TB) {
+func imageModule(t testing.TB) string {
 	t.Helper()
 	module, err := os.ReadFile("cc9/MODULE.bazel")
 	if err != nil {
 		t.Fatal(err)
 	}
+	return string(module) + `
+bazel_dep(name="rules_img", version="0.3.28")
+bazel_dep(name="bazel_features", version="1.55.0")`
+}
+
+func imageWorkspace(t testing.TB) {
+	t.Helper()
 	dir := t.TempDir()
 	writeWorkspace(t, dir, map[string]string{
-		"MODULE.bazel": string(module) + `
-bazel_dep(name="rules_img", version="0.3.28")
-bazel_dep(name="bazel_features", version="1.55.0")`,
+		"MODULE.bazel":    imageModule(t),
 		"tools/oci/BUILD": "",
 		"tools/oci/defs.bzl": `load("@rules_img//img:layer.bzl", "image_layer")
 load("@rules_img//img:image.bzl", "image_manifest")

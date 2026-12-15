@@ -410,6 +410,9 @@ func (a *analyzer) toolchain(r *resolver, want label) (*resolvedToolchain, error
 	// An absent optional toolchain is also a result for this configuration.
 	// Avoid rescanning every module's registrations for each consumer.
 	if selected, ok := a.selected[want]; ok {
+		if selected != nil && selected.info != starlark.None && selected.impl.name != "" {
+			a.mappingScope.add(selected.impl, selected.target.mappingDeps)
+		}
 		return selected, nil
 	}
 	selected, err := a.findToolchain(r, want)

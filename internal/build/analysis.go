@@ -134,6 +134,7 @@ type target struct {
 	cfg                 *analyzer // after incoming transitions; nil for file targets
 	generator           *analyzer // configured owner of a generated file
 	actual              *label    // final label behind an alias, in the selected configuration
+	mappingDeps         *mappingDeps
 	class               string
 	providers           starlark.StringDict
 	defaults            *fileSet
@@ -219,6 +220,7 @@ type analysisState struct {
 	producers         map[string]*action   // deferred outputs, including files passed through providers
 	treeFiles         map[string]*ruleFile // preserve the declaring owner through native filegroups
 	manifests         map[string]*ruleFile // shared by aliases and repeated FilesToRunProvider reads
+	mappingScope      mappingDeps          // configured dependencies of the rule currently being analyzed
 	graph             graph
 	base              *analyzer
 	none              *analyzer
@@ -563,7 +565,7 @@ func analyze(targets []string, store cache.Store, stats *Stats, opts Options) (g
 	if err != nil {
 		return graph{}, err
 	}
-	keyParts := []string{"graph-v132", runtime.GOOS, runtime.GOARCH, version, opts.Mode, opts.Command, os.Getenv("FAZEL_SCRIPT_SHELL"), ignoreDigest}
+	keyParts := []string{"graph-v133", runtime.GOOS, runtime.GOARCH, version, opts.Mode, opts.Command, os.Getenv("FAZEL_SCRIPT_SHELL"), ignoreDigest}
 	// Worktrees often build identical labels with different SDK versions.
 	// Keep their analysis records side by side rather than overwriting the
 	// last graph whenever a checkout changes the root module.
@@ -858,6 +860,7 @@ func (a *analyzer) resolve(l label, from string) (target, error) {
 
 func (a *analyzer) resolveConfigured(l label, r *rule) (target, error) {
 	if t, ok := a.done[l]; ok {
+		a.mappingScope.add(l, t.mappingDeps)
 		return t, nil
 	}
 	if a.active[l] {
@@ -879,7 +882,15 @@ func (a *analyzer) resolveConfigured(l label, r *rule) (target, error) {
 		t.class = "source file"
 		t.files = []string{src}
 	} else {
+		parent := a.mappingScope
+		repo, _ := splitRepository(l.pkg)
+		a.mappingScope = mappingDeps{repo: repo}
 		t, err = a.resolveRule(l, r)
+		if len(a.mappingScope.deps) != 0 {
+			scope := a.mappingScope
+			t.mappingDeps = &scope
+		}
+		a.mappingScope = parent
 		if err != nil {
 			return target{}, fmt.Errorf("%s: %w", l, err)
 		}
@@ -932,6 +943,7 @@ func (a *analyzer) resolveConfigured(l label, r *rule) (target, error) {
 		}
 	}
 	a.done[l] = t
+	a.mappingScope.add(l, t.mappingDeps)
 	return t, nil
 }
 
