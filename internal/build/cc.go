@@ -81,15 +81,16 @@ const (
 	headerModules
 	warningsAsErrors
 	randomSeed
+	stripDebugSymbols
 	modernGCC   // rules_cc's Bazel 9 toolchain uses C++17 and a different flag order.
-	gccDefaults = defaultCompileFlags | defaultLinkLibs | supportsStartEndLib | randomSeed
+	gccDefaults = defaultCompileFlags | defaultLinkLibs | supportsStartEndLib | randomSeed | stripDebugSymbols
 )
 
 var featureNames = map[string]ccFeatures{
 	"default_compile_flags": defaultCompileFlags, "default_link_libs": defaultLinkLibs,
 	"supports_start_end_lib": supportsStartEndLib, "no_copts_tokenization": noCoptsTokenization,
 	"layering_check": layeringCheck, "parse_headers": parseHeaders, "header_modules": headerModules,
-	"treat_warnings_as_errors": warningsAsErrors, "random_seed": randomSeed,
+	"treat_warnings_as_errors": warningsAsErrors, "random_seed": randomSeed, "strip_debug_symbols": stripDebugSymbols,
 }
 
 type featureRequests struct{ enabled, disabled ccFeatures }
@@ -283,6 +284,11 @@ func (a *analyzer) compile(l label, r *rule, srcs, hdrs, runtimeFiles []string, 
 	binPrefix := a.binPrefix()
 	opts := r.cc
 	features := a.ccFeatures(l.pkg, opts)
+	// The local GCC link actions imply this feature even in modes that
+	// don't set the strip variable. Other toolchains may disable it.
+	if features&stripDebugSymbols == 0 {
+		return target{}, fmt.Errorf("the GCC toolchain unconditionally implies feature %q", "strip_debug_symbols")
+	}
 	info := &ccInfo{headers: hdrs, linkopts: opts.linkopts, features: features, deps: deps}
 	info.alwayslink = opts.alwayslink != nil && bool(opts.alwayslink.Truth())
 	var roots rootLinks

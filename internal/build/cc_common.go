@@ -158,7 +158,7 @@ func configureFeatures(_ *starlark.Thread, fn *starlark.Builtin, args starlark.T
 	}
 	for _, name := range c.unsupported {
 		switch name {
-		case "compiler_input_flags", "compiler_output_flags", "archiver_flags", "user_compile_flags", "unfiltered_compile_flags":
+		case "compiler_input_flags", "compiler_output_flags", "archiver_flags", "user_compile_flags", "unfiltered_compile_flags", "strip_debug_symbols":
 			return nil, fmt.Errorf("the GCC toolchain unconditionally implies feature %q", name)
 		}
 		c.features &^= featureNames[name]
@@ -180,7 +180,7 @@ func (c *featureConfiguration) enabled(name string) bool {
 	case "pic", "supports_pic", "user_compile_flags", "unfiltered_compile_flags",
 		"compiler_input_flags", "compiler_output_flags", "dependency_file", "include_paths",
 		"preprocessor_defines", "supports_dynamic_linker", "archiver_flags", "archive_param_file",
-		"default_link_flags", "gcc_quoting_for_param_files", "sysroot", "includes":
+		"default_link_flags", "gcc_quoting_for_param_files", "sysroot", "includes", "strip_debug_symbols":
 		return true
 	}
 	return c.features&featureNames[name] != 0

@@ -280,6 +280,19 @@ func TestModernCC(t *testing.T) {
 	}
 	compareProducts(t, build(flags...), p.products(t, filepath.Join(dir, "fazel-bin")))
 	run(t, dir, "fazel-bin/"+main+".stripped")
+	// rules_cc checks implied features after configuring the local toolchain.
+	for _, command := range []*exec.Cmd{
+		exec.CommandContext(t.Context(), os.Getenv("BAZEL_9"), append(args, "--features=-strip_debug_symbols", "//:compiler")...),
+		exec.CommandContext(t.Context(), s.binary, "build", "--cache-dir="+local, "--repository_disable_download", "--features=-strip_debug_symbols", "//:compiler"),
+	} {
+		command.Dir = dir
+		if command.Path == os.Getenv("BAZEL_9") {
+			command.Dir = oracle
+		}
+		if log, err := command.CombinedOutput(); err == nil || !bytes.Contains(log, []byte("unconditionally implies feature 'strip_debug_symbols'")) {
+			t.Fatalf("expected a GCC strip feature conflict: %v %s", err, log)
+		}
+	}
 	editArchiveSource(t, filepath.Join(dir, "examples/my_c_archive/BUILD"), "linkstatic = 1", "linkstatic = 2")
 	cmd := exec.CommandContext(t.Context(), s.binary, "build", "--repository_disable_download", "--cache-dir="+local, "//examples/my_c_archive:main")
 	cmd.Dir = dir
@@ -374,28 +387,45 @@ def _impl(ctx):
         user_compile_flags=ctx.fragments.cpp.cxxopts)
     flags = cc_common.get_memory_inefficient_command_line(
         feature_configuration=config, action_name="c++-compile", variables=variables)
-    enabled = [name for name in ["default_compile_flags", "supports_start_end_lib", "opt", "pic", "random_seed", "treat_warnings_as_errors"]
+    enabled = [name for name in ["default_compile_flags", "supports_start_end_lib", "opt", "pic", "random_seed", "treat_warnings_as_errors", "strip_debug_symbols"]
                if cc_common.is_enabled(feature_configuration=config, feature_name=name)]
     out = ctx.actions.declare_file("flags.txt")
     ctx.actions.write(out, str([sorted(ctx.features), sorted(ctx.disabled_features), enabled, flags]))
     return [DefaultInfo(files=depset([out]))]
 flags = rule(implementation=_impl, fragments=["cpp"], toolchains=[CPP])`,
-		"init.cc": `extern int value; struct Init { Init() { value = 42; } } init;`,
-		"main.cc": `int value; int main() { return value != 42; }`,
+		"tools/esp32/testdata/BUILD": `load(":smoke.bzl", "smoke")
+package(features=["-strip_debug_symbols"])
+smoke(name="toolchain_smoke")
+smoke(name="override", features=["strip_debug_symbols"])
+cc_binary(name="local", srcs=["local.cc"])`,
+		"tools/esp32/testdata/smoke.bzl": `def _impl(ctx):
+    out = ctx.actions.declare_file(ctx.label.name + ".txt")
+    ctx.actions.write(out, str([sorted(ctx.features), sorted(ctx.disabled_features)]))
+    return [DefaultInfo(files=depset([out]))]
+smoke = rule(implementation=_impl)`,
+		"tools/esp32/testdata/local.cc": "int main() { return 0; }",
+		"init.cc":                       `extern int value; struct Init { Init() { value = 42; } } init;`,
+		"main.cc":                       `int value; int main() { return value != 42; }`,
 	}
 	local := t.TempDir()
 	for _, flags := range [][]string{nil, {"--features=-supports_start_end_lib", "--features=-default_compile_flags"}} {
 		dir, oracle := t.TempDir(), t.TempDir()
 		writeWorkspace(t, dir, files)
 		writeWorkspace(t, oracle, files)
-		args := append(flags, "-c", "opt", "--cxxopt=-DCLIENT=1", "//:archive", "//:group", "//:flags")
+		args := append(flags, "-c", "opt", "--cxxopt=-DCLIENT=1", "//:archive", "//:group", "//:flags",
+			"//tools/esp32/testdata:toolchain_smoke", "//tools/esp32/testdata:override")
 		root := s.bazel(t, oracle, append([]string{"--dynamic_mode=off"}, args...)...)
 		s.build(t, dir, local, args...)
-		p := project{name: "C++ features", count: 7}
+		p := project{name: "C++ features", count: 9}
 		bin := filepath.Join(dir, "fazel-bin")
 		compareProducts(t, p.products(t, root), p.products(t, bin))
 		for _, name := range []string{"archive", "group"} {
 			run(t, dir, filepath.Join(bin, name))
+		}
+		cmd := exec.CommandContext(t.Context(), s.binary, "build", "--cache-dir="+local, "//tools/esp32/testdata:local")
+		cmd.Dir = dir
+		if log, err := cmd.CombinedOutput(); err == nil || !bytes.Contains(log, []byte("unconditionally implies feature")) {
+			t.Fatalf("expected a local GCC feature conflict: %v %s", err, log)
 		}
 	}
 }

@@ -65,7 +65,9 @@ func (a *analyzer) gccConfiguration(fields, providers starlark.StringDict) error
 	paths.Freeze()
 	fields["_tool_paths"] = paths
 	fields["_abi"], fields["_abi_glibc_version"] = starlark.String("local"), starlark.String("local")
-	fields["_crosstool_top_path"] = starlark.String("external/" + a.repos.moduleRepo("rules_cc") + "+cc_configure_extension+local_config_cc")
+	pkg := "external/" + a.repos.moduleRepo("rules_cc") + "+cc_configure_extension+local_config_cc"
+	fields["_crosstool_top_path"] = starlark.String(pkg)
+	fields["_toolchain_label"] = labelValue{label{pkg, "cc-compiler-k8"}}
 	fields["_all_files_including_libc"] = fields["all_files"]
 	fields["_cpp_configuration"] = a.cppFragment()
 	fields["_is_tool_configuration"] = starlark.Bool(a.isExec())
