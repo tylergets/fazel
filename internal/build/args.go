@@ -368,10 +368,6 @@ func (act *action) addArguments(arguments *starlark.List) error {
 			act.Args = append(act.Args, chunk.Values...)
 			continue
 		}
-		if act.Run == nil {
-			// Preserve the plain run_shell environment.
-			act.Run = &runAction{DefaultEnv: true, Env: []string{"LC_ALL=C"}}
-		}
 		chunk.At = len(act.Args)
 		act.Run.Deferred = append(act.Run.Deferred, chunk)
 		maySpill = maySpill || chunk.Param != nil && !chunk.Param.Always

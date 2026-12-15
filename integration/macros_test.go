@@ -206,7 +206,10 @@ func TestRunAction(t *testing.T) {
 		"WORKSPACE": "",
 		"pkg/BUILD": `load(":bundle.bzl", "bundle")
 bundle(name="bundle", srcs=["b", "a"], tool="write.py", prefix="prefix", out="result")`,
-		"pkg/bundle.bzl": `def _describe(src):
+		"pkg/bundle.bzl": `def _resources(os, inputs):
+    return {"cpu": 1}
+
+def _describe(src):
     if src.basename == "a":
         return None
     return [src.path, src.basename]
@@ -228,6 +231,24 @@ def _impl(ctx):
         arguments = [args, "literal $HOME *", ""],
         env = {"NOTE": "quoted value"},
     )
+    reports = [ctx.outputs.out]
+    for name, default, override in [("empty", False, False), ("default", True, False), ("override", True, True)]:
+        out = ctx.actions.declare_file(name + ".txt")
+        env = {"NOTE": "shell = value"}
+        if override:
+            env["PATH"] = "/override"
+        ctx.actions.run_shell(
+            outputs = [out],
+            tools = [ctx.file.prefix],
+            arguments = [out.path],
+            command = 'echo "$NOTE:$PATH:${LC_ALL:-unset}" > "$1"',
+            env = env,
+            use_default_shell_env = default,
+            resource_set = _resources,
+        )
+        env["NOTE"] = "later"
+        reports.append(out)
+    return [DefaultInfo(files = depset(reports))]
 
 bundle = rule(implementation=_impl, attrs={
     "srcs": attr.label_list(allow_files=True),
@@ -259,7 +280,7 @@ Path(out).write_text(repr([os.getenv("PATH"), os.environ["NOTE"], mapped, litera
 		for _, strategy := range []string{"isolated", "local"} {
 			dir := checkout()
 			st := s.build(t, dir, cache, "--spawn_strategy="+strategy, "//pkg:bundle")
-			if st.Executed != 1 {
+			if st.Executed != 4 {
 				t.Fatalf("stale action for tool input %q: %+v", prefix, st)
 			}
 			compare(t, want, dir, "pkg")
@@ -356,6 +377,7 @@ bundle(name="bundle", src="version")`,
     report = a.declare_file("result.txt")
     a.run_shell(
         inputs = [tree], outputs = [report], use_default_shell_env = True,
+        env = {"NOTE": "deferred shell"},
         arguments = [
             report.path, small, shell.use_param_file("@%s", use_always = True),
             "between", paths.use_param_file("--file=%s", use_always = True),
@@ -363,13 +385,14 @@ bundle(name="bundle", src="version")`,
         ],
         command = """set -eu
 out=$1; shift
+echo "$NOTE" > "$out"
 for arg; do
     echo "<$arg>"
     case "$arg" in
         @*) cat "${arg#@}" ;;
         --file=*) cat "${arg#--file=}" ;;
     esac
-done > "$out"
+done >> "$out"
 """,
     )
     return [DefaultInfo(files=depset([report, listing, quoted]))]

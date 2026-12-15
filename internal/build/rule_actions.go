@@ -378,11 +378,13 @@ func (s *ruleActions) runShell(_ *starlark.Thread, _ *starlark.Builtin, args sta
 	var command, progress, group string
 	mnemonic := "Action"
 	var toolchain labelText
-	var useEnv bool
-	var requirements *starlark.Dict
+	var env, requirements *starlark.Dict
+	var resourceSet starlark.Callable
+	run := new(runAction)
 	if err := starlark.UnpackArgs("run_shell", args, kwargs, "outputs", &outputs, "command", &command,
-		"inputs?", &inputs, "arguments?", &arguments, "progress_message?", &progress, "use_default_shell_env?", &useEnv,
-		"tools?", &tools, "mnemonic?", &mnemonic, "execution_requirements??", &requirements, "toolchain??", &toolchain, "exec_group??", &group); err != nil {
+		"inputs?", &inputs, "arguments?", &arguments, "progress_message??", &progress, "use_default_shell_env?", &run.DefaultEnv,
+		"tools?", &tools, "mnemonic??", &mnemonic, "execution_requirements??", &requirements, "toolchain??", &toolchain,
+		"exec_group??", &group, "env??", &env, "resource_set??", &resourceSet); err != nil {
 		return nil, err
 	}
 	if err := s.checkExecGroup(group); err != nil {
@@ -398,14 +400,11 @@ func (s *ruleActions) runShell(_ *starlark.Thread, _ *starlark.Builtin, args sta
 	}
 	// Unlike genrule, run_shell uses plain bash -c. When passing arguments
 	// the empty $0 keeps the first argument at $1.
-	act := action{Inputs: names, Args: []string{"bash", "-c", command}, mnemonic: mnemonic, shellEnv: useEnv}
-	if err := act.requirements(requirements); err != nil {
+	act := action{Inputs: names, Args: []string{"bash", "-c", command}, mnemonic: mnemonic, Run: run}
+	if err := act.configureRun(env, requirements); err != nil {
 		return nil, err
 	}
 	if tools.Truth() {
-		// The pinned shell supplies the tool PATH even with an empty
-		// action environment. Adding tools must not change shell lookup.
-		act.Run = &runAction{DefaultEnv: true}
 		if err := s.addTools(&act, tools); err != nil {
 			return nil, err
 		}
@@ -420,7 +419,16 @@ func (s *ruleActions) runShell(_ *starlark.Thread, _ *starlark.Builtin, args sta
 	return starlark.None, s.register(&act, outputs, progress)
 }
 
-func (act *action) requirements(req *starlark.Dict) error {
+// Both run and run_shell snapshot their environment during analysis. Keep
+// the sorted entries and the default PATH request in the action cache key.
+func (act *action) configureRun(env, req *starlark.Dict) error {
+	if env != nil && env.Len() != 0 {
+		entries, err := environmentEntries(env)
+		if err != nil {
+			return err
+		}
+		act.Run.Env = entries
+	}
 	if req == nil {
 		return nil
 	}
@@ -511,15 +519,8 @@ func (s *ruleActions) run(_ *starlark.Thread, _ *starlark.Builtin, args starlark
 	if unusedInputs != nil {
 		return nil, fmt.Errorf("unused_inputs_list is unsupported")
 	}
-	if err := act.requirements(requirements); err != nil {
+	if err := act.configureRun(env, requirements); err != nil {
 		return nil, err
-	}
-	if env != nil {
-		entries, err := environmentEntries(env)
-		if err != nil {
-			return nil, err
-		}
-		act.Run.Env = entries
 	}
 	files, err := sequence(inputs)
 	if err != nil {

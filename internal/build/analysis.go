@@ -77,7 +77,6 @@ type action struct {
 	NoRemote        bool            `json:",omitempty"`
 	NoSandbox       bool            `json:",omitempty"`
 	emitted         bool            // only on deferred actions during analysis
-	shellEnv        bool            // run_shell's requested environment for action sharing
 	mnemonic        string          // action sharing during analysis, not part of the execution key
 	Args            []string        `json:",omitempty"`
 	Depfile         string          `json:",omitempty"`
@@ -563,7 +562,7 @@ func analyze(targets []string, store cache.Store, stats *Stats, opts Options) (g
 	if err != nil {
 		return graph{}, err
 	}
-	keyParts := []string{"graph-v120", runtime.GOOS, runtime.GOARCH, version, opts.Mode, opts.Command, os.Getenv("FAZEL_SCRIPT_SHELL"), ignoreDigest}
+	keyParts := []string{"graph-v121", runtime.GOOS, runtime.GOARCH, version, opts.Mode, opts.Command, os.Getenv("FAZEL_SCRIPT_SHELL"), ignoreDigest}
 	// Worktrees often build identical labels with different SDK versions.
 	// Keep their analysis records side by side rather than overwriting the
 	// last graph whenever a checkout changes the root module.

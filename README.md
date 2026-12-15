@@ -1115,6 +1115,10 @@ With this file in `docs/BUILD`, `fazel build //docs:manual` writes
 | `filegroup`, multi-output `genrule`, `tools`, `cmd_bash`, `$(location)`, `$(execpath)`, `$(rootpath)`, `$(rlocationpath)` | Windows command variants |
 | Shell rules, `test_suite`, `package_group` package patterns, cross-package `config_setting`, `select` and the default Linux exec transition | Nested package groups and other language rulesets |
 
+`ctx.actions.run` and `ctx.actions.run_shell` start with an empty environment.
+`use_default_shell_env = True` adds the configured tool `PATH`. Explicit
+`env` entries override defaults and participate in the action cache key.
+
 `test` runs tests and their shards concurrently up to `--jobs`. Each has
 its own runfiles and temporary directory. Fazel prints buffered logs in
 target and shard order, including failures. With `shard_count` from 2 to
