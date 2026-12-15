@@ -536,102 +536,125 @@ func (a *analyzer) toolchainPackages(pkg string) ([]string, error) {
 	return packages, nil
 }
 
+// Wildcard registrations can declare hundreds of types in one package.
+// Index the prefix already visited in this configuration. Stop at the first
+// match: later entries may refer to repositories we never need to load.
+type registrationIndex struct {
+	pending []string
+	byType  map[label][]*rule
+}
+
+func (a *analyzer) registrationType(pkg string, r *rule) (label, error) {
+	typ, err := a.parseLabel(pkg, r.toolchainType)
+	if err != nil || !a.targetCompatible(pkg, r.targetConstraints) {
+		return label{}, err
+	}
+	for _, constraint := range r.execConstraints {
+		if platformMatches(constraint) {
+			continue
+		}
+		dep, err := a.parseLabelMode(pkg, constraint, true)
+		if err != nil {
+			return label{}, err
+		}
+		dep, err = a.followAliases(dep)
+		if err != nil || !hostHas(constraintLabel(dep)) {
+			return label{}, err
+		}
+	}
+	return a.followAliases(typ)
+}
+
 func (a *analyzer) registeredPackage(l label, text string, want label, recursive bool) (*resolvedToolchain, error) {
 	f, err := a.load(l.pkg)
 	if err != nil {
 		return nil, err
 	}
-	names := []string{l.name}
-	if recursive || l.name == "all" && f.rules[l.name] == nil {
-		names = nil
-		for name, rule := range f.rules {
-			if rule.kind == "toolchain" && name == rule.name {
-				names = append(names, name)
-			}
-		}
-		slices.Sort(names)
-	}
-candidate:
-	for _, name := range names {
-		l.name = name
-		rule := f.rules[name]
-		if rule == nil || rule.kind != "toolchain" {
+	if !recursive && (l.name != "all" || f.rules[l.name] != nil) {
+		r := f.rules[l.name]
+		if r == nil || r.kind != "toolchain" {
 			return nil, fmt.Errorf("%s is not a registered toolchain target", text)
 		}
-		typ, err := a.parseLabel(l.pkg, rule.toolchainType)
-		if err != nil {
+		typ, err := a.registrationType(l.pkg, r)
+		if err != nil || typ != want {
 			return nil, err
 		}
-		if !a.targetCompatible(l.pkg, rule.targetConstraints) {
-			continue
-		}
-		for _, constraint := range rule.execConstraints {
-			if platformMatches(constraint) {
-				continue
-			}
-			dep, err := a.parseLabelMode(l.pkg, constraint, true)
-			if err != nil {
-				return nil, err
-			}
-			dep, err = a.followAliases(dep)
-			if err != nil {
-				return nil, err
-			}
-			if !hostHas(constraintLabel(dep)) {
-				continue candidate
-			}
-		}
-		if typ != want {
-			typ, err = a.followAliases(typ)
-			if err != nil {
-				return nil, err
-			}
-		}
-		if typ != want {
-			continue
-		}
-		for _, text := range rule.targetSettings {
-			setting, err := a.parseLabel(l.pkg, text)
-			if err != nil {
-				return nil, err
-			}
-			p := loader{a: a, pkg: l.pkg, conditions: f.conditions, rules: f.rules, configured: true}
-			matches, err := p.condition(setting)
-			if err != nil {
-				return nil, err
-			}
-			if !matches {
-				continue candidate
-			}
-		}
-		impl, err := a.parseLabel(l.pkg, rule.actual)
-		if err != nil {
-			return nil, err
-		}
-		// The registration's toolchain attribute is a NODEP_LABEL. Selection
-		// can reach a private implementation in another package or repo;
-		// normal visibility still applies to its own dependencies.
-		t, err := a.resolve(impl, impl.pkg)
-		if err != nil {
-			// An unavailable C++ implementation cannot provide a compiler
-			// for optional consumers (e.g. rules_go's cgo probe). Preserve
-			// the selected registration and error for mandatory consumers.
-			// Never mask errors inside a supported rule or pick host GCC
-			// instead of the explicitly registered toolchain.
-			var unsupported unsupportedDeclaration
-			if want == cppToolchainType && errors.As(err, &unsupported) &&
-				a.files[impl.pkg] != nil && a.files[impl.pkg].rules[impl.name] == unsupported.rule {
-				return &resolvedToolchain{impl: impl, info: starlark.None, unavailable: err}, nil
-			}
-			return nil, err
-		}
-		info := t.providers[toolchainInfo.key]
-		if info == nil {
-			return nil, fmt.Errorf("%s does not provide ToolchainInfo", text)
-		}
-		return &resolvedToolchain{info: info, impl: impl, target: t}, nil
+		return a.selectRegistration(l.pkg, f, r, want)
 	}
-	return nil, nil
+	index := f.toolchains
+	if index == nil {
+		index = &registrationIndex{byType: make(map[label][]*rule)}
+		for name, r := range f.rules {
+			if r.kind == "toolchain" && name == r.name {
+				index.pending = append(index.pending, name)
+			}
+		}
+		slices.Sort(index.pending)
+		f.toolchains = index
+	}
+	for i := 0; ; i++ {
+		for i >= len(index.byType[want]) {
+			if len(index.pending) == 0 {
+				return nil, nil
+			}
+			r := f.rules[index.pending[0]]
+			typ, err := a.registrationType(l.pkg, r)
+			if err != nil {
+				return nil, err
+			}
+			index.pending = index.pending[1:]
+			if typ != (label{}) {
+				index.byType[typ] = append(index.byType[typ], r)
+			}
+		}
+		selected, err := a.selectRegistration(l.pkg, f, index.byType[want][i], want)
+		if err != nil || selected != nil {
+			return selected, err
+		}
+	}
+}
+
+func (a *analyzer) selectRegistration(pkg string, f *packageFile, rule *rule, want label) (*resolvedToolchain, error) {
+	for _, text := range rule.targetSettings {
+		setting, err := a.parseLabel(pkg, text)
+		if err != nil {
+			return nil, err
+		}
+		p := loader{a: a, pkg: pkg, conditions: f.conditions, rules: f.rules, configured: true}
+		matches, err := p.condition(setting)
+		if err != nil {
+			return nil, err
+		}
+		if !matches {
+			return nil, nil
+		}
+	}
+	impl, err := a.parseLabel(pkg, rule.actual)
+	if err != nil {
+		return nil, err
+	}
+	// The registration's toolchain attribute is a NODEP_LABEL. Selection
+	// can reach a private implementation in another package or repo;
+	// normal visibility still applies to its own dependencies.
+	t, err := a.resolve(impl, impl.pkg)
+	if err != nil {
+		// An unavailable C++ implementation cannot provide a compiler
+		// for optional consumers (e.g. rules_go's cgo probe). Preserve
+		// the selected registration and error for mandatory consumers.
+		// Never mask errors inside a supported rule or pick host GCC
+		// instead of the explicitly registered toolchain.
+		var unsupported unsupportedDeclaration
+		if want == cppToolchainType && errors.As(err, &unsupported) &&
+			a.files[impl.pkg] != nil && a.files[impl.pkg].rules[impl.name] == unsupported.rule {
+			return &resolvedToolchain{impl: impl, info: starlark.None, unavailable: err}, nil
+		}
+		return nil, err
+	}
+	info := t.providers[toolchainInfo.key]
+	if info == nil {
+		return nil, fmt.Errorf("%s does not provide ToolchainInfo", impl)
+	}
+	return &resolvedToolchain{info: info, impl: impl, target: t}, nil
 }
 
 func compatible(constraints []string) bool {

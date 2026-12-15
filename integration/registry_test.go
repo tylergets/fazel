@@ -960,6 +960,78 @@ func TestGofumpt(t *testing.T) {
 	}
 }
 
+// Stress one upstream :all registration with many distinct types, keeping
+// the payload constant so reanalysis doesn't benchmark 256 downloads.
+func BenchmarkMultitoolRegistrations(b *testing.B) {
+	s := setup(b)
+	b.Setenv("USE_BAZEL_VERSION", "9.3.3")
+	lintWorkspace(b)
+	const count = 256
+	const tool = `{"binaries":[{"kind":"file","os":"linux","cpu":"x86_64",
+ "url":"https://github.com/kormide/diffutils-prebuilt/releases/download/3.12/cmp_linux_amd64",
+ "sha256":"a9758cc4647738ffde132df194bc29e2a99cf8b62b80c01ae267a9eb17dc330b"}]}`
+	lock := make(map[string]json.RawMessage)
+	for i := range count {
+		lock[fmt.Sprintf("cmp%d", i)] = json.RawMessage(tool)
+	}
+	data, err := json.Marshal(lock)
+	if err != nil {
+		b.Fatal(err)
+	}
+	build := fmt.Sprintf(`exports_files(["multitool.lock.json", "bash.patch"])
+filegroup(name="tools", srcs=["@project_tools//tools/cmp%%d" %% i for i in range(%d)])
+`, count)
+	checkout := func() string {
+		dir := lintProject.checkout(b)
+		writeWorkspace(b, dir, map[string]string{"BUILD": build, "multitool.lock.json": string(data)})
+		return dir
+	}
+	ref := checkout()
+	const target = "//:tools"
+	run(b, ref, os.Getenv("BAZEL_9"), bazel9Args(b.TempDir(), "build", "--jobs=8", target)...)
+	bin, err := filepath.EvalSymlinks(filepath.Join(ref, "bazel-bin"))
+	if err != nil {
+		b.Fatal(err)
+	}
+	want := lintProject.scanWithRepositories(b, bin, ref, filepath.Join(bin, "../../../../../external"))
+	if len(want) != count {
+		b.Fatalf("Bazel produced %d tools, want %d", len(want), count)
+	}
+	args := []string{"--jobs=8", "--repository_disable_download", target}
+	type client struct{ dir, disk, name string }
+	clients := map[string]client{}
+	for _, binary := range []string{s.binary, os.Getenv("FAZEL_BENCHMARK_BASELINE")} {
+		if binary == "" {
+			continue
+		}
+		c := client{checkout(), b.TempDir(), "fazel"}
+		if binary != s.binary {
+			c.name = "baseline"
+		}
+		clients[binary] = c
+		suite{binary: binary}.build(b, c.dir, c.disk, args...)
+	}
+	samples := buildSamples{}
+	benchmarkAnalysis(b, s, func(tool suite, i int) int64 {
+		c := clients[tool.binary]
+		writeWorkspace(b, c.dir, map[string]string{"BUILD": build + fmt.Sprintf("# edit %d\n", i)})
+		start := time.Now()
+		st := tool.build(b, c.dir, c.disk, args...)
+		wall := time.Since(start)
+		if st.Hit || st.Restored != count || st.Executed != 0 {
+			b.Fatalf("expected reanalysis and %d tool links: %+v", count, st)
+		}
+		got := lintProject.scanWithRepositories(b, filepath.Join(c.dir, "fazel-bin"), c.dir, filepath.Join(c.disk, "repositories"))
+		if len(got) != count {
+			b.Fatalf("got %d tools, want %d", len(got), count)
+		}
+		compareProducts(b, want, got)
+		samples.record(b, c.name, wall, st, len(want))
+		return st.Analysis
+	})
+	samples.report(b)
+}
+
 // The hub generates a toolchain per platform and wraps the selected
 // executable to run in BUILD_WORKSPACE_DIRECTORY.
 func TestMultitool(t *testing.T) {

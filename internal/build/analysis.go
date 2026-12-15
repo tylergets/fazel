@@ -128,6 +128,7 @@ type packageFile struct {
 	name, digest string
 	data         []byte
 	rules        map[string]*rule
+	toolchains   *registrationIndex
 }
 
 type target struct {
