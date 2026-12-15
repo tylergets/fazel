@@ -201,7 +201,7 @@ bazel_dep(name = "platforms", version = "1.1.0", repo_name = "host_constraints")
 bazel_dep(name = "rules_go", version = "0.65.0", repo_name = "io_bazel_rules_go")
 bazel_dep(name = "rules_cc", version = "0.2.30")
 bazel_dep(name = "rules_shell", version = "0.10.0")
-register_toolchains("//:local", "//:arm", "//:intel")`,
+register_toolchains("//:local", "//:all")`,
 			"types.bzl": `def _impl(ctx):
     return [platform_common.ToolchainInfo(which = ctx.label.name)]
 impl = rule(implementation = _impl)
@@ -217,11 +217,14 @@ toolchain_type(name = "kind")
 impl(name = "host")
 impl(name = "cross_arm")
 impl(name = "cross_intel")
+constraint_setting(name = "runtime", default_constraint_value = ":standard")
+constraint_value(name = "standard", constraint_setting = ":runtime")
 toolchain(name = "local", toolchain_type = ":kind", toolchain = ":host", use_target_platform_constraints = True)
 toolchain(name = "arm", toolchain_type = ":kind", toolchain = ":cross_arm",
-          exec_compatible_with = ["@host_constraints//cpu:x86_64"], target_compatible_with = ["@host_constraints//cpu:aarch64"])
+          exec_compatible_with = ["@io_bazel_rules_go//go/toolchain:amd64"], target_compatible_with = ["@io_bazel_rules_go//go/toolchain:arm64", ":standard"])
 toolchain(name = "intel", toolchain_type = ":kind", toolchain = ":cross_intel",
-          exec_compatible_with = ["@host_constraints//cpu:x86_64"], target_compatible_with = ["@host_constraints//cpu:x86_64"])
+          exec_compatible_with = ["@host_constraints//cpu:x86_64"], target_compatible_with = ["@io_bazel_rules_go//go/toolchain:amd64"])
+toolchain(name = "zz_fallback", toolchain_type = ":kind", toolchain = ":host")
 report(name = "generate", target_compatible_with = [":selected_cpu"], goarch = select({
     "@io_bazel_rules_go//go/platform:linux_amd64": "amd64",
     "@io_bazel_rules_go//go/platform:linux_arm64": "arm64",

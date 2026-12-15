@@ -1212,8 +1212,10 @@ After a successful build, `fazel-bin` points to the requested configuration.
 Switching modes keeps the other modes' outputs available for reuse.
 `TestGoPlatformToolchains` compares toolchain
 selection, `BINDIR` and `TARGET_CPU` for the host and the `rules_go`
-`linux_amd64` and `linux_arm64` platforms against Bazel 9. The C++ toolchain
-only targets Linux x86-64.
+`linux_amd64` and `linux_arm64` platforms against Bazel 9. Registrations
+can use `rules_go` CPU aliases in both execution and target constraints.
+Target constraints also respect `constraint_setting` defaults. The C++
+toolchain only targets Linux x86-64.
 
 `ctx.actions.run` passes arguments directly to the executable. Tool runfiles
 participate in the action cache key and are staged on a cache miss. Both

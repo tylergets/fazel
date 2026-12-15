@@ -546,8 +546,17 @@ type registrationIndex struct {
 
 func (a *analyzer) registrationType(pkg string, r *rule) (label, error) {
 	typ, err := a.parseLabel(pkg, r.toolchainType)
-	if err != nil || !a.targetCompatible(pkg, r.targetConstraints) {
+	if err != nil {
 		return label{}, err
+	}
+	if len(r.targetConstraints) != 0 {
+		// rules_go registers CPU aliases. Resolve them against the target
+		// platform just as for an ordinary rule, including setting defaults.
+		f := a.files[pkg]
+		p := loader{a: a, pkg: pkg, conditions: f.conditions, rules: f.rules, configured: true}
+		if match, err := p.matchConstraints(r.targetConstraints); err != nil || !match {
+			return label{}, err
+		}
 	}
 	for _, constraint := range r.execConstraints {
 		if platformMatches(constraint) {
