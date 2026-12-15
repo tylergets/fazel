@@ -1341,8 +1341,9 @@ graph before extraction and reapplies the repository's overlays and patches.
 Missing or corrupt snapshots fall back to the pinned archive. This trades
 cache space and network traffic for faster decompression on fast links.
 
-Repository rules can write top-level files before extracting an archive into
-a separate directory. After extraction, `repository_ctx.execute` runs in a
+Repository rules can write files before extracting an archive into a
+separate directory. For example, `data/name` and the extraction directory
+`data/sdk` can share a parent. After extraction, `repository_ctx.execute` runs in a
 private tree. Commands can add files and directories. Fazel rejects changes
 to existing files and records the additions so fresh workers can reconstruct
 the repository without rerunning the command. Files of 1 MiB or more, such

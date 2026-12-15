@@ -1544,17 +1544,20 @@ archive(name="assets", url="https://example.invalid/sample.tar", sha256="%x",
         build_file="//patches:assets.BUILD", patches=["//patches:first.diff", "//patches:second.diff"],
         patch_args=["-p0", "-p1"], patch_cmds=["echo post >> data"])
 generate = use_repo_rule("//:local.bzl", "generate")
-generate(name="first")
+generate(name="first", digest="%x")
 generate(name="second")
 unpack = use_repo_rule("//:local.bzl", "unpack")
-unpack(name="nested", digest="%x")`, sum, sum),
+unpack(name="nested", digest="%x")`, sum, sum, sum),
 			"local.bzl": `def _generate(ctx):
     ctx.file("BUILD", 'exports_files(["name"])')
     ctx.file("data/name", ctx.name + "\n")
+    if ctx.attr.digest:
+        ctx.download_and_extract("https://example.invalid/sample.tar", output="data/sdk", sha256=ctx.attr.digest)
+        ctx.file("data/name", ctx.read("data/name") + ctx.read("data/sdk/data"))
     ctx.symlink(ctx.path(".").get_child("data/name"), "name")
-    if ctx.read("name") != ctx.name + "\n":
+    if ctx.read("name") != ctx.name + "\n" + ("from archive\n" if ctx.attr.digest else ""):
         fail("missing name")
-generate = repository_rule(implementation=_generate)
+generate = repository_rule(implementation=_generate, attrs={"digest": attr.string()})
 
 def _unpack(ctx):
     result = ctx.download_and_extract(
@@ -1632,6 +1635,15 @@ cat $(SRCS) >> $@
 	got, err = os.ReadFile(filepath.Join(dir, "fazel-bin/result"))
 	if err != nil || st.Hit || !bytes.HasSuffix(got, []byte("edited from archive\n")) {
 		t.Fatalf("template edit: %+v: %q: %v", st, got, err)
+	}
+	for _, output := range []string{"data", "data/name/sdk"} {
+		dir := checkout()
+		editArchiveSource(t, filepath.Join(dir, "local.bzl"), `output="data/sdk"`, fmt.Sprintf("output=%q", output))
+		cmd := exec.CommandContext(t.Context(), s.binary, "build", "--cache-dir="+local, "//:read")
+		cmd.Dir = dir
+		if log, err := cmd.CombinedOutput(); err == nil || !bytes.Contains(log, []byte(`overlaps repository file "data/name"`)) {
+			t.Fatalf("overlapping archive %s: %v %s", output, err, log)
+		}
 	}
 }
 

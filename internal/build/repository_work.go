@@ -197,11 +197,13 @@ func (w *repoWork) downloadAndExtract(_ *starlark.Thread, fn *starlark.Builtin, 
 		}
 		w.closeRoot()
 	}
-	if len(w.files) != 0 && (len(w.dirs) != 0 || len(w.downloads) != 0) {
-		return nil, fmt.Errorf("download_and_extract requires an archive-backed repository")
-	}
-	for name := range w.files {
-		if output == "" || strings.HasPrefix(output+"/", name+"/") {
+	// Buffered files can share a parent with the extraction directory,
+	// but cannot be inside it or block creation of one of its parents.
+	for name, file := range w.files {
+		if file.Download != nil {
+			return nil, fmt.Errorf("download_and_extract requires an archive-backed repository")
+		}
+		if output == "" || strings.HasPrefix(output+"/", name+"/") || strings.HasPrefix(name, output+"/") {
 			return nil, fmt.Errorf("extraction path %q overlaps repository file %q", output, name)
 		}
 	}
