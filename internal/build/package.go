@@ -24,19 +24,36 @@ type label struct{ pkg, name string }
 func (l label) String() string { return "//" + l.pkg + ":" + l.name }
 
 var simpleName = regexp.MustCompile(`^[a-zA-Z0-9_./+~-]+$`)
-var scopedPath = regexp.MustCompile(`^[a-zA-Z0-9_./+~@-]+$`)
-var targetName = regexp.MustCompile(`^[a-zA-Z0-9_./+~@ -]+$`)
+
+// Large toolchain hubs validate the same label alphabet thousands of times
+// per configuration. Leave path component validation to fs.ValidPath.
+var labelBytes = func() [256]bool {
+	var allowed [256]bool
+	for _, c := range "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_./+~@-" {
+		allowed[c] = true
+	}
+	return allowed
+}()
+
+func validLabelPath(name string, allowSpace bool) bool {
+	for i := 0; i < len(name); i++ {
+		if !labelBytes[name[i]] && !(allowSpace && name[i] == ' ') {
+			return false
+		}
+	}
+	return name != "." && fs.ValidPath(name)
+}
 
 func validPath(name string) bool {
 	// Scoped npm packages use @ inside a path, after the repository
 	// qualifier (if any) has already been separated from a label.
-	return fs.ValidPath(name) && name != "." && scopedPath.MatchString(name)
+	return validLabelPath(name, false)
 }
 
 // A target (including a globbed source) can contain spaces even though a
 // repository qualifier cannot.
 func validTargetName(name string) bool {
-	return fs.ValidPath(name) && name != "." && targetName.MatchString(name)
+	return validLabelPath(name, true)
 }
 
 func parseLabel(pkg, text string) (label, error) {
