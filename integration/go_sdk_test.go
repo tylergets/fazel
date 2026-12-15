@@ -519,16 +519,7 @@ func TestGoSDKDownload(t *testing.T) {
 			http.NotFound(w, r)
 		}
 	}))
-	defer origin.Close()
-	transport := origin.Client().Transport.(*http.Transport).Clone()
-	transport.TLSClientConfig.ServerName = "example.com"
-	transport.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
-		return new(net.Dialer).DialContext(ctx, network, origin.Listener.Addr().String())
-	}
-	defer transport.CloseIdleConnections()
-	prev := http.DefaultTransport
-	http.DefaultTransport = transport
-	defer func() { http.DefaultTransport = prev }()
+	useGoOrigin(t, origin)
 
 	writeWorkspace(t, dir, map[string]string{
 		"MODULE.bazel": "module(name=\"demo\")\n" + goSDKModule + `bazel_dep(name="bazel_skylib", version="1.9.2")
@@ -571,6 +562,94 @@ genrule(name="version", srcs=[WASM], outs=["version.txt"],
 			t.Fatalf("version=%q: %q (%v), %d index and %d SDK requests", version, got, err, indexes.Load(), requests.Load())
 		}
 	}
+}
+
+func useGoOrigin(t *testing.T, origin *httptest.Server) {
+	t.Helper()
+	t.Cleanup(origin.Close)
+	transport := origin.Client().Transport.(*http.Transport).Clone()
+	transport.TLSClientConfig.ServerName = "example.com"
+	transport.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		return new(net.Dialer).DialContext(ctx, network, origin.Listener.Addr().String())
+	}
+	t.Cleanup(transport.CloseIdleConnections)
+	prev := http.DefaultTransport
+	http.DefaultTransport = transport
+	t.Cleanup(func() { http.DefaultTransport = prev })
+}
+
+// Gazelle uses asynchronous, optional downloads. A failed request leaves
+// go list to retry, but successful ones must permit a shared analysis hit.
+func TestGazelleGoProxy(t *testing.T) {
+	t.Setenv("USE_BAZEL_VERSION", "9.3.3")
+	dir := t.TempDir()
+	const file = "github.com/google/uuid/@v/v1.6.0.mod"
+	mod, err := os.ReadFile(filepath.Join(strings.TrimPrefix(os.Getenv("GO_MODULE_PROXY"), "file://"), file))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var requests atomic.Int32
+	useGoOrigin(t, httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Host != "proxy.golang.org" || r.URL.RequestURI() != "/"+file {
+			t.Errorf("unexpected request: %s%s", r.Host, r.URL)
+			http.NotFound(w, r)
+			return
+		}
+		if requests.Add(1) == 1 {
+			fmt.Fprint(w, "<html>proxy error</html>")
+			return
+		}
+		w.Write(mod)
+	})))
+	writeWorkspace(t, dir, map[string]string{
+		"MODULE.bazel": `module(name="demo")
+bazel_dep(name="gazelle", version="0.55.0")
+ext = use_extension("//:proxy.bzl", "ext")
+use_repo(ext, "report")`,
+		"BUILD": `genrule(name="copy", srcs=["@report//:result"], outs=["out"], cmd="cat $< > $@")`,
+		"pin":   "",
+		"proxy.bzl": `load("@gazelle//internal/bzlmod:goproxy.bzl", "download_mod_files", "required_mod_file")
+
+def _repo(ctx):
+    ctx.file("BUILD", 'exports_files(["result"])')
+    ctx.file("result", ctx.attr.data)
+report = repository_rule(implementation=_repo, attrs={"data":attr.string()})
+
+def _impl(ctx):
+    mod = required_mod_file("github.com/google/uuid", "v1.6.0")
+    pin = ctx.read(Label("//:pin"), watch="yes")
+    env = {"GOPROXY": "https://proxy.golang.org,direct", "GONOPROXY": ""}
+    root, sums = download_mod_files(ctx, env, {mod: pin or None})
+    path = root.get_child(mod.importpath, "@v", mod.version + ".mod")
+    data = ctx.read(path, watch="no") if path.exists else "fallback"
+    report(name="report", data=sums.get(mod, pin) + ":" + data)
+ext = module_extension(implementation=_impl)`,
+	})
+	t.Chdir(dir)
+	store := cache.Store{Dir: t.TempDir()}
+	opts := build.Options{Command: "build", Strategy: "local", Cleanup: "immediate", Mode: "fastbuild", Jobs: 2}
+	check := func(want string, hit bool, count int32) {
+		t.Helper()
+		st, err := build.Run([]string{"//:copy"}, store, opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if data, err := os.ReadFile("fazel-bin/out"); err != nil || string(data) != want || st.AnalysisHit != hit || requests.Load() != count {
+			t.Fatalf("want %q hit=%t, got %q %v %+v requests=%d", want, hit, data, err, st, requests.Load())
+		}
+	}
+	pin := cache.Digest(mod)
+	want := pin + ":" + string(mod)
+	check(":fallback", false, 1)
+	check(want, false, 2)
+	check(want, true, 2)
+	opts.DisableDownloads = true
+	writeWorkspace(t, dir, map[string]string{"pin": pin})
+	check(want, false, 2)
+	check(want, true, 2)
+	bad := strings.Repeat("0", 64)
+	writeWorkspace(t, dir, map[string]string{"pin": bad})
+	check(bad+":fallback", false, 2)
 }
 
 const uuidSum = "github.com/google/uuid v1.6.0 h1:NIvaJDMOsjHA8n1jAhLSgzrAzy1Hgr+hNrb57e+94F0=\n"

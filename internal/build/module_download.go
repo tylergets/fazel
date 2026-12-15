@@ -1,6 +1,7 @@
 package build
 
 import (
+	"bytes"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -48,6 +49,29 @@ func validateTofuChecksums(version string, data []byte) error {
 
 const goReleaseIndex = "https://go.dev/dl/?mode=json&include=all"
 
+// Gazelle prefetches versioned go.mod files before running go list -m.
+// Restrict implicit fetches to the public proxy and its escaped module
+// paths. Never put a private GOPROXY URL or credentials into the graph.
+const goProxy = "https://proxy.golang.org/"
+
+var goModPath = regexp.MustCompile(`^[a-z0-9][a-z0-9.-]*\.[a-z0-9-]+/([a-z0-9._!~+-]+/)*@v/v[0-9]+\.[0-9]+\.[0-9]+[a-z0-9!._+-]*\.mod$`)
+var moduleDirective = regexp.MustCompile(`(?m)^[ \t]*module[ \t]+[^ \t\r\n]+`)
+
+func goModURL(raw string) bool {
+	name, ok := strings.CutPrefix(raw, goProxy)
+	return ok && goModPath.MatchString(name) && path.Clean(name) == name
+}
+
+func checkGoMod(raw string, data []byte, digest string) error {
+	if bytes.IndexByte(data, 0) >= 0 || !moduleDirective.Match(data) {
+		return fmt.Errorf("invalid go.mod metadata: %s", raw)
+	}
+	if digest != "" && !strings.EqualFold(cache.Digest(data), digest) {
+		return fmt.Errorf("SHA-256 mismatch for %s", raw)
+	}
+	return nil
+}
+
 var errOfflineMetadata = errors.New("repository downloads disabled")
 
 func (c repositoryCache) localMetadata(raw string) ([]byte, error) {
@@ -89,7 +113,7 @@ func (c repositoryCache) matchMetadata(inputs map[string]string) bool {
 	}
 	return parallelInputs(len(missing), min(c.jobs, 8), func(i int) error {
 		raw := missing[i]
-		data, err := c.moduleMetadata(raw)
+		data, err := c.moduleMetadata(raw, inputs[raw])
 		if err != nil {
 			return err
 		}
@@ -100,14 +124,18 @@ func (c repositoryCache) matchMetadata(inputs map[string]string) bool {
 	}) == nil
 }
 
-func (c repositoryCache) moduleMetadata(raw string) (_ []byte, err error) {
+func (c repositoryCache) moduleMetadata(raw, digest string) (_ []byte, err error) {
 	checksum := rustChecksum.MatchString(raw)
 	node := nodeChecksums.MatchString(raw)
 	tofu := tofuRelease(raw)
-	if !checksum && !node && tofu == "" && raw != goReleaseIndex && (releaseURL(raw) == "" || !strings.HasSuffix(raw, ".json")) {
+	mod := goModURL(raw)
+	if !mod && !checksum && !node && tofu == "" && raw != goReleaseIndex && (releaseURL(raw) == "" || !strings.HasSuffix(raw, ".json")) {
 		return nil, fmt.Errorf("module download requires sha256 or integrity")
 	}
 	if data, err := c.localMetadata(raw); !os.IsNotExist(err) {
+		if err == nil && mod {
+			err = checkGoMod(raw, data, digest)
+		}
 		if err == nil && tofu != "" {
 			err = validateTofuChecksums(tofu, data)
 		}
@@ -124,6 +152,8 @@ func (c repositoryCache) moduleMetadata(raw string) (_ []byte, err error) {
 		name := path.Base(raw)
 		if raw == goReleaseIndex {
 			name = "Go SDK versions"
+		} else if mod {
+			name = strings.TrimPrefix(raw, goProxy)
 		}
 		finish := c.progress.Download("metadata "+name, &transfer)
 		defer func() { finish(err) }()
@@ -145,7 +175,11 @@ func (c repositoryCache) moduleMetadata(raw string) (_ []byte, err error) {
 	if len(data) > limit {
 		return nil, fmt.Errorf("module metadata too large: %s", raw)
 	}
-	if tofu != "" {
+	if mod {
+		if err := checkGoMod(raw, data, digest); err != nil {
+			return nil, err
+		}
+	} else if tofu != "" {
 		if err := validateTofuChecksums(tofu, data); err != nil {
 			return nil, err
 		}
@@ -221,7 +255,10 @@ func (w *repoWork) download(_ *starlark.Thread, fn *starlark.Builtin, args starl
 	}
 	var complete func() (starlark.Value, error)
 	public := publicDownload(auth, headers)
-	if digest != "" || integrity != "" {
+	// The first resolution returns SHA-256 facts; the next one supplies
+	// those pins for the same URLs. Share the URL cache across both calls.
+	mod := w.module && public && !executable && integrity == "" && goModURL(raw)
+	if !mod && (digest != "" || integrity != "") {
 		complete, err = w.pinnedDownload(raw, output, digest, integrity, executable, public, block)
 		if err != nil {
 			return nil, err
@@ -233,7 +270,7 @@ func (w *repoWork) download(_ *starlark.Thread, fn *starlark.Builtin, args starl
 			return nil, fmt.Errorf("download %s requires exactly one of sha256 and integrity", path.Base(raw))
 		}
 		w.dynamicInputs = true
-		fetch := startDownload(w, block, func() ([]byte, error) { return w.a.moduleMetadata(raw) })
+		fetch := startDownload(w, block, func() ([]byte, error) { return w.a.moduleMetadata(raw, digest) })
 		complete = func() (starlark.Value, error) {
 			data, err := fetch()
 			if w.a.graph.Metadata == nil {
