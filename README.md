@@ -1108,6 +1108,13 @@ Toolchains can expose thousands of optional files. For SDKs extracted by
 repository rules, Fazel hashes just the files needed by requested outputs,
 actions and runtime trees.
 
+If the only input from a pinned archive is a large executable, a fresh
+worker can check action keys using the digest and mode in the analysis
+graph. Fazel unpacks and verifies the tool on the first action miss.
+Published links and runtime trees still get physical files. This cut
+[Ruff's fresh-worker median](benchmarks/FRESH_WORKER_BENCHMARKS.md#pinned-executable-archives)
+from 218.9 to 11.86 ms in 15 alternating pairs.
+
 Single-file actions stream local cache hits of 64 KiB or more through
 reusable buffers. Cache writes and HTTP transfers use a 1 MiB streaming
 threshold. For large single-file downloads, the client verifies the cache

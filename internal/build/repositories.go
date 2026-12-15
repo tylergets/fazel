@@ -25,10 +25,19 @@ type repository struct {
 	Root             string              `json:",omitempty"`
 	Archive          *archiveSource      `json:",omitempty"`
 	TarZstd          string              `json:",omitempty"` // optional transport, not part of the recipe
+	Tool             *archiveTool        `json:",omitempty"`
 	Generated        map[string]repoFile `json:",omitempty"`
 	localRoot        string              // local to this cache, never serialized
 	Build            map[string]string   `json:",omitempty"`
 	Download, SHA256 string              `json:",omitempty"`
+}
+
+// A fresh worker can compute action keys for a pinned tool without
+// downloading or extracting it. A miss still stages the verified bytes.
+type archiveTool struct {
+	Path, Digest string
+	Mode         os.FileMode
+	unpack       func() error
 }
 
 func splitRepository(name string) (string, string) {
@@ -107,7 +116,18 @@ func (repos repositories) restore(c repositoryCache) error {
 	}
 	var pending []extraction
 	for _, repo := range repos {
-		if src := repo.Archive; src != nil && !repo.archiveReady(c.store.Dir) {
+		if src := repo.Archive; src != nil {
+			if repo.archiveReady(c.store.Dir) {
+				// Revalidate the actual file on an existing worker.
+				repo.Tool = nil
+				continue
+			}
+			if repo.Tool != nil {
+				// archiveReady has fixed localRoot. Parallel consumers may
+				// need the same tool, including in separate execution trees.
+				repo.Tool.unpack = sync.OnceValue(func() error { return repo.extractArchive(c) })
+				continue
+			}
 			// Start the largest archives first so other workers can finish
 			// the smaller ones while a large dependency is unpacking.
 			var size int64
@@ -183,7 +203,7 @@ func (r *repository) ensureFiles(c repositoryCache) error {
 // the loader records source.json, patches, overlays and the declarations
 // that supplied the pin. A fresh worker needn't download and unpack the
 // same tree just to rediscover the same BUILD files and .bzl code.
-func (g *graph) finishRepositories(c repositoryCache) error {
+func (g *graph) finishRepositories(c repositoryCache, requested []string) error {
 	if len(g.Repositories) == 0 {
 		return nil
 	}
@@ -194,9 +214,17 @@ func (g *graph) finishRepositories(c repositoryCache) error {
 			ephemeral[name] = true
 		}
 	}
+	single := make(map[string]string)
 	for _, name := range g.Sources {
 		repo, _ := splitRepository(name)
-		delete(ephemeral, repo)
+		if repo != "" {
+			if ephemeral[repo] {
+				single[repo] = name
+			} else {
+				delete(single, repo)
+			}
+			delete(ephemeral, repo)
+		}
 		if err := g.Repositories[repo].ensureFiles(c); err != nil {
 			return err
 		}
@@ -205,6 +233,7 @@ func (g *graph) finishRepositories(c repositoryCache) error {
 	// repository still has to be reconstructed on another worker.
 	for _, repo := range g.RepoLinks {
 		delete(ephemeral, repo)
+		delete(single, repo)
 		if err := g.Repositories[repo].ensureFiles(c); err != nil {
 			return err
 		}
@@ -213,6 +242,7 @@ func (g *graph) finishRepositories(c repositoryCache) error {
 	for name := range g.RepoTools {
 		repo, _ := splitRepository(name)
 		delete(ephemeral, repo)
+		delete(single, repo)
 	}
 	for name, r := range g.Repositories {
 		if r.Generated != nil && r.localRoot == "" {
@@ -223,10 +253,20 @@ func (g *graph) finishRepositories(c repositoryCache) error {
 			r.TarZstd = r.Archive.snapshotDigest(c)
 		}
 	}
-	if len(ephemeral) > 0 {
-		for name := range ephemeral {
-			delete(g.Repositories, name)
+	for name := range ephemeral {
+		delete(g.Repositories, name)
+	}
+	if len(single) != 0 {
+		if err := g.recordArchiveTools(c, single, requested); err != nil {
+			return err
 		}
+		for repo := range single {
+			if g.Repositories[repo].Tool != nil {
+				ephemeral[repo] = true
+			}
+		}
+	}
+	if len(ephemeral) > 0 {
 		unused := func(name string) bool {
 			repo, _ := splitRepository(name)
 			return ephemeral[repo]
@@ -238,6 +278,46 @@ func (g *graph) finishRepositories(c repositoryCache) error {
 		g.Globs = slices.DeleteFunc(g.Globs, func(pattern globRecord) bool { return unused(pattern.Pkg) })
 	}
 	return nil
+}
+
+// Only defer an archive with one large executable input. Published links,
+// top-level files and runfiles can require a physical path even on a hit.
+func (g *graph) recordArchiveTools(c repositoryCache, single map[string]string, requested []string) error {
+	keep := func(files []string) {
+		for _, file := range files {
+			repo, _ := splitRepository(file)
+			delete(single, repo)
+		}
+	}
+	keep(requested)
+	keep(g.Programs)
+	for _, files := range g.Runfiles {
+		keep(files.inputs())
+	}
+	for i := range g.Actions {
+		if act := &g.Actions[i]; act.Link != 0 || act.NoSandbox {
+			keep(act.Inputs)
+		}
+	}
+	tools := slices.Collect(maps.Keys(single))
+	return parallelInputs(len(tools), min(c.jobs, 8), func(i int) error {
+		repo := tools[i]
+		name := single[repo]
+		filename := g.Repositories.sourcePath(name)
+		info, err := os.Stat(filename)
+		if err != nil {
+			return err
+		}
+		if !info.Mode().IsRegular() || info.Mode()&0111 == 0 || info.Size() <= smallSource {
+			return nil
+		}
+		digest, err := fileDigest(filename, info, c.store.Dir)
+		if err != nil {
+			return err
+		}
+		g.Repositories[repo].Tool = &archiveTool{Path: name, Digest: digest, Mode: 0444 | info.Mode()&0111}
+		return nil
+	})
 }
 
 func validRepo(name string) bool {

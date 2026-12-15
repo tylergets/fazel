@@ -56,3 +56,26 @@ FAZEL_BENCHMARK_BASELINE=/absolute/path/to/old/fazel nix develop -c go test \
 
 For revisions before `5565d71` that lack `--features`, select the older
 workloads with `-bench '^BenchmarkFreshWorker$/^(Brotli|rules_js)'`.
+
+## Pinned executable archives
+
+The [rules_venv Ruff check](RUFF_BENCHMARKS.md) uses one executable from
+a pinned release archive. A fresh worker used to unpack the archive and
+hash Ruff before checking whether the lint result was cached. It now gets
+the executable digest and mode from the verified analysis graph. An action
+miss still requires the pinned archive and a verified staged executable.
+
+| Worker | Wall (ms) | Analysis | Inputs | Execution |
+| --- | ---: | ---: | ---: | ---: |
+| `4f4eb6f` | 218.9 | 195.6 | 16.95 | 1.525 |
+| Deferred extraction | 11.86 | 6.357 | 0.482 | 1.469 |
+
+These are medians across 15 alternating pairs on the same Linux machine.
+All 30 builds matched Bazel 9.3.3's four products, restored all four
+actions and evaluated zero BUILD files. `TestVenvRuff` also checks that
+the first edit rejects a corrupt release before retrying with the right one.
+
+```sh
+FAZEL_BENCHMARK_BASELINE=/absolute/path/to/old/fazel nix develop -c go test \
+  -run '^$' -bench '^BenchmarkFreshWorker$/Ruff' -benchtime=15x -count=1 -v ./integration
+```

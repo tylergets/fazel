@@ -457,6 +457,11 @@ func (e *executor) stageInput(dir, name string, seen map[string]bool) error {
 			var memoDir string
 			repo, _ := splitRepository(name)
 			if r := e.repos[repo]; r != nil && (r.Archive != nil || r.Generated != nil) {
+				if r.Tool != nil && r.Tool.unpack != nil {
+					if err := r.Tool.unpack(); err != nil {
+						return err
+					}
+				}
 				memoDir = e.store.Dir
 			}
 			return in.stageVerified(e.repos.sourcePath(name), p, memoDir)

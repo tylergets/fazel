@@ -78,6 +78,13 @@ func (e *executor) readSource(in *artifact, name string, retained *atomic.Int64)
 	}
 	repo, rel := splitRepository(name)
 	r := e.repos[repo]
+	if r != nil && r.Tool != nil {
+		if r.Tool.Path != name {
+			return fmt.Errorf("unexpected input %s in deferred tool archive", name)
+		}
+		in.digest, in.mode = r.Tool.Digest, r.Tool.Mode
+		return nil
+	}
 	if r != nil && r.Generated != nil {
 		if _, file := r.Generated[rel]; !file {
 			// Patched npm imports expose the expanded package directory as

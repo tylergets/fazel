@@ -27,6 +27,18 @@ func TestVenvRuff(t *testing.T) {
 	p.targets = p.buildArgs()
 	dir, local, _ := s.checkProjectCaches(t, p, want)
 	editRuff(t, dir)
+	// The HTTP hit didn't need a local Ruff installation. An edit now
+	// requires the pinned executable, even with a cached success marker.
+	t.Run("bad tool on first miss", func(t *testing.T) {
+		omitDistFiles(t, "ruff-", ".tar.gz")
+		archive := "ruff-x86_64-unknown-linux-musl.tar.gz"
+		writeWorkspace(t, os.Getenv("BAZEL_DISTDIR"), map[string]string{archive: "wrong release"})
+		cmd := exec.CommandContext(t.Context(), s.binary, append([]string{"build", "--cache-dir=" + local}, p.targets...)...)
+		cmd.Dir = dir
+		if log, err := cmd.CombinedOutput(); err == nil || !strings.Contains(string(log), "checksum mismatch for "+archive) {
+			t.Fatalf("expected Ruff pin rejection: %v %s", err, log)
+		}
+	})
 	if st := s.build(t, dir, local, p.targets...); !st.Hit || st.Executed != 1 || st.Restored != 3 {
 		t.Fatalf("Python source edit: %+v", st)
 	}
