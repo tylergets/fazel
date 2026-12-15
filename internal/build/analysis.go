@@ -628,7 +628,7 @@ func analyze(targets []string, store cache.Store, stats *Stats, opts Options) (g
 	if a.exec != nil || a.none != nil || len(a.configs) > 1 {
 		a.graph.Sources = unique(a.graph.Sources)
 	}
-	a.graph.trimSDKInputs(requested)
+	a.graph.trimArchiveInputs(requested)
 	if err := a.bindCCTools(); err != nil {
 		return graph{}, err
 	}
@@ -650,17 +650,17 @@ func analyze(targets []string, store cache.Store, stats *Stats, opts Options) (g
 	return a.graph, nil
 }
 
-// An SDK provider can advertise an entire package manager, even if a
-// consumer only asks for the runtime. The repository is already verified;
-// hash only members needed by a requested target, action or runfiles tree.
-func (g *graph) trimSDKInputs(requested []string) {
+// Rules can declare tools they never use, like rules_cc's coverage script
+// on an uninstrumented test. Keep only consumed members of pinned archives
+// so finishRepositories can omit the entire archive from fresh workers.
+func (g *graph) trimArchiveInputs(requested []string) {
 	if len(g.Repositories) == 0 {
 		return
 	}
 	var unused map[string]bool
 	for _, name := range g.Sources {
 		repo, _ := splitRepository(name)
-		if r := g.Repositories[repo]; r != nil && r.Archive != nil && len(r.Archive.Files) != 0 {
+		if r := g.Repositories[repo]; r != nil && r.Archive != nil && r.Archive.Override == nil {
 			if unused == nil {
 				unused = make(map[string]bool)
 			}

@@ -16,7 +16,7 @@ import (
 func BenchmarkFreshWorker(b *testing.B) {
 	s := setup(b)
 	b.Setenv("USE_BAZEL_VERSION", "9.3.3")
-	for _, p := range []project{tarProject, vitestProject, conversionProject, ruffProject} {
+	for _, p := range []project{tarProject, vitestProject, conversionProject, ruffProject, modernConversionProject} {
 		b.Run(p.name, func(b *testing.B) {
 			oracle := p.checkout(b)
 			args := append([]string{"--jobs=8", "--repository_disable_download"}, p.targets...)
@@ -24,6 +24,9 @@ func BenchmarkFreshWorker(b *testing.B) {
 				b.Setenv("USE_BAZEL_VERSION", "7.6.0")
 				run(b, oracle, "bazel", bazelArgs(b.TempDir(), true, p.bazelTargets()...)...)
 				args = p.buildArgs()
+			} else if p.src == modernConversionProject.src {
+				args = p.buildArgs()
+				run(b, oracle, os.Getenv("BAZEL_9"), bazel9Args(b.TempDir(), "build", append([]string{"--dynamic_mode=off"}, args...)...)...)
 			} else {
 				run(b, oracle, os.Getenv("BAZEL_9"), bazel9Args(b.TempDir(), "build", p.targets...)...)
 			}

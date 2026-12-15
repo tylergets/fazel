@@ -25,11 +25,32 @@ func TestModernConversion(t *testing.T) {
 	run(t, oracle, os.Getenv("BAZEL_9"), append(args, p.buildArgs()...)...)
 	want := p.products(t, filepath.Join(oracle, "bazel-bin"))
 	p.targets = p.buildArgs()
-	dir, local, _ := s.checkProjectCaches(t, p, want)
+	dir, local, primed := s.checkProjectCaches(t, p, want)
 	out := run(t, dir, s.binary, append([]string{"test", "--cache-dir=" + local}, p.targets...)...)
 	if !bytes.Contains(out, []byte("Ran 84 tests.")) {
 		t.Fatalf("unexpected cctest result: %s", out)
 	}
+	t.Run("edit without rule archive", func(t *testing.T) {
+		worker := p.checkout(t)
+		editConversion(t, worker)
+		editConversion(t, oracle)
+		run(t, oracle, os.Getenv("BAZEL_9"), append(bazel9Args(install, "build", "--dynamic_mode=off"), p.targets...)...)
+		edited := p.products(t, filepath.Join(oracle, "bazel-bin"))
+		if edited["cctest"] == want["cctest"] {
+			t.Fatal("source edit did not change the binary")
+		}
+		// The coverage script is a configured dependency of cc_test, but
+		// no action needs it in this configuration.
+		omitDistFiles(t, "rules_cc-", ".tar.gz")
+		remote := httptest.NewServer(cache.Store{Dir: primed}.Handler())
+		defer remote.Close()
+		st := s.build(t, worker, t.TempDir(), append([]string{"--remote-cache=" + remote.URL}, p.targets...)...)
+		if !st.Hit || st.Evaluations != 0 || st.Executed != 3 || st.Restored != 21 {
+			t.Fatalf("fresh worker edit: %+v", st)
+		}
+		compareProducts(t, edited, p.products(t, filepath.Join(worker, "fazel-bin")))
+		checkConversion(t, filepath.Join(worker, "fazel-bin"))
+	})
 	// In a new checkout the default link uses object groups, so there
 	// should be no archive or new compilations.
 	p = modernConversionProject
