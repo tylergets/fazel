@@ -138,7 +138,7 @@ func (r *resolver) httpArchive(namespace string) builtinFunc {
 				if err != nil {
 					return nil, err
 				}
-				return work.readFile(labelValue{l}, true)
+				return work.readFile(labelValue{l}, "auto")
 			}
 			if buildFile != "" {
 				data, err := read(string(buildFile))

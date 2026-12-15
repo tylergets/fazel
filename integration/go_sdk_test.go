@@ -575,6 +575,75 @@ genrule(name="version", srcs=[WASM], outs=["version.txt"],
 
 const uuidSum = "github.com/google/uuid v1.6.0 h1:NIvaJDMOsjHA8n1jAhLSgzrAzy1Hgr+hNrb57e+94F0=\n"
 
+// Gazelle wraps module_ctx in a struct and visits go.mod and its siblings.
+// The synthesis step also reads files in the extension's private workspace.
+func TestGoModReadWatch(t *testing.T) {
+	s := setup(t)
+	for _, version := range []string{"", "9.3.3"} {
+		t.Setenv("USE_BAZEL_VERSION", version)
+		dir, local := t.TempDir(), t.TempDir()
+		writeWorkspace(t, dir, map[string]string{
+			"MODULE.bazel": `module(name="demo")
+bazel_dep(name="platforms", version="1.1.0")
+deps = use_extension("//:deps.bzl", "deps")
+use_repo(deps, "config")`,
+			"BUILD": `genrule(name="report", srcs=["@config//:deps"], outs=["out"], cmd="cat $< > $@")`,
+			"deps.bzl": `def _repo(ctx):
+    ctx.file("BUILD", 'exports_files(["deps"])')
+    ctx.file("deps", ctx.attr.text + ctx.read(Label("//:extra"), watch="auto"))
+
+_config = repository_rule(implementation=_repo, attrs={"text":attr.string()})
+
+def _impl(ctx):
+    module_ctx = struct(**{k: getattr(ctx, k) for k in dir(ctx)})
+    def visit_go_mod(label):
+        mod = module_ctx.path(label)
+        sums = mod.dirname.get_child("go.sum")
+        module_ctx.watch(sums)
+        copied = module_ctx.path("copy").get_child("!demo", "@v", "v1.mod")
+        module_ctx.file(copied, module_ctx.read(mod, watch="yes"))
+        return (module_ctx.read(str(copied.get_child()), watch="no") +
+                module_ctx.read(sums, watch="no") +
+                module_ctx.read(Label("//:unwatched"), watch="no"))
+    _config(name="config", text=visit_go_mod(Label("//:go.mod")))
+
+deps = module_extension(implementation=_impl)`,
+			"go.mod": uuidMod, "go.sum": uuidSum, "unwatched": "a", "extra": "b",
+		})
+		check := func(hit bool, expected string) {
+			t.Helper()
+			st := s.build(t, dir, local, "//:report")
+			data, err := os.ReadFile(filepath.Join(dir, "fazel-bin/out"))
+			if err != nil || string(data) != expected || st.Hit != hit {
+				t.Fatalf("version=%q: want %q hit=%t, got %q %+v %v", version, expected, hit, data, st, err)
+			}
+		}
+		check(false, uuidMod+uuidSum+"ab")
+		writeWorkspace(t, dir, map[string]string{"unwatched": "c"})
+		if version == "" {
+			check(false, uuidMod+uuidSum+"cb") // Bazel 7 implicitly watches Labels
+		} else {
+			check(true, uuidMod+uuidSum+"ab")
+		}
+		writeWorkspace(t, dir, map[string]string{"go.mod": "edited"})
+		check(false, "edited"+uuidSum+"cb")
+		writeWorkspace(t, dir, map[string]string{"go.sum": "sums"})
+		check(false, "editedsumscb")
+		writeWorkspace(t, dir, map[string]string{"extra": "d"})
+		check(false, "editedsumscd")
+		check(true, "editedsumscd")
+		for mode, message := range map[string]string{"yes": "under working directory", "bad": "invalid watch mode"} {
+			editArchiveSource(t, filepath.Join(dir, "deps.bzl"), `copied.get_child()), watch="no"`, `copied.get_child()), watch="`+mode+`"`)
+			cmd := exec.CommandContext(t.Context(), s.binary, "build", "--cache-dir="+local, "//:report")
+			cmd.Dir = dir
+			if log, err := cmd.CombinedOutput(); err == nil || !bytes.Contains(log, []byte(message)) {
+				t.Fatalf("watch=%q: %s: %v", mode, log, err)
+			}
+			editArchiveSource(t, filepath.Join(dir, "deps.bzl"), `copied.get_child()), watch="`+mode+`"`, `copied.get_child()), watch="no"`)
+		}
+	}
+}
+
 // go_deps follows go.work to both modules and probes a sibling checksum
 // file via path.dirname. Gazelle itself contributes another go.work.
 func TestGazelleGoDeps(t *testing.T) {

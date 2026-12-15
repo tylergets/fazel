@@ -302,18 +302,7 @@ func (w *repoWork) template(_ *starlark.Thread, fn *starlark.Builtin, args starl
 		"substitutions?", &substitutions, "executable?", &executable, "watch_template?", &watch); err != nil {
 		return nil, err
 	}
-	switch watch {
-	case "auto", "no":
-	case "yes":
-		switch template.(type) {
-		case labelValue, repoSource, workspacePath:
-		default:
-			return nil, fmt.Errorf("cannot watch a template inside the repository being generated")
-		}
-	default:
-		return nil, fmt.Errorf("invalid watch_template %q", watch)
-	}
-	data, err := w.readFile(template, watch != "no")
+	data, err := w.readFile(template, watch)
 	if err != nil {
 		return nil, err
 	}
@@ -373,20 +362,36 @@ func (w *repoWork) writeFile(value starlark.Value, content string, executable bo
 
 func (w *repoWork) read(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 	var value starlark.Value
-	if err := starlark.UnpackArgs("read", args, kwargs, "path", &value); err != nil {
+	watch := "auto"
+	if len(args) > 1 {
+		return nil, fmt.Errorf("read accepts at most one positional argument")
+	}
+	if err := starlark.UnpackArgs("read", args, kwargs, "path", &value, "watch?", &watch); err != nil {
 		return nil, err
 	}
-	data, err := w.readFile(value, true)
+	data, err := w.readFile(value, watch)
 	return starlark.String(data), err
 }
 
-func (w *repoWork) readFile(value starlark.Value, watch bool) ([]byte, error) {
+func (w *repoWork) readFile(value starlark.Value, watch string) ([]byte, error) {
+	if watch != "auto" && watch != "yes" && watch != "no" {
+		return nil, fmt.Errorf("invalid watch mode %q: want 'yes', 'no', or 'auto'", watch)
+	}
+	// Bazel 7 also watches the resolution of a Label to a path. A "no"
+	// read cannot undo that implicit watch (or a separate explicit watch).
+	if _, label := value.(labelValue); label && !strings.HasPrefix(w.a.bazelVersion, "9.") {
+		watch = "auto"
+	}
 	if text, ok := starlark.AsString(value); ok && filepath.IsAbs(text) {
-		src, err := w.absoluteSource(text)
-		if err != nil {
-			return nil, err
+		if w.root != nil && strings.HasPrefix(text, w.root.Name()+"/") {
+			value = starlark.String(strings.TrimPrefix(text, w.root.Name()+"/"))
+		} else {
+			src, err := w.absoluteSource(text)
+			if err != nil {
+				return nil, err
+			}
+			value = src
 		}
-		value = src
 	}
 	if src, ok := value.(repoSource); ok {
 		value = src.label
@@ -396,7 +401,7 @@ func (w *repoWork) readFile(value starlark.Value, watch bool) ([]byte, error) {
 		if err != nil {
 			return nil, err
 		}
-		if watch {
+		if watch != "no" {
 			w.trackSource(src.name, cache.Digest(data))
 		} else {
 			w.dynamicInputs = true
@@ -418,7 +423,7 @@ func (w *repoWork) readFile(value starlark.Value, watch bool) ([]byte, error) {
 		if err != nil {
 			return nil, err
 		}
-		if watch {
+		if watch != "no" {
 			w.trackSource(name, cache.Digest(data))
 		} else {
 			w.dynamicInputs = true
@@ -428,6 +433,9 @@ func (w *repoWork) readFile(value starlark.Value, watch bool) ([]byte, error) {
 	name, err := w.relativePath(value)
 	if err != nil {
 		return nil, err
+	}
+	if watch == "yes" {
+		return nil, fmt.Errorf("attempted to watch path under working directory: %s", name)
 	}
 	// Reading a buffered checksum list need not allocate a writable tree.
 	if file, ok := w.files[name]; ok {
@@ -496,6 +504,12 @@ func (p repoPath) Attr(name string) (starlark.Value, error) {
 	return nil, nil
 }
 
+func validRepoFile(name string) bool {
+	// Gazelle's file:// proxy and config_inputs escape uppercase letters
+	// as ! followed by lowercase. Preserve the spelling on disk.
+	return validPath(strings.ReplaceAll(name, "!", "_"))
+}
+
 func (w *repoWork) relativePath(value starlark.Value) (string, error) {
 	if p, ok := value.(repoPath); ok && p.work == w && p.name != "" {
 		return p.name, nil
@@ -506,7 +520,7 @@ func (w *repoWork) relativePath(value starlark.Value) (string, error) {
 		for strings.HasPrefix(name, "./") {
 			name = name[2:]
 		}
-		if validPath(name) {
+		if validRepoFile(name) {
 			return name, nil
 		}
 	}
@@ -555,6 +569,11 @@ func (w *repoWork) repoPath(_ *starlark.Thread, _ *starlark.Builtin, args starla
 		src, err := w.source(l)
 		if err != nil {
 			return nil, err
+		}
+		if !strings.HasPrefix(w.a.bazelVersion, "9.") {
+			if _, err := src.observe(); err != nil {
+				return nil, err
+			}
 		}
 		if w.sources == nil {
 			w.sources = make(map[string]repoSource)
@@ -870,7 +889,7 @@ func (w *repoWork) finish() (*repository, error) {
 			repo.Generated[name] = repoFile{Link: link}
 			return nil
 		}
-		if !info.Mode().IsRegular() || !validPath(name) {
+		if !info.Mode().IsRegular() || !validRepoFile(name) {
 			return fmt.Errorf("unsupported repository entry %s", name)
 		}
 		file := repoFile{Exec: info.Mode() & 0111}
@@ -931,7 +950,7 @@ func (r *repository) writeGenerated(dir, prefix string, c repositoryCache) error
 		if !ok {
 			continue
 		}
-		if !validPath(name) {
+		if !validRepoFile(name) {
 			return fmt.Errorf("invalid generated repository path %q", name)
 		}
 		if file.Link != "" {

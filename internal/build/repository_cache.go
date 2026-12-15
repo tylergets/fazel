@@ -47,7 +47,7 @@ func (p *loader) repositoryKey(impl starlark.Callable, attrs starlark.StringDict
 	}
 	repositoryToolPath(env)
 	// Older readers do not validate external repository dependencies.
-	return cache.Key("repo-call-v6", []any{p.repoCode, fn.Position().String(), attrs.String(), environ, env})
+	return cache.Key("repo-call-v7", []any{p.repoCode, fn.Position().String(), attrs.String(), environ, env})
 }
 
 func repositoryToolPath(env map[string]string) string {
@@ -222,7 +222,7 @@ func (r *repository) prepareGenerated(local cache.Store, manifest map[string]rep
 		if entry.Blob == "" {
 			continue
 		}
-		if !validPath(name) {
+		if !validRepoFile(name) {
 			return fmt.Errorf("invalid generated repository path %q", name)
 		}
 		file := r.Generated[name]

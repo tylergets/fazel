@@ -172,11 +172,25 @@ func (p workspacePath) Attr(name string) (starlark.Value, error) {
 }
 
 func getChild(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
-	var child string
-	if err := starlark.UnpackArgs(fn.Name(), args, kwargs, "child_path", &child); err != nil {
-		return nil, err
+	if len(kwargs) != 0 {
+		return nil, fmt.Errorf("get_child accepts only positional arguments")
 	}
-	if !validPath(child) {
+	if len(args) == 0 {
+		return fn.Receiver(), nil
+	}
+	parts := make([]string, len(args))
+	for i, arg := range args {
+		s, ok := starlark.AsString(arg)
+		if !ok || filepath.IsAbs(s) {
+			return nil, fmt.Errorf("get_child requires relative path strings, got %s", arg)
+		}
+		parts[i] = s
+	}
+	child := filepath.Join(parts...)
+	if child == "" || child == "." {
+		return fn.Receiver(), nil
+	}
+	if !validRepoFile(child) {
 		return nil, fmt.Errorf("invalid child path %q", child)
 	}
 	if p, ok := fn.Receiver().(workspacePath); ok {
