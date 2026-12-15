@@ -1220,9 +1220,9 @@ genrule(name="copy",srcs=["@common//:text","@bridge//:via","suffix"],outs=["out"
 		dir + "source.json":  string(src),
 	})
 	build(local, false, text)
-	if err := os.Remove(filepath.Join(dist, "common-1.10.tar")); err != nil {
-		t.Fatal(err)
-	}
+	// A flat distdir can contain another module's archive with the same
+	// basename. Its members must not survive a retry from another source.
+	writeArchive(t, dist, "common-1.10.tar", map[string]string{"wrong": "foreign"})
 	worker := t.TempDir()
 	if st := s.build(t, checkout(), worker, "--repository_disable_download", "--remote-cache="+remote.URL, "//:copy"); !st.Hit || st.Restored != 1 {
 		t.Fatalf("offline worker should restore the cached overlay result: %+v", st)
@@ -1254,6 +1254,26 @@ genrule(name="copy",srcs=["@common//:text","@bridge//:via","suffix"],outs=["out"
 	if got, err := os.ReadFile(filepath.Join(fetch.Dir, "fazel-bin/out")); err != nil || string(got) != text+"first edit\n" {
 		t.Fatalf("restored overlay: %q %v", got, err)
 	}
+	if leaked, err := filepath.Glob(filepath.Join(worker, "repositories/*/wrong")); err != nil || len(leaked) != 0 {
+		t.Fatalf("foreign archive members survived retry: %v %v", leaked, err)
+	}
+	// A corrupt local download is replaced only after the new bytes pass
+	// the registry pin. A fresh worker can then build with downloads off.
+	downloads, err := os.ReadDir(filepath.Join(worker, "registry"))
+	if err != nil || len(downloads) != 1 {
+		t.Fatalf("expected one registry download: %v %v", downloads, err)
+	}
+	download := filepath.Join(worker, "registry", downloads[0].Name())
+	if err := os.WriteFile(download, []byte("damaged"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(filepath.Join(worker, "repositories")); err != nil {
+		t.Fatal(err)
+	}
+	s.build(t, edited("repair\n"), worker, "//:copy")
+	if data, err := os.ReadFile(download); err != nil || !bytes.Equal(data, archive) {
+		t.Fatalf("registry repair: %v", err)
+	}
 	origin.Close()
 	if err := os.RemoveAll(filepath.Join(worker, "repositories")); err != nil {
 		t.Fatal(err)
@@ -1268,6 +1288,10 @@ genrule(name="copy",srcs=["@common//:text","@bridge//:via","suffix"],outs=["out"
 	cmd.Dir = edited("third edit\n")
 	if log, err := cmd.CombinedOutput(); err == nil || !bytes.Contains(log, []byte("SHA-512 mismatch")) {
 		t.Fatalf("expected corrupt archive rejection: %v %s", err, log)
+	}
+	writeWorkspace(t, dist, map[string]string{dir + "common-1.10.tar": string(archive)})
+	if st := s.build(t, edited("scoped\n"), t.TempDir(), "--repository_disable_download", "//:copy"); st.Executed != 1 {
+		t.Fatalf("expected scoped distdir input: %+v", st)
 	}
 	writeWorkspace(t, registry, map[string]string{dir + "overlay/text": "corrupted\n"})
 	cmd = exec.CommandContext(t.Context(), s.binary, "build", "--cache-dir="+local, "//:copy")

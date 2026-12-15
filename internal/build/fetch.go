@@ -70,7 +70,8 @@ var registryClient = http.Client{
 		u := req.URL
 		host := via[0].URL.Host
 		github := host == "github.com" && (u.Host == "release-assets.githubusercontent.com" || u.Host == "codeload.github.com" || u.Host == "objects.githubusercontent.com")
-		if len(via) >= 5 || u.Scheme != "https" || u.User != nil || u.Host != host && !github {
+		arm := host == "gitlab.arm.com" && u.Host == "gitlabcommunity-eu1-eu-west-1-prod-packages.s3.eu-west-1.amazonaws.com"
+		if len(via) >= 5 || u.Scheme != "https" || u.User != nil || u.Host != host && !github && !arm {
 			return http.ErrUseLastResponse
 		}
 		return nil
@@ -97,28 +98,22 @@ func (t *Transfer) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-func (c repositoryCache) archivePath(src *archiveSource) (string, error) {
-	if src.Release != "" {
-		return c.downloadPath(&downloadedFile{File: src.File, Release: src.Release, SHA256: src.SHA256, Integrity: src.Integrity})
-	}
-	if src.RegistrySource == "" || src.NPM != "" {
-		return c.pinnedPath(src.File, src.NPM, src.SHA256, src.Integrity)
-	}
+// Multiple modules and versions may use the same basename. Prefer the
+// scoped path, then try the flat distdir and finally the checksum cache.
+func (src *archiveSource) registryCandidates() []string {
+	var files []string
 	if local, err := distPath(src.File); err == nil {
-		if _, err := os.Stat(local); !os.IsNotExist(err) {
-			return local, err
-		}
-		// Bazel can search several --distdir roots for a shared basename
-		// such as src.tar.gz. Mirror the registry layout under one root.
 		dir := path.Dir(src.RegistrySource)
 		module := path.Join(path.Base(path.Dir(dir)), path.Base(dir))
 		if validPath(module) && strings.Count(module, "/") == 1 {
-			scoped := path.Join(path.Dir(local), "modules", module, src.File)
-			if _, err := os.Stat(scoped); !os.IsNotExist(err) {
-				return scoped, err
-			}
+			files = append(files, path.Join(path.Dir(local), "modules", module, src.File))
 		}
+		files = append(files, local)
 	}
+	return files
+}
+
+func (c repositoryCache) registryArchive(src *archiveSource, refresh bool) (string, error) {
 	// Only fetch a URL present in local registry metadata, with the same
 	// pin as the recipe. Never take a fetch URL from a remote action cache.
 	if !strings.HasSuffix(src.RegistrySource, "/source.json") || !validPath(strings.TrimPrefix(src.RegistrySource, "file:///")) {
@@ -144,6 +139,9 @@ func (c repositoryCache) archivePath(src *archiveSource) (string, error) {
 		return "", fmt.Errorf("registry pin changed for %s", src.File)
 	}
 	key := cache.Key("registry-archive", []string{algorithm.String(), hex.EncodeToString(want)})
+	if refresh {
+		return c.fetchFresh(&registryClient, "registry", key, src.File, meta.URL, algorithm, want)
+	}
 	return c.fetch(&registryClient, "registry", key, src.File, meta.URL, algorithm, want)
 }
 
@@ -232,11 +230,16 @@ func (c repositoryCache) pinnedPath(file, raw, digest, integrity string) (string
 }
 
 func (c repositoryCache) fetch(client *http.Client, namespace, key, file, raw string, algorithm crypto.Hash, want []byte) (_ string, err error) {
-	dir := path.Join(c.store.Dir, namespace)
-	dest := path.Join(dir, key)
+	dest := path.Join(c.store.Dir, namespace, key)
 	if _, err := os.Stat(dest); !os.IsNotExist(err) {
 		return dest, err
 	}
+	return c.fetchFresh(client, namespace, key, file, raw, algorithm, want)
+}
+
+func (c repositoryCache) fetchFresh(client *http.Client, namespace, key, file, raw string, algorithm crypto.Hash, want []byte) (_ string, err error) {
+	dir := path.Join(c.store.Dir, namespace)
+	dest := path.Join(dir, key)
 	if c.offline {
 		return "", fmt.Errorf("no matching %s in BAZEL_DISTDIR or cache; repository downloads disabled", file)
 	}
@@ -282,7 +285,7 @@ func (c repositoryCache) fetch(client *http.Client, namespace, key, file, raw st
 		return "", closeErr
 	}
 	if !bytes.Equal(sum.Sum(nil), want) {
-		return "", fmt.Errorf("%s mismatch for %s", algorithm, file)
+		return "", fmt.Errorf("%s mismatch for %s from %s (got %x, want %x)", algorithm, file, namespace, sum.Sum(nil), want)
 	}
 	return dest, os.Rename(tmp.Name(), dest)
 }

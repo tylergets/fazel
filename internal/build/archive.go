@@ -10,6 +10,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -492,10 +493,45 @@ func (src *archiveSource) unpackAdditional(dir string, c repositoryCache) error 
 }
 
 func (src *archiveSource) unpack(dest string, c repositoryCache, prefetch *tarPrefetch) error {
-	file, err := c.archivePath(src)
-	if err != nil {
-		return err
+	if src.RegistrySource == "" || src.NPM != "" {
+		file, err := c.downloadPath(&downloadedFile{File: src.File, Release: src.Release, NPM: src.NPM, SHA256: src.SHA256, Integrity: src.Integrity})
+		if err != nil {
+			return err
+		}
+		return src.unpackFile(file, dest, c, prefetch)
 	}
+	// Hash while extracting, including for large archives. On a collision
+	// discard every partial member before trying the next candidate.
+	var mismatch error
+	locals := src.registryCandidates()
+	for i := 0; ; i++ {
+		var file string
+		if i < len(locals) {
+			file = locals[i]
+			if _, err := os.Stat(file); os.IsNotExist(err) {
+				continue
+			}
+		} else {
+			var err error
+			file, err = c.registryArchive(src, i > len(locals))
+			if err != nil {
+				return errors.Join(mismatch, err)
+			}
+		}
+		err := src.unpackFile(file, dest, c, prefetch)
+		if !errors.Is(err, errArchiveChecksum) || i > len(locals) {
+			return err
+		}
+		mismatch = errors.Join(mismatch, err)
+		if err := src.resetExtraction(dest, c, prefetch); err != nil {
+			return err
+		}
+	}
+}
+
+var errArchiveChecksum = errors.New("mismatch")
+
+func (src *archiveSource) unpackFile(file, dest string, c repositoryCache, prefetch *tarPrefetch) error {
 	if c.progress != nil {
 		defer c.progress.Activity("Extracting " + src.File)()
 	}
@@ -535,7 +571,7 @@ func (src *archiveSource) unpack(dest string, c repositoryCache, prefetch *tarPr
 	}
 	_, err = io.Copy(io.Discard, stream)
 	if err == nil && !bytes.Equal(sum.Sum(nil), want) {
-		err = fmt.Errorf("%s mismatch for %s", algorithm, src.File)
+		err = fmt.Errorf("%s %w for %s at %s (got %x, want %x)", algorithm, errArchiveChecksum, src.File, file, sum.Sum(nil), want)
 	}
 	if snapshot != nil {
 		snapshot.finish(src, c, err == nil && extractErr == nil)

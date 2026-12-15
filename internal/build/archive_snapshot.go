@@ -108,22 +108,27 @@ func (s *archiveSource) restoreSnapshot(dest string, c repositoryCache, digest s
 	}
 	cmd := exec.Command("zstd", "--decompress", "--stdout", "--memory=64MB")
 	if s.extractCommand(cmd, stream, dest, nil, prefetch) != nil {
-		// No overlays, patches or other archives have been applied yet.
-		if prefetch != nil {
-			prefetch.finish(c.store.Dir, false)
-			*prefetch = tarPrefetch{final: prefetch.final}
-		}
-		if err := os.RemoveAll(dest); err != nil {
-			return false, err
-		}
-		mode := os.FileMode(0700)
-		if s.Output != "" {
-			mode = 0755
-		}
-		return false, os.Mkdir(dest, mode)
+		return false, s.resetExtraction(dest, c, prefetch)
 	}
 	cache.Store{Dir: c.store.Dir}.Put(s.snapshotKey(), []byte(digest))
 	return true, nil
+}
+
+// The destination is private and contains only this extraction. No
+// overlays, patches or other archives have been applied here yet.
+func (s *archiveSource) resetExtraction(dest string, c repositoryCache, prefetch *tarPrefetch) error {
+	if prefetch != nil {
+		prefetch.finish(c.store.Dir, false)
+		*prefetch = tarPrefetch{final: prefetch.final}
+	}
+	if err := os.RemoveAll(dest); err != nil {
+		return err
+	}
+	mode := os.FileMode(0700)
+	if s.Output != "" {
+		mode = 0755
+	}
+	return os.Mkdir(dest, mode)
 }
 
 // Both encodings use the same confined tar reader. Wait for the decoder's
