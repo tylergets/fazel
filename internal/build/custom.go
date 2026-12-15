@@ -717,7 +717,7 @@ func (p *loader) defineRule(thread *starlark.Thread, _ *starlark.Builtin, args s
 			c.values["size"], c.values["timeout"] = starlark.String(size), starlark.String(timeout)
 			c.values["flaky"], c.values["local"] = starlark.Bool(flaky), starlark.Bool(local)
 		}
-		if len(environments) > 0 || !compatible(execConstraints) || !compatible(r.execConstraints) || !p.a.targetCompatible(p.pkg, r.targetConstraints) {
+		if len(environments) > 0 || !compatible(execConstraints) || !compatible(r.execConstraints) {
 			r.selectErr = fmt.Errorf("incompatible rule constraints")
 		} else if requests, err := parseFeatures(features); err != nil {
 			r.selectErr = err

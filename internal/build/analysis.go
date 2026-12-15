@@ -948,6 +948,29 @@ func (a *analyzer) resolveRule(l label, r *rule) (target, error) {
 	if r.selectErr != nil {
 		return target{}, r.selectErr
 	}
+	// An alias in target_compatible_with may select a constraint in a
+	// different package, or refer forward in this one. Resolve it only
+	// for requested targets, after the incoming transition.
+	if r.kind != "toolchain" && len(r.targetConstraints) != 0 {
+		f := a.files[l.pkg]
+		p := loader{a: a, pkg: l.pkg, conditions: f.conditions, rules: f.rules, configured: true}
+		for _, text := range r.targetConstraints {
+			if a.targetMatches(l.pkg, text) {
+				continue
+			}
+			value, err := a.parseLabelMode(l.pkg, text, true)
+			if err != nil {
+				return target{}, err
+			}
+			match, err := p.matchCondition(value, true)
+			if err != nil {
+				return target{}, err
+			}
+			if !match {
+				return target{}, fmt.Errorf("incompatible target constraints %v", r.targetConstraints)
+			}
+		}
+	}
 	if r.custom != nil {
 		return a.resolveCustom(l, r)
 	}

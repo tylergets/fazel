@@ -1,9 +1,15 @@
 package integration_test
 
 import (
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+
+	"fazel/internal/cache"
 )
 
 var imageProject = project{"rules_img 0.3.28 OCI images", "OCI_IMAGES_SRC", []string{
@@ -97,6 +103,81 @@ func TestOCIIndex(t *testing.T) {
 func TestGoOCIIndex(t *testing.T) {
 	goImageWorkspace(t)
 	checkImageIndex(t, goImageProject, editGoImage, "maestro/otel_collector/image_digest", 7)
+}
+
+// Exercise the upstream images extension and its sync-oci-ref-graph tool,
+// including generated hub labels and the platform alias on image_import.
+func TestOCIPull(t *testing.T) {
+	s := setup(t)
+	t.Setenv("USE_BAZEL_VERSION", "9.3.3")
+	const config = `{"architecture":"amd64","os":"linux","rootfs":{"type":"layers","diff_ids":[]}}`
+	const media = "application/vnd.oci.image."
+	configDigest := "sha256:" + cache.Digest([]byte(config))
+	manifest := fmt.Sprintf(`{"schemaVersion":2,"mediaType":"%smanifest.v1+json","config":{"mediaType":"%sconfig.v1+json","size":%d,"digest":"%s"},"layers":[]}`, media, media, len(config), configDigest)
+	digest := "sha256:" + cache.Digest([]byte(manifest))
+	registry := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var data, kind string
+		switch r.URL.Path {
+		case "/v2/":
+			w.Write([]byte("{}"))
+			return
+		case "/v2/demo/base/manifests/" + digest:
+			data, kind = manifest, "manifest"
+		case "/v2/demo/base/blobs/" + configDigest:
+			data, kind = config, "config"
+		default:
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", media+kind+".v1+json")
+		w.Header().Set("Docker-Content-Digest", "sha256:"+cache.Digest([]byte(data)))
+		w.Write([]byte(data))
+	}))
+	defer registry.Close()
+	imageWorkspace(t)
+	p := project{name: "rules_img base image", src: imageProject.src, targets: []string{"//:image", "//:tarball", "//:list"}, count: 12}
+	dir := os.Getenv(p.src)
+	module, err := os.ReadFile(filepath.Join(dir, "MODULE.bazel"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeWorkspace(t, dir, map[string]string{
+		"MODULE.bazel": string(module) + fmt.Sprintf(`
+images = use_extension("@rules_img//img:extensions.bzl", "images")
+images.pull(name="base", registry=%q, repository="demo/base", digest=%q)
+use_repo(images, "rules_img_images.bzl")`, strings.TrimPrefix(registry.URL, "http://"), digest),
+		"BUILD": `load("@rules_img_images.bzl", "image")
+load("@rules_img//img:image.bzl", "image_manifest")
+image_manifest(name="image", base=image("base"), env={"HELLO":"world"})
+filegroup(name="tarball", srcs=[":image"], output_group="oci_tarball")
+genrule(name="list", srcs=["@rules_img_images.bzl//:inventory.json"], outs=["inventory.json"], cmd="cat $< > $@")`,
+	})
+	ref := p.checkout(t)
+	run(t, ref, os.Getenv("BAZEL_9"), bazel9Args(t.TempDir(), "build", append([]string{"--shell_executable=" + os.Getenv("EXAMPLES_SHELL")}, p.targets...)...)...)
+	want := p.products(t, filepath.Join(ref, "bazel-bin"))
+	local := t.TempDir()
+	cold := p.checkout(t)
+	st := s.build(t, cold, local, p.buildArgs()...)
+	if st.Executed != 8 || st.Restored != 0 {
+		t.Fatalf("cold pull: %+v", st)
+	}
+	compareProducts(t, want, p.products(t, filepath.Join(cold, "fazel-bin")))
+	registry.Close()
+	remote := httptest.NewServer(cache.Store{Dir: local}.Handler())
+	defer remote.Close()
+	for _, httpWorker := range []bool{false, true} {
+		args, disk := p.buildArgs(), local
+		if httpWorker {
+			args, disk = append([]string{"--remote-cache=" + remote.URL}, args...), t.TempDir()
+		}
+		fresh := p.checkout(t)
+		st := s.build(t, fresh, disk, args...)
+		if !st.Hit || st.Evaluations != 0 || st.Executed != 0 || st.Restored != 8 {
+			t.Fatalf("registry offline: %+v", st)
+		}
+		compareProducts(t, want, p.products(t, filepath.Join(fresh, "fazel-bin")))
+		t.Logf("registry offline, HTTP=%t: %d products matched Bazel, %+v", httpWorker, len(want), st)
+	}
 }
 
 func checkImageIndex(t *testing.T, p project, edit func(testing.TB, string), digest string, rerun int) {

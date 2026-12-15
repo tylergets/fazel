@@ -1009,9 +1009,6 @@ func (p *loader) unpackNative(r *rule, kwargs []starlark.Tuple) error {
 	if linkshared != nil && linkshared.Truth() {
 		r.selectErr = fmt.Errorf("linkshared is unsupported")
 	}
-	if r.kind != "toolchain" && !p.a.targetCompatible(p.pkg, r.targetConstraints) {
-		r.selectErr = fmt.Errorf("incompatible target constraints %v", r.targetConstraints)
-	}
 	if neverlink != nil {
 		r.java.neverlink = bool(neverlink.Truth())
 	}
@@ -1040,6 +1037,10 @@ func (p *loader) add(name string, r *rule) error {
 // Skylib's config_setting_group macro lowers OR/AND to chains of aliases.
 // Follow the chosen branch, including aliases in other packages.
 func (p *loader) condition(l label) (bool, error) {
+	return p.matchCondition(l, false)
+}
+
+func (p *loader) matchCondition(l label, constraintOnly bool) (bool, error) {
 	var seen map[label]bool
 	for {
 		if repo, pkg := splitRepository(l.pkg); repo == "platforms" || repo == "platforms~" || repo == "platforms+" {
@@ -1054,6 +1055,9 @@ func (p *loader) condition(l label) (bool, error) {
 			conditions, rules = f.conditions, f.rules
 		}
 		if condition, ok := conditions[l.name]; ok {
+			if constraintOnly {
+				return false, fmt.Errorf("%s is not a constraint value", l)
+			}
 			if p.transitionOutputs != nil {
 				for _, key := range condition.options {
 					if p.transitionOutputs[key] {

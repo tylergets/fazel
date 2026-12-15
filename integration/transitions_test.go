@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -221,21 +222,43 @@ toolchain(name = "arm", toolchain_type = ":kind", toolchain = ":cross_arm",
           exec_compatible_with = ["@platforms//cpu:x86_64"], target_compatible_with = ["@platforms//cpu:aarch64"])
 toolchain(name = "intel", toolchain_type = ":kind", toolchain = ":cross_intel",
           exec_compatible_with = ["@platforms//cpu:x86_64"], target_compatible_with = ["@platforms//cpu:x86_64"])
-report(name = "generate")
+report(name = "generate", target_compatible_with = [":selected_cpu"])
+alias(name = "selected_cpu", actual = "//constraints:cpu")
 platform_transition_filegroup(name = "amd64", target_platform = "@io_bazel_rules_go//go/toolchain:linux_amd64", srcs = [":generate"])
 platform_transition_filegroup(name = "arm64", target_platform = "@io_bazel_rules_go//go/toolchain:linux_arm64", srcs = [":generate"])
-genrule(name = "compare", srcs = [":amd64", ":arm64", ":generate"], outs = ["combined"], cmd = "cat $(SRCS) > $@")`,
+genrule(name = "compare", srcs = [":amd64", ":arm64", ":generate"], outs = ["combined"], cmd = "cat $(SRCS) > $@",
+        target_compatible_with = [":selected_cpu"])
+alias(name = "only_arm", actual = "@platforms//cpu:aarch64")
+report(name = "incompatible", target_compatible_with = [":only_arm"])
+config_setting(name = "fast", values = {"compilation_mode": "fastbuild"})
+alias(name = "flag_alias", actual = ":fast")
+filegroup(name = "invalid", target_compatible_with = [":flag_alias"])`,
+			"constraints/BUILD": `alias(name = "cpu", visibility = ["//visibility:public"], actual = select({
+    "@platforms//cpu:aarch64": "@platforms//cpu:aarch64",
+    "//conditions:default": "@platforms//cpu:x86_64",
+}))`,
 		})
 		return dir
 	}
 	ref, dir := checkout(), checkout()
 	run(t, ref, os.Getenv("BAZEL_9"), bazel9Args(t.TempDir(), "build", "//:compare")...)
-	s.build(t, dir, t.TempDir(), "--repository_disable_download", "//:compare")
+	local := t.TempDir()
+	s.build(t, dir, local, "--repository_disable_download", "//:compare")
 	bin, err := filepath.EvalSymlinks(filepath.Join(ref, "bazel-bin"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	compare(t, bin, dir, ".")
+	for target, message := range map[string]string{
+		"//:incompatible": "incompatible target constraints",
+		"//:invalid":      "not a constraint value",
+	} {
+		cmd := exec.CommandContext(t.Context(), s.binary, "build", "--cache-dir="+local, "--repository_disable_download", target)
+		cmd.Dir = dir
+		if out, err := cmd.CombinedOutput(); err == nil || !strings.Contains(string(out), message) {
+			t.Fatalf("%s: expected %q: %s (%v)", target, message, out, err)
+		}
+	}
 }
 
 // Upstream's CPU split prints its results and indexes branches by name.
