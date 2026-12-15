@@ -99,3 +99,27 @@ wall time (2.77–11.37 s), so compare within this run only.
 FAZEL_BENCHMARK_BASELINE=/absolute/path/to/84e6748/fazel nix develop -c go test \
   -run '^$' -bench '^BenchmarkLintCold$' -benchtime=9x -count=1 -v ./integration
 ```
+
+## Switching worktrees with different lint rules
+
+`BenchmarkLintWorktrees` alternates fresh checkouts with the same
+`MODULE.bazel` and BUILD file. One version of `lint.bzl` passes
+`--ignore=F821` to Ruff. The other reports the undefined name, so the
+expected diagnostics, exit code and SARIF depend on the checkout.
+
+| Fazel | Wall (ms) | Analysis | Inputs | Execution | BUILD evaluations |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `cdec0c3` | 495.4 | 480.3 | 0.319 | 1.439 | 165 |
+| `af9eccc` | 12.57 | 5.182 | 0.282 | 1.752 | 0 |
+
+Medians of ten alternating pairs on a shared Ryzen 9 7940HS with eight
+jobs. Each binary primed its own disk cache with both configurations.
+All 20 timed builds restored eight actions and matched the corresponding
+12 Bazel 9.3.3 products. The new build finished faster in all ten pairs.
+Concurrent checks affected wall times. Checkout creation, cache priming
+and product comparisons were outside the timed interval.
+
+```sh
+FAZEL_BENCHMARK_BASELINE=/absolute/path/to/cdec0c3/fazel nix develop -c go test \
+  -run '^$' -bench '^BenchmarkLintWorktrees$' -benchtime=10x -count=1 -v ./integration
+```

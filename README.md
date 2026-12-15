@@ -466,6 +466,9 @@ The [lint benchmark](benchmarks/LINT_BENCHMARKS.md) compares both tool
 links, human and machine diagnostics, exit codes
 and SARIF reports. Disabling SC2086 in `.shellcheckrc` or fixing F821 in
 `worker.py` reruns only the affected linter's three actions.
+When alternating fresh checkouts with different Ruff flags in `lint.bzl`,
+[caching both analysis graphs](benchmarks/LINT_BENCHMARKS.md#switching-worktrees-with-different-lint-rules)
+cut median wall time from 495 ms to 13 ms across ten pairs.
 
 The cold and shared-disk comparisons cover **51 workloads and 6,294
 products per cache state**: 30 Bazel 7 workloads and 21 Bazel 9 workloads.
