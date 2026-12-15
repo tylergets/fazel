@@ -367,6 +367,19 @@ func (a *analyzer) aspectRule(l label, r *rule, scope aspectScope, kind string, 
 	path := scope.path
 	def := path[len(path)-1]
 	result.propagate = def.attrs
+	var metadata *metadataEdge
+	if r.custom != nil {
+		metadata = r.custom.metadata
+	}
+	if metadata != nil && (def.propagation != nil || slices.Contains(def.attrs, metadata.name) || slices.Contains(def.attrs, "*") || len(path) > 1) {
+		if err := metadata.resolve(); err != nil {
+			return nil, err
+		}
+		attrs[metadata.name] = metadata.targets
+		files = maps.Clone(files)
+		files[metadata.name] = metadata.files
+		metadata = nil
+	}
 	if def.propagation != nil {
 		// The callback sees Labels rather than configured Targets. Save its
 		// selection for consumers of this aspect on the same base path.
@@ -425,8 +438,13 @@ func (a *analyzer) aspectRule(l label, r *rule, scope aspectScope, kind string, 
 		return nil, err
 	}
 	attrs.Freeze()
+	var ruleAttrs, ruleFiles starlark.HasAttrs = record("attr", attrs), &files
+	if metadata != nil {
+		ruleAttrs = &metadataView{ruleAttrs, metadata, false}
+		ruleFiles = &metadataView{&files, metadata, true}
+	}
 	return record("rule", starlark.StringDict{
-		"kind": starlark.String(kind), "attr": record("attr", attrs), "files": &files, "toolchains": tools,
+		"kind": starlark.String(kind), "attr": ruleAttrs, "files": ruleFiles, "toolchains": tools,
 	}), nil
 }
 

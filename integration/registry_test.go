@@ -836,7 +836,12 @@ find(name="found")`,
     ctx.download("https://example.invalid/default.txt", "fallback", sha256="%x")
     tool = ctx.which("fazel-probe")
     suffix = ctx.path(Label("//:suffix"))
+    # Only the string watch can see a change to this sibling: the command
+    # receives a string, not a label or the original ctx.path object.
+    extra = str(suffix.dirname) + "/extra text"
+    ctx.watch(extra)
     result = ctx.execute([tool]).stdout if tool else ctx.read("fallback")
+    result += ctx.execute(["cat", extra]).stdout
     ctx.file("BUILD", 'exports_files(["result"])')
     ctx.file("result", result + (ctx.read(suffix) if suffix.exists else ""))
     return ctx.repo_metadata(reproducible=True)
@@ -866,6 +871,11 @@ find = repository_rule(implementation=_impl)`, sha256.Sum256([]byte("missing")))
 	check("edited!", false)
 	writeWorkspace(t, dir, map[string]string{"suffix": "?"})
 	check("edited?", false)
+	writeWorkspace(t, dir, map[string]string{"extra text": "-one"})
+	check("edited-one?", false)
+	check("edited-one?", true)
+	writeWorkspace(t, dir, map[string]string{"extra text": "-two"})
+	check("edited-two?", false)
 }
 
 func TestArchiveInspection(t *testing.T) {

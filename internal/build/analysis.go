@@ -209,6 +209,8 @@ type analysisState struct {
 	ignored           map[string]bool
 	modules           map[string]*starlark.Program
 	modulePkgs        map[string]string // defining packages, including for analysis-time calls
+	repoMetadata      map[string]labelList
+	repoScratch       []string          // private directories referenced by later repository rules
 	watched           map[string]string // root extension inputs, including absent files
 	downloadFailed    bool
 	producers         map[string]*action   // deferred outputs, including files passed through providers
@@ -442,11 +444,6 @@ func (a *analyzer) matches(g graph, observed map[string]string) bool {
 		if err := g.Repositories.restore(a.repositoryCache); err != nil {
 			return false
 		}
-		for name := range g.MissingFiles {
-			if _, err := os.Stat(g.Repositories.sourcePath(name)); !os.IsNotExist(err) {
-				return false
-			}
-		}
 		for name, digest := range g.RepoTools {
 			if got, err := g.Repositories.toolDigest(name, a.store.Dir); err != nil || got != digest {
 				return false
@@ -463,6 +460,11 @@ func (a *analyzer) matches(g graph, observed map[string]string) bool {
 			}
 		}
 		a = check
+	}
+	for name := range g.MissingFiles {
+		if _, err := os.Stat(g.Repositories.sourcePath(name)); !os.IsNotExist(err) {
+			return false
+		}
 	}
 	if g.Workspace != "" {
 		name, err := workspaceName()
@@ -546,6 +548,11 @@ func analyze(targets []string, store cache.Store, stats *Stats, opts Options) (g
 		repositoryCache: repositoryCache{store: store, jobs: opts.Jobs, offline: opts.DisableDownloads, progress: opts.Progress},
 		graph:           graph{Packages: make(map[string]string), Modules: make(map[string]string), RepoEnv: make(map[string]string)},
 	}, opts)
+	defer func() {
+		for _, dir := range a.repoScratch {
+			os.RemoveAll(dir)
+		}
+	}()
 	ignoreDigest, err := a.readIgnore()
 	if err != nil {
 		return graph{}, err
@@ -554,7 +561,7 @@ func analyze(targets []string, store cache.Store, stats *Stats, opts Options) (g
 	if err != nil {
 		return graph{}, err
 	}
-	keyParts := []string{"graph-v108", runtime.GOOS, runtime.GOARCH, version, opts.Mode, opts.Command, os.Getenv("FAZEL_SCRIPT_SHELL"), ignoreDigest}
+	keyParts := []string{"graph-v109", runtime.GOOS, runtime.GOARCH, version, opts.Mode, opts.Command, os.Getenv("FAZEL_SCRIPT_SHELL"), ignoreDigest}
 	// Worktrees often build identical labels with different SDK versions.
 	// Keep their analysis records side by side rather than overwriting the
 	// last graph whenever a checkout changes the root module.

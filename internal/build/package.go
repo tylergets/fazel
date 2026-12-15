@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"os"
 	"path"
 	"regexp"
 	"slices"
@@ -204,6 +205,7 @@ type loader struct {
 	pkg               string
 	rules             map[string]*rule
 	visibility        stringList
+	metadata          labelList
 	conditions        map[string]configCondition
 	modules           map[string]starlark.StringDict
 	env               starlark.StringDict
@@ -360,12 +362,73 @@ func (a *analyzer) newLoader(pkg string) *loader {
 	return p
 }
 
+// REPO.bazel defaults are shared by all packages and configurations of
+// one repository. Gazelle emits these separately from its generated BUILD.
+func (a *analyzer) defaultMetadata(pkg string) (labelList, error) {
+	repo, _ := splitRepository(pkg)
+	if labels, ok := a.repoMetadata[repo]; ok {
+		return labels, nil
+	}
+	name := "REPO.bazel"
+	if repo != "" {
+		name = path.Join("external", repo, name)
+	}
+	var labels labelList
+	data, err := a.graph.Repositories.readFile(name)
+	switch {
+	case os.IsNotExist(err):
+		if r := a.graph.Repositories[repo]; r == nil || r.Root != "" {
+			if a.graph.MissingFiles == nil {
+				a.graph.MissingFiles = map[string]bool{}
+			}
+			a.graph.MissingFiles[name] = true
+		}
+	case err != nil:
+		return nil, err
+	default:
+		a.graph.Modules[name] = cache.Digest(data)
+		env := starlark.StringDict{
+			"repo": starlark.NewBuiltin("repo", func(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+				for _, pair := range kwargs {
+					switch pair[0] {
+					case starlark.String("default_package_metadata"), starlark.String("default_applicable_licenses"):
+						if err := labels.Unpack(pair[1]); err != nil {
+							return nil, err
+						}
+					}
+				}
+				return starlark.None, nil
+			}),
+			"ignore_directories": starlark.NewBuiltin("ignore_directories", func(*starlark.Thread, *starlark.Builtin, starlark.Tuple, []starlark.Tuple) (starlark.Value, error) {
+				return starlark.None, nil
+			}),
+		}
+		if _, err := starlark.ExecFile(&starlark.Thread{Name: name}, name, data, env); err != nil {
+			return nil, fmt.Errorf("%s: %w", name, err)
+		}
+		for i, text := range labels {
+			if !strings.HasPrefix(text, "@") && !strings.HasPrefix(text, "//") {
+				labels[i] = "//:" + strings.TrimPrefix(text, ":")
+			}
+		}
+	}
+	if a.repoMetadata == nil {
+		a.repoMetadata = make(map[string]labelList)
+	}
+	a.repoMetadata[repo] = labels
+	return labels, nil
+}
+
 func (a *analyzer) evaluate(pkg, filename string, data []byte) (map[string]*rule, map[string]configCondition, error) {
 	p := a.newLoader(pkg)
+	metadata, err := a.defaultMetadata(pkg)
+	if err != nil {
+		return nil, nil, err
+	}
+	p.metadata = metadata
 	thread := p.thread(filename, pkg)
 	// Most packages are evaluated once. Only retain compiled BUILD programs
 	// when a transition starts evaluating other variants in this request.
-	var err error
 	if a.prefix == "" && !bytes.Contains(data, []byte(".pop")) {
 		_, err = starlark.ExecFile(thread, filename, data, p.env)
 	} else {
@@ -1071,8 +1134,8 @@ func (p *loader) builtin(thread *starlark.Thread, fn *starlark.Builtin, args sta
 	switch fn.Name() {
 	case "package":
 		var testonly starlark.Value
-		var licenses, features stringList
-		if err := unpack("default_visibility?", &p.visibility, "default_testonly?", &testonly, "default_applicable_licenses?", &licenses, "features?", &features); err != nil {
+		var features stringList
+		if err := unpack("default_visibility?", &p.visibility, "default_testonly?", &testonly, "default_applicable_licenses?", &p.metadata, "default_package_metadata?", &p.metadata, "features?", &features); err != nil {
 			return nil, err
 		}
 		requests, err := parseFeatures(features)

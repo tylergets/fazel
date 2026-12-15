@@ -238,8 +238,19 @@
         exec ${pkgs.bash}/bin/bash "$@"
       '';
       proto = import ./integration/proto.nix { inherit pkgs ortools protoc36; };
+      # Gazelle's fetch_repo invokes the selected Go SDK. Give both build
+      # tools an offline module proxy with the original upstream bytes.
+      uuidProxy = pkgs.linkFarm "go-module-proxy" (pkgs.lib.mapAttrsToList (ext: hash:
+        let name = "github.com/google/uuid/@v/v1.6.0.${ext}";
+        in { inherit name; path = pkgs.fetchurl { url = "https://proxy.golang.org/${name}"; inherit hash; }; }
+      ) {
+        info = "sha256-2Hu7xHU9VtxRvlU/k5Qh0tpc39PHM8iIzduvrvVtcGA=";
+        mod = "sha256-c9pHtjOLAKCC/UUao1oyc9OtwJuOm7qY2rAQkeQCr24=";
+        zip = "sha256-0PAvN3IX9CcC4lloTgZEHtv1FA3dzDS6m+pWA4s4pu0=";
+      });
       env = {
         CGO_ENABLED = "0";
+        GO_MODULE_PROXY = "file://${uuidProxy}";
         BAZEL_SH = "${pkgs.bash}/bin/bash";
         BAZEL_DISTDIR = "${distdir}";
         BAZEL_REGISTRY = "${registry}";

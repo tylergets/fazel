@@ -30,6 +30,7 @@ type customRule struct {
 	impl       starlark.Callable
 	values     starlark.StringDict
 	files      fileAttributes
+	metadata   *metadataEdge
 	inputs     map[string]inputAttr
 	outputs    map[string][]string
 	deferred   []pendingAttr
@@ -607,9 +608,10 @@ func (p *loader) defineRule(thread *starlark.Thread, _ *starlark.Builtin, args s
 		}
 		var testonly, properties starlark.Value
 		var deprecation string
-		var licenses, features, environments stringList
+		var features, environments stringList
+		metadata := p.metadata
 		params := make([]any, 0, 10+2*len(fields))
-		params = append(params, "name", &r.name, "visibility??", (*visibilityList)(&r.visibility), "tags??", &r.tags, "testonly??", &testonly, "applicable_licenses??", &licenses)
+		params = append(params, "name", &r.name, "visibility??", (*visibilityList)(&r.visibility), "tags??", &r.tags, "testonly??", &testonly, "applicable_licenses??", &metadata, "package_metadata??", &metadata)
 		params = append(params, "deprecation?", &deprecation, "compatible_with?", &environments, "exec_compatible_with?", (*labelList)(&r.execConstraints),
 			"target_compatible_with?", (*labelList)(&r.targetConstraints), "features?", &features, "exec_properties?", &properties)
 		scope := "universal"
@@ -662,6 +664,16 @@ func (p *loader) defineRule(thread *starlark.Thread, _ *starlark.Builtin, args s
 				return nil, err
 			}
 			delete(c.values, key) // implicit outputs appear only in ctx.outputs
+		}
+		// Bazel 9 renamed applicable_licenses and moved the metadata
+		// providers from the exec configuration to the null configuration.
+		meta := "applicable_licenses"
+		if strings.HasPrefix(p.a.bazelVersion, "9.") {
+			meta = "package_metadata"
+		}
+		c.values[meta] = emptyTags
+		if len(metadata) != 0 {
+			c.metadata = &metadataEdge{name: meta, labels: metadata}
 		}
 		if r.templateDeps != nil {
 			if err := r.bindAttr(p, &ruleField{name: "toolchains", kind: "label_list"}, r.templateDeps.list()); err != nil {
@@ -1413,6 +1425,11 @@ func (a *analyzer) configureContext(l label, r *rule, ctx *ruleContext) ([]label
 		return nil, err
 	}
 	ctx.files, ctx.toolchains = filesByAttr, toolchains
+	if m := c.metadata; m != nil {
+		m.a, m.pkg = a, l.pkg
+		ctx.metadata = m
+		filesByAttr[m.name] = nil
+	}
 	if err := a.resolveExecGroups(c.defPkg, c.groups, actions); err != nil {
 		return nil, err
 	}
@@ -1491,7 +1508,7 @@ func (a *analyzer) resolveCustom(l label, r *rule) (target, error) {
 	}
 	// Later aspects need the selected, transitioned edges, not the original
 	// labels. Share the frozen attributes and lazy file sets with them.
-	*c = customRule{class: c.class, cfg: c.cfg, incoming: c.incoming, setting: c.setting, provides: c.provides, values: c.values, files: ctx.files}
+	*c = customRule{class: c.class, cfg: c.cfg, incoming: c.incoming, setting: c.setting, provides: c.provides, values: c.values, files: ctx.files, metadata: c.metadata}
 	return t, nil
 }
 

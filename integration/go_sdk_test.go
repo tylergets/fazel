@@ -151,6 +151,19 @@ func main() { fmt.Printf("{\"openapi\":%q}", api.Version) }
 func TestVitestGoGenerator(t *testing.T) {
 	s := setup(t)
 	p := vitestProject
+	// Exercise the actual repository bootstrap, including go env, the
+	// vendored Gazelle tools, module verification and BUILD generation.
+	t.Setenv("GO_REPOSITORY_USE_HOST_CACHE", "1")
+	t.Setenv("GOPROXY", os.Getenv("GO_MODULE_PROXY"))
+	t.Setenv("GOPATH", t.TempDir())
+	t.Setenv("GOCACHE", t.TempDir())
+	t.Setenv("GOMODCACHE", t.TempDir())
+	// Go makes extracted modules read-only.
+	t.Cleanup(func() {
+		if err := exec.Command("go", "clean", "-modcache").Run(); err != nil {
+			t.Error(err)
+		}
+	})
 	checkout := func(llvm bool) string {
 		dir := vitestProject.checkout(t)
 		read := func(file string) string {
@@ -161,6 +174,11 @@ func TestVitestGoGenerator(t *testing.T) {
 			return string(data)
 		}
 		module := read("MODULE.bazel") + "\n" + goGeneratorModule(t, dir) + `
+bazel_dep(name="gazelle", version="0.51.3")
+bazel_dep(name="package_metadata", version="0.0.7")
+go_deps = use_extension("@gazelle//:extensions.bzl", "go_deps")
+go_deps.from_file(go_mod="//:go.mod")
+use_repo(go_deps, "com_github_google_uuid")
 bazel_dep(name="llvm", version="0.8.27")
 glibc = use_extension("@llvm//runtimes/glibc/extension:glibc.bzl", "glibc")
 use_repo(glibc, "glibc")
@@ -170,9 +188,23 @@ register_toolchains("@glibc//:all")
 			module += `register_toolchains("@llvm//toolchain:all")`
 		}
 		writeWorkspace(t, dir, map[string]string{
-			"MODULE.bazel":  module,
-			"BUILD":         strings.ReplaceAll(read("BUILD"), `data = [":lib",`, `data = [":schema", ":lib",`) + "\n" + schemaRule,
-			"case0.test.js": `test("generated OpenAPI schema", () => expect(require("./schema.json")).toEqual({openapi:"3.1.0"}));`,
+			"MODULE.bazel": module,
+			"BUILD":        strings.ReplaceAll(read("BUILD"), `data = [":lib",`, `data = [":schema", ":lib",`) + "\n" + schemaRule,
+			"go.mod":       "module example.org/demo\ngo 1.26.0\nrequire github.com/google/uuid v1.6.0\n",
+			"go.sum":       uuidSum,
+			"lib/goidc/BUILD.bazel": `load("@rules_go//go:def.bzl", "go_library")
+go_library(name="goidc", srcs=["goidc.go"], importpath="example.org/demo/lib/goidc",
+    deps=["@com_github_google_uuid//:uuid"], visibility=["//visibility:public"])`,
+			"lib/goidc/goidc.go": `package goidc
+import "github.com/google/uuid"
+var ID = uuid.Nil.String()
+`,
+			"ionic/api/BUILD.bazel": strings.Replace(read("ionic/api/BUILD.bazel"), "go_library(name=", `go_library(deps=["//lib/goidc:goidc"], name=`, 1),
+			"ionic/api/api.go": `package api
+import "example.org/demo/lib/goidc"
+var Version = "3.1.0-" + goidc.ID
+`,
+			"case0.test.js": `test("generated OpenAPI schema", () => expect(require("./schema.json")).toEqual({openapi:"3.1.0-00000000-0000-0000-0000-000000000000"}));`,
 		})
 		return dir
 	}
@@ -180,18 +212,57 @@ register_toolchains("@glibc//:all")
 	// fetches the LLVM source distribution if its registration is present.
 	ref := checkout(false)
 	flags := []string{"--jobs=8", "--repo_env=BAZEL_DO_NOT_DETECT_CPP_TOOLCHAIN=1",
+		"--repo_env=GO_REPOSITORY_USE_HOST_CACHE", "--repo_env=GOPATH", "--repo_env=GOMODCACHE", "--repo_env=GOCACHE", "--repo_env=GOPROXY",
 		"--spawn_strategy=processwrapper-sandbox", "--shell_executable=" + os.Getenv("EXAMPLES_SHELL")}
 	run(t, ref, os.Getenv("BAZEL_9"), bazel9Args(t.TempDir(), "build", append(flags, p.targets...)...)...)
 	p.src = goGenerator.src
-	p.count += 395 // pure-Go generator and schema
-	want := p.products(t, filepath.Join(ref, "bazel-bin"))
+	p.count += 401 // pure-Go generator, schema and two additional libraries
+	products := func(dir, tool string) map[string]fingerprint {
+		t.Helper()
+		files := p.products(t, filepath.Join(dir, tool+"-bin"))
+		// The link action consumes package_metadata's unconfigured JSON.
+		const subdir = "fastbuild-noconfig/bin"
+		meta := p.scan(t, filepath.Join(dir, tool+"-out", subdir), dir)
+		if len(meta) != 1 {
+			t.Fatalf("expected one metadata product: %v", meta)
+		}
+		for name, file := range meta {
+			files[filepath.Join(subdir, name)] = file
+		}
+		return files
+	}
+	want := products(ref, "bazel")
 	local := t.TempDir()
+	targets := append([]string{"--repository_disable_download", "--jobs=8"}, p.targets...)
 	for _, version := range []string{"9.3.3", ""} {
 		t.Setenv("USE_BAZEL_VERSION", version)
+		if version == "" {
+			t.Setenv("GO_REPOSITORY_USE_HOST_CACHE", "0")
+			t.Setenv("GO_REPOSITORY_USE_HOST_MODCACHE", "0")
+			t.Setenv("TMPDIR", t.TempDir())
+		}
 		dir := checkout(true)
-		s.testVitest(t, dir, local, append([]string{"--repository_disable_download"}, p.targets...))
+		s.testVitest(t, dir, local, targets)
 		if version != "" {
-			compareProducts(t, want, p.products(t, filepath.Join(dir, "fazel-bin")))
+			compareProducts(t, want, products(dir, "fazel"))
+			// Prime the separate build graph with the test's action results.
+			if st := s.build(t, dir, local, targets...); st.Executed != 0 || st.Restored != 161 {
+				t.Fatalf("build after test: %+v", st)
+			}
+			t.Run("fresh worker without Go SDK", func(t *testing.T) {
+				remote := httptest.NewServer(cache.Store{Dir: local}.Handler())
+				defer remote.Close()
+				omitDistFiles(t, "go1.27.4.linux-amd64.tar.gz", "")
+				fresh := checkout(true)
+				st := s.build(t, fresh, t.TempDir(), append([]string{"--remote-cache=" + remote.URL}, targets...)...)
+				if !st.Hit || st.Evaluations != 0 || st.Executed != 0 || st.Restored != 161 {
+					t.Fatalf("fresh worker: %+v", st)
+				}
+				compareProducts(t, want, products(fresh, "fazel"))
+				t.Logf("%d products matched Bazel after HTTP restoration: %+v", len(want), st)
+			})
+		} else if dirs, err := filepath.Glob(filepath.Join(os.TempDir(), "fazel-repo-*")); err != nil || len(dirs) != 0 {
+			t.Fatalf("repository scratch directories left after analysis: %v %v", dirs, err)
 		}
 		// Probe and then require the very same configured toolchain.
 		writeWorkspace(t, dir, map[string]string{
@@ -420,11 +491,12 @@ genrule(name="version", srcs=[WASM], outs=["version.txt"],
 	}
 }
 
+const uuidSum = "github.com/google/uuid v1.6.0 h1:NIvaJDMOsjHA8n1jAhLSgzrAzy1Hgr+hNrb57e+94F0=\n"
+
 // go_deps follows go.work to both modules and probes a sibling checksum
 // file via path.dirname. Gazelle itself contributes another go.work.
 func TestGazelleGoDeps(t *testing.T) {
 	s := setup(t)
-	const sum = "github.com/google/uuid v1.6.0 h1:NIvaJDMOsjHA8n1jAhLSgzrAzy1Hgr+hNrb57e+94F0=\n"
 	checkout := func() string {
 		dir := t.TempDir()
 		writeWorkspace(t, dir, map[string]string{
@@ -443,7 +515,7 @@ use_repo(go_deps, "bazel_gazelle_go_repository_config", "com_github_google_uuid"
 			"go.work":      "go 1.26.0\nuse (\n ./api\n ./tools\n)\n",
 			"api/BUILD":    `exports_files(["go.mod", "go.sum"])`,
 			"api/go.mod":   "module example.org/api\ngo 1.26.0\nrequire github.com/google/uuid v1.6.0\n",
-			"api/go.sum":   sum,
+			"api/go.sum":   uuidSum,
 			"tools/BUILD":  `exports_files(["go.mod"])`,
 			"tools/go.mod": "module example.org/tools\ngo 1.26.0\n",
 			"BUILD": `exports_files(["go.work"])
@@ -484,7 +556,7 @@ use_repo(go_deps, "bazel_gazelle_go_repository_config", "com_github_google_uuid"
 		}
 		check(false, 0)
 		check(true, 4)
-		writeWorkspace(t, dir, map[string]string{"go.work.sum": sum})
+		writeWorkspace(t, dir, map[string]string{"go.work.sum": uuidSum})
 		check(false, 4)
 		check(true, 4)
 	}

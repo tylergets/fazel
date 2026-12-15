@@ -7,7 +7,6 @@ import (
 	"path/filepath"
 	"strings"
 
-	"fazel/internal/cache"
 	"go.starlark.net/starlark"
 )
 
@@ -74,6 +73,35 @@ func (w *repoWork) source(l labelValue) (repoSource, error) {
 	return repoSource{w, l, filename}, err
 }
 
+// A repository may stringify a label path, append a sibling, or pass it
+// through another repository's configuration file (e.g. Gazelle's GOROOT).
+// Recover the logical name so graph validation never uses a worker's path.
+func (w *repoWork) absoluteSource(filename string) (repoSource, error) {
+	if src, ok := w.sources[filename]; ok {
+		return src, nil
+	}
+	if !filepath.IsAbs(filename) || filepath.Clean(filename) != filename {
+		return repoSource{}, fmt.Errorf("invalid absolute source path %q", filename)
+	}
+	for name, r := range w.a.graph.Repositories {
+		if r.localRoot == "" {
+			continue
+		}
+		if rel, ok := strings.CutPrefix(filename, r.localRoot+"/"); ok && validTargetName(rel) {
+			return repoSource{w, labelValue{label{"external/" + name, rel}}, filename}, nil
+		}
+	}
+	root, err := os.Getwd()
+	if err != nil {
+		return repoSource{}, err
+	}
+	rel, err := filepath.Rel(root, filename)
+	if err != nil || !validTargetName(rel) || strings.HasPrefix(rel, "external/") {
+		return repoSource{}, fmt.Errorf("path outside workspace or materialized repositories: %q", filename)
+	}
+	return repoSource{w, labelValue{label{"", rel}}, filename}, nil
+}
+
 func (w *repoWork) trackSource(name, digest string) {
 	if !strings.HasPrefix(name, "external/") {
 		if w.a.watched == nil {
@@ -116,25 +144,34 @@ func (s repoSource) observe() (starlark.Bool, error) {
 		w.trackSource(name, digest)
 		return true, nil
 	}
-	data, err := os.ReadFile(s.filename)
+	info, err := os.Stat(s.filename)
 	if os.IsNotExist(err) {
 		w.trackSource(name, "")
 		return false, nil
 	}
 	if err != nil {
-		if info, statErr := os.Stat(s.filename); statErr == nil && info.IsDir() {
-			// Track local directory existence without reading its contents.
-			// Pinned directories follow their repository recipe.
-			if src := g.Repositories.sourcePath(name); !filepath.IsAbs(src) {
-				w.trackExistence(src, true)
-			} else {
-				w.dynamicInputs = true
-			}
-			return true, nil
-		}
 		return false, err
 	}
-	w.trackSource(name, cache.Digest(data))
+	if info.IsDir() {
+		// Pinned directories follow their repository recipe.
+		if src := g.Repositories.sourcePath(name); !filepath.IsAbs(src) {
+			w.trackExistence(src, true)
+		} else {
+			w.dynamicInputs = true
+		}
+		return true, nil
+	}
+	var memoDir string
+	if repo, _ := splitRepository(name); repo != "" {
+		if r := g.Repositories[repo]; r != nil && r.localRoot != "" {
+			memoDir = w.a.store.Dir
+		}
+	}
+	digest, err := fileDigest(s.filename, info, memoDir)
+	if err != nil {
+		return false, err
+	}
+	w.trackSource(name, digest)
 	return true, nil
 }
 
@@ -146,17 +183,22 @@ func (w *repoWork) watch(_ *starlark.Thread, fn *starlark.Builtin, args starlark
 	if p, ok := value.(workspacePath); ok && p.name != "" {
 		value = labelValue{label{"", p.name}}
 	}
-	src, ok := value.(repoSource)
-	if l, label := value.(labelValue); label {
-		var err error
-		src, err = w.source(l)
-		if err != nil {
-			return nil, err
-		}
-	} else if !ok {
+	var src repoSource
+	var err error
+	switch v := value.(type) {
+	case repoSource:
+		src = v
+	case labelValue:
+		src, err = w.source(v)
+	case starlark.String:
+		src, err = w.absoluteSource(string(v))
+	default:
 		return nil, fmt.Errorf("watch requires a label or source path")
 	}
-	_, err := src.observe()
+	if err != nil {
+		return nil, err
+	}
+	_, err = src.observe()
 	return starlark.None, err
 }
 

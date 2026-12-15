@@ -33,6 +33,8 @@ type repoWork struct {
 	metadata      map[string]metadataFile
 	downloads     map[string]*downloadedFile
 	sources       map[string]repoSource
+	workdirs      map[string]string
+	exportsRoot   bool
 	inputs        repoInputs
 	dynamicInputs bool
 	module        bool
@@ -68,6 +70,9 @@ func (w *repoWork) open() error {
 
 func (w *repoWork) close() {
 	w.transfers.Wait()
+	for _, dir := range w.workdirs {
+		os.RemoveAll(dir)
+	}
 	if w.probe != nil {
 		w.probe.discard()
 	}
@@ -82,7 +87,15 @@ func (w *repoWork) closeRoot() {
 		dir := w.root.Name()
 		w.root.Close()
 		w.root = nil
-		os.RemoveAll(dir)
+		if w.exportsRoot {
+			// A later rule may use a writable cache named in a generated
+			// configuration (Gazelle's go.env). Keep the private directory
+			// alive until analysis finishes, separate from published files.
+			w.a.repoScratch = append(w.a.repoScratch, dir)
+			w.exportsRoot = false
+		} else {
+			os.RemoveAll(dir)
+		}
 	}
 }
 
@@ -330,6 +343,10 @@ func (w *repoWork) writeFile(value starlark.Value, content string, executable bo
 		return nil, err
 	}
 	// Replace the entry so an earlier write cannot supply its mode.
+	if strings.Contains(content, w.root.Name()) {
+		w.exportsRoot = true
+		w.dynamicInputs = true
+	}
 	if err := w.root.Remove(name); err != nil && !os.IsNotExist(err) {
 		return nil, err
 	}
@@ -346,6 +363,13 @@ func (w *repoWork) read(_ *starlark.Thread, _ *starlark.Builtin, args starlark.T
 }
 
 func (w *repoWork) readFile(value starlark.Value, watch bool) ([]byte, error) {
+	if text, ok := starlark.AsString(value); ok && filepath.IsAbs(text) {
+		src, err := w.absoluteSource(text)
+		if err != nil {
+			return nil, err
+		}
+		value = src
+	}
 	if src, ok := value.(repoSource); ok {
 		value = src.label
 	}
@@ -521,15 +545,7 @@ func (w *repoWork) repoPath(_ *starlark.Thread, _ *starlark.Builtin, args starla
 		return src, nil
 	}
 	if text, ok := starlark.AsString(value); ok && filepath.IsAbs(text) {
-		root, err := os.Getwd()
-		if err != nil {
-			return nil, err
-		}
-		name, err := filepath.Rel(root, text)
-		if err != nil {
-			return nil, err
-		}
-		return w.workspacePath(name)
+		return w.absoluteSource(text)
 	}
 	var name string
 	if value != starlark.String("") && value != starlark.String(".") {
@@ -582,6 +598,30 @@ func (w *repoWork) resolveTool(l labelValue) (string, error) {
 	return src.filename, nil
 }
 
+// A repository tool may build from a pinned dependency's root. Share a
+// private copy between calls in this rule, never a writable cached tree.
+func (w *repoWork) workingCopy(dir string) (string, error) {
+	if private := w.workdirs[dir]; private != "" {
+		return private, nil
+	}
+	for _, r := range w.a.graph.Repositories {
+		if r.localRoot != dir || !r.Archive.pinned() {
+			continue
+		}
+		private, err := os.MkdirTemp("", "fazel-repo-cwd-*")
+		if err != nil {
+			return "", err
+		}
+		if w.workdirs == nil {
+			w.workdirs = map[string]string{}
+		}
+		w.workdirs[dir] = private
+		w.dynamicInputs = true
+		return private, os.CopyFS(private, os.DirFS(dir))
+	}
+	return "", fmt.Errorf("unsupported repository working directory %q", dir)
+}
+
 func (w *repoWork) execute(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 	var arguments *starlark.List
 	var dir string
@@ -602,7 +642,15 @@ func (w *repoWork) execute(_ *starlark.Thread, _ *starlark.Builtin, args starlar
 	case repoExecutable:
 		tool = v.String()
 	case starlark.String:
-		tool, err = w.lookupTool(string(v))
+		if filepath.IsAbs(string(v)) && string(v) != os.Getenv("BAZEL_SH") {
+			src, sourceErr := w.absoluteSource(string(v))
+			if sourceErr != nil {
+				return nil, sourceErr
+			}
+			tool, err = w.resolveTool(src.label)
+		} else {
+			tool, err = w.lookupTool(string(v))
+		}
 		if err == nil && tool == "" {
 			return execResult(256, "", "executable not found: "+string(v)), nil
 		}
@@ -614,6 +662,10 @@ func (w *repoWork) execute(_ *starlark.Thread, _ *starlark.Builtin, args starlar
 	}
 	var argv []string
 	for i := 1; i < arguments.Len(); i++ {
+		if p, ok := arguments.Index(i).(repoPath); ok && p.work == w {
+			argv = append(argv, p.String())
+			continue
+		}
 		if src, ok := arguments.Index(i).(repoSource); ok {
 			if _, err := src.observe(); err != nil {
 				return nil, err
@@ -655,7 +707,15 @@ func (w *repoWork) execute(_ *starlark.Thread, _ *starlark.Builtin, args starlar
 	defer cancel()
 	cmd := exec.CommandContext(ctx, tool, argv...)
 	cmd.Dir = w.root.Name()
-	if dir != "" && dir != "." {
+	if filepath.IsAbs(dir) && dir != cmd.Dir {
+		cmd.Dir, err = w.workingCopy(dir)
+		if err != nil {
+			return nil, err
+		}
+		for i := 1; i < len(cmd.Args); i++ {
+			cmd.Args[i] = strings.ReplaceAll(cmd.Args[i], dir, cmd.Dir)
+		}
+	} else if dir != "" && dir != "." && dir != cmd.Dir {
 		name, err := w.relativePath(starlark.String(dir))
 		if err != nil {
 			return nil, err
@@ -667,6 +727,20 @@ func (w *repoWork) execute(_ *starlark.Thread, _ *starlark.Builtin, args starlar
 	}
 	cmd.Env = []string{"PATH=" + repositoryToolPath(w.a.graph.RepoEnv)}
 	w.inputs.Executed = true
+	// go env derives cache defaults from the home directory and GOPATH,
+	// even when the caller only asks about GOMODCACHE.
+	if filepath.Base(tool) == "go" && len(argv) > 0 && argv[0] == "env" {
+		for _, key := range []string{"HOME", "XDG_CACHE_HOME", "XDG_CONFIG_HOME", "GOENV", "GOPATH"} {
+			w.lookupEnv(key)
+		}
+	}
+	// In addition to declared environ, pass variables explicitly queried
+	// by this rule. Keep PATH under repositoryToolPath's control.
+	for key := range w.inputs.Env {
+		if value, ok := os.LookupEnv(key); ok && key != "PATH" {
+			cmd.Env = append(cmd.Env, key+"="+value)
+		}
+	}
 	for _, key := range w.environ {
 		if value, ok := os.LookupEnv(key); ok {
 			cmd.Env = append(cmd.Env, key+"="+value)

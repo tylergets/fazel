@@ -50,7 +50,7 @@ func (a *analyzer) cachedGraph(store cache.Store, key string) (graph, bool) {
 		}
 		observed = make(map[string]string, len(paths))
 		for _, name := range paths {
-			if !validPath(name) || strings.HasPrefix(name, "external/") {
+			if !validTargetName(name) || strings.HasPrefix(name, "external/") {
 				return graph{}, false
 			}
 			src, err := os.ReadFile(name)

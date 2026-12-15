@@ -77,6 +77,7 @@ type ruleContext struct {
 	attr, file, executable *starlarkstruct.Struct
 	outputs                *ruleOutputs
 	files                  fileAttributes
+	metadata               *metadataEdge
 	locations              map[label][]locationSource
 	toolchains             starlark.Value
 }
@@ -212,8 +213,14 @@ func (c *ruleContext) Attr(name string) (starlark.Value, error) {
 		}
 		return vars, nil
 	case "attr":
+		if c.metadata != nil {
+			return &metadataView{c.attr, c.metadata, false}, nil
+		}
 		return c.attr, nil
 	case "files":
+		if c.metadata != nil {
+			return &metadataView{&c.files, c.metadata, true}, nil
+		}
 		return &c.files, nil
 	case "file":
 		return c.file, nil
