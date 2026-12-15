@@ -4,12 +4,14 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"os/exec"
 	"path"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -659,11 +661,27 @@ func (w *repoWork) workingCopy(dir string) (string, error) {
 	return "", fmt.Errorf("unsupported repository working directory %q", dir)
 }
 
+// A rule may interpolate ctx.path(label) into a shell command or an
+// environment value. Track the source just as for a direct path argument.
+func (w *repoWork) observeCommandPaths(text string) error {
+	for filename, src := range w.sources {
+		if strings.Contains(text, filename) {
+			if _, err := src.observe(); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 func (w *repoWork) execute(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 	var arguments *starlark.List
+	var environment *starlark.Dict
 	var dir string
 	timeout := 600
-	if err := starlark.UnpackArgs("execute", args, kwargs, "arguments", &arguments, "timeout?", &timeout, "working_directory??", &dir); err != nil {
+	quiet := true
+	if err := starlark.UnpackArgs("execute", args, kwargs, "arguments", &arguments, "timeout?", &timeout,
+		"environment?", &environment, "quiet?", &quiet, "working_directory??", &dir); err != nil {
 		return nil, err
 	}
 	if arguments.Len() == 0 || timeout <= 0 {
@@ -714,27 +732,14 @@ func (w *repoWork) execute(_ *starlark.Thread, _ *starlark.Builtin, args starlar
 		if !ok {
 			return nil, fmt.Errorf("execute argument %d must be a string", i)
 		}
-		// bazel_lib interpolates ctx.path(patch) into a shell command.
-		// Its contents must invalidate analysis just like a path argument.
-		for filename, src := range w.sources {
-			if strings.Contains(arg, filename) {
-				if _, err := src.observe(); err != nil {
-					return nil, err
-				}
-			}
+		if err := w.observeCommandPaths(arg); err != nil {
+			return nil, err
 		}
 		argv = append(argv, arg)
 	}
 	if w.archive != nil {
 		if err := w.prepareArchiveCommand(); err != nil {
 			return nil, err
-		}
-	}
-	// A path interpolated before execute() refers to a read-only snapshot.
-	// Commands must see later writes and only modify the private tree.
-	for snapshot := range w.snapshots {
-		for i, arg := range argv {
-			argv[i] = strings.ReplaceAll(arg, snapshot, w.root.Name())
 		}
 	}
 	if err := w.open(); err != nil {
@@ -749,9 +754,6 @@ func (w *repoWork) execute(_ *starlark.Thread, _ *starlark.Builtin, args starlar
 		if err != nil {
 			return nil, err
 		}
-		for i := 1; i < len(cmd.Args); i++ {
-			cmd.Args[i] = strings.ReplaceAll(cmd.Args[i], dir, cmd.Dir)
-		}
 	} else if dir != "" && dir != "." && dir != cmd.Dir {
 		name, err := w.relativePath(starlark.String(dir))
 		if err != nil {
@@ -761,6 +763,20 @@ func (w *repoWork) execute(_ *starlark.Thread, _ *starlark.Builtin, args starlar
 			return nil, err
 		}
 		cmd.Dir = filepath.Join(cmd.Dir, name)
+	}
+	// Paths interpolated before execute() may refer to read-only snapshots.
+	// Commands must see later writes and only modify the private tree.
+	privatePaths := func(text string) string {
+		for snapshot := range w.snapshots {
+			text = strings.ReplaceAll(text, snapshot, w.root.Name())
+		}
+		if filepath.IsAbs(dir) && dir != cmd.Dir {
+			text = strings.ReplaceAll(text, dir, cmd.Dir)
+		}
+		return text
+	}
+	for i := 1; i < len(cmd.Args); i++ {
+		cmd.Args[i] = privatePaths(cmd.Args[i])
 	}
 	cmd.Env = []string{"PATH=" + repositoryToolPath(w.a.graph.RepoEnv)}
 	w.inputs.Executed = true
@@ -783,8 +799,34 @@ func (w *repoWork) execute(_ *starlark.Thread, _ *starlark.Builtin, args starlar
 			cmd.Env = append(cmd.Env, key+"="+value)
 		}
 	}
+	// Overrides belong to this subprocess only. Bazel 9 also accepts
+	// None to unset a variable inherited from the repository environment.
+	if environment != nil {
+		for key, value := range environment.Entries() {
+			k, ok := starlark.AsString(key)
+			if !ok || k == "" || strings.ContainsAny(k, "=\x00") {
+				return nil, fmt.Errorf("execute: invalid environment key %s", key)
+			}
+			if value == starlark.None && strings.HasPrefix(w.a.bazelVersion, "9.") {
+				cmd.Env = slices.DeleteFunc(cmd.Env, func(entry string) bool { return strings.HasPrefix(entry, k+"=") })
+				continue
+			}
+			v, ok := starlark.AsString(value)
+			if !ok || strings.ContainsRune(v, 0) {
+				return nil, fmt.Errorf("execute: invalid environment value for %s", key)
+			}
+			if err := w.observeCommandPaths(v); err != nil {
+				return nil, err
+			}
+			cmd.Env = append(cmd.Env, k+"="+privatePaths(v))
+		}
+	}
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	if !quiet {
+		cmd.Stdout = io.MultiWriter(&stdout, os.Stderr)
+		cmd.Stderr = io.MultiWriter(&stderr, os.Stderr)
+	}
 	if w.a.progress != nil {
 		defer w.a.progress.Activity("Running repository tool " + filepath.Base(tool))()
 	}

@@ -940,6 +940,51 @@ find = repository_rule(implementation=_impl)`, sha256.Sum256([]byte("missing")))
 	check("edited-two-transitive?", true)
 }
 
+func TestRepositoryCommandEnvironment(t *testing.T) {
+	s := setup(t)
+	t.Setenv("FAZEL_REPO_PROBE", "inherited")
+	dir, local := t.TempDir(), t.TempDir()
+	writeWorkspace(t, dir, map[string]string{
+		"MODULE.bazel": `module(name="demo")
+probe = use_repo_rule("//:env.bzl", "probe")
+probe(name="probe")`,
+		"env.bzl": `def _probe(ctx):
+    env = {"INPUT": str(ctx.path(Label("//:input"))), "FAZEL_REPO_PROBE": "override"}
+    result = ctx.execute(["bash", "-ec", 'printf "%s:%s" "$(cat "$INPUT")" "$FAZEL_REPO_PROBE"; printf ":err" >&2'],
+                         environment=env, quiet=False)
+    inherited = ctx.execute(["bash", "-ec", 'printf ":%s" "$FAZEL_REPO_PROBE"'], quiet=True)
+    ctx.file("BUILD", 'exports_files(["output"])')
+    ctx.file("output", result.stdout + result.stderr + inherited.stdout)
+probe = repository_rule(implementation=_probe, environ=["FAZEL_REPO_PROBE"])`,
+		"input": "one",
+		"BUILD": `genrule(name="copy", srcs=["@probe//:output"], outs=["out"], cmd="cat $< > $@")`,
+	})
+	check := func(msg, want string) {
+		t.Helper()
+		cmd := exec.CommandContext(t.Context(), s.binary, "build", "--cache-dir="+local, "//:copy")
+		cmd.Dir = dir
+		log, err := cmd.CombinedOutput()
+		if err != nil || !bytes.Contains(log, []byte(msg)) || !bytes.Contains(log, []byte(":err")) || bytes.Contains(log, []byte(":inherited")) {
+			t.Fatalf("command log: %q, %v", log, err)
+		}
+		if data, err := os.ReadFile(filepath.Join(dir, "fazel-bin/out")); err != nil || string(data) != want {
+			t.Fatalf("want %q: %q, %v", want, data, err)
+		}
+	}
+	t.Setenv("USE_BAZEL_VERSION", "")
+	check("one:override", "one:override:err:inherited")
+	writeWorkspace(t, dir, map[string]string{"input": "two"})
+	check("two:override", "two:override:err:inherited")
+	editArchiveSource(t, filepath.Join(dir, "env.bzl"), `"override"`, "None")
+	cmd := exec.CommandContext(t.Context(), s.binary, "build", "--cache-dir="+local, "//:copy")
+	cmd.Dir = dir
+	if log, err := cmd.CombinedOutput(); err == nil || !bytes.Contains(log, []byte("invalid environment value")) {
+		t.Fatalf("Bazel 7 accepted None: %s (%v)", log, err)
+	}
+	t.Setenv("USE_BAZEL_VERSION", "9.3.3")
+	check("two:", "two::err:inherited")
+}
+
 func TestGeneratedRepositoryPayload(t *testing.T) {
 	s := setup(t)
 	dir, local, dist := t.TempDir(), t.TempDir(), t.TempDir()
@@ -1096,12 +1141,13 @@ def _unpack(ctx):
         "{text}": ctx.read(src),
     }, executable=False)
     cmd = ctx.execute(["bash", "-ec", """
-cat receipt > "$(dirname "$1")/generated"
+test "$1" = "$SOURCE"
+cat receipt > "$(dirname "$SOURCE")/generated"
 mkdir mirror
 head -c 1048576 /dev/zero > mirror/tool
 cat receipt >> mirror/tool
 chmod +x mirror/tool
-""", "_", str(src)])
+""", "_", str(src)], environment={"SOURCE": str(src)})
     if cmd.return_code:
         fail(cmd.stderr)
 unpack = repository_rule(implementation=_unpack, attrs={"digest": attr.string()})`,
