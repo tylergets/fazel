@@ -531,6 +531,7 @@ type resolver struct {
 	a          *analyzer
 	modules    []*module
 	pending    map[string]func() error
+	deferred   map[string]repoImport // canonical labels whose extensions haven't run
 	imports    map[string]map[string]repoImport
 	overrides  map[string]string
 	single     map[string]versionOverride
@@ -830,7 +831,7 @@ func (r *resolver) resolveName(from, alias string, lazy bool) (string, error) {
 		return r.resolveName("", imp.rootAlias, lazy)
 	}
 	if imp.ext != nil {
-		name, err := r.extend(imp.ext.from, imp, lazy)
+		name, err := r.extend(imp, lazy)
 		if err == nil && !imp.ext.resolving {
 			r.imports[from][alias] = repoImport{name: name}
 		}
@@ -844,6 +845,12 @@ func (r *resolver) resolveName(from, alias string, lazy bool) (string, error) {
 
 func (r *resolver) materialize(name, alias string) (string, error) {
 	repos := r.a.graph.Repositories
+	if imp, ok := r.deferred[name]; ok {
+		delete(r.deferred, name)
+		if repos[name] == nil && r.pending[name] == nil {
+			return r.extend(imp, false)
+		}
+	}
 	if generate := r.pending[name]; generate != nil {
 		if r.a.progress != nil {
 			defer r.a.progress.Activity("Preparing @" + alias)()
@@ -881,45 +888,38 @@ func (r *resolver) materialize(name, alias string) (string, error) {
 	return name, nil
 }
 
-func (r *resolver) extend(from string, imp repoImport, lazy bool) (string, error) {
+func (r *resolver) extend(imp repoImport, lazy bool) (string, error) {
+	ext := imp.ext
+	from := ext.from
 	parent := ""
 	if from != "" {
 		parent = "external/" + from
 	}
-	ext := imp.ext
-	if from != "" && strings.HasPrefix(ext.file, "//") {
+	if !lazy && from != "" && strings.HasPrefix(ext.file, "//") {
 		if _, err := r.materialize(from, from); err != nil {
 			return "", err
 		}
 	}
+	var l label
 	if ext.resolving {
 		if !lazy || ext.loading == nil {
 			return "", fmt.Errorf("repository cycle loading %s", ext.file)
 		}
-		if ext.direct != nil {
-			// A rule can construct a Label in its own repository while
-			// loading. Its name is independent of the implementation.
-			return r.directPrefix(from, ext.symbol) + imp.name, nil
+		l = *ext.loading
+	} else {
+		ext.resolving = true
+		defer func() { ext.resolving, ext.loading = false, nil }()
+		var err error
+		l, err = r.a.parseLabelMode(parent, ext.file, lazy)
+		if err != nil {
+			return "", err
 		}
-		// rules_python names its own generated repositories while loading
-		// config.bzl. Label construction only needs the canonical mapping.
-		l := *ext.loading
-		root := r.modules[0]
-		for _, use := range root.uses {
-			if alias := use.overrides[imp.name]; alias != "" && use.symbol == ext.symbol && root.usesFile("", use.file, l) {
-				return r.resolveName("", alias, true)
-			}
+		// Only a running implementation can legitimately refer to its own
+		// generated labels. A cycle while mapping aliases has no such base.
+		if !lazy {
+			ext.loading = &l
 		}
-		owner, _ := splitRepository(l.pkg)
-		return r.extensionPrefix(owner, ext.symbol) + imp.name, nil
 	}
-	ext.resolving = true
-	defer func() { ext.resolving, ext.loading = false, nil }()
-	l, err := r.a.parseLabel(parent, ext.file)
-	if err != nil {
-		return "", err
-	}
-	ext.loading = &l
 	owner, _ := splitRepository(l.pkg)
 	symbol := ext.symbol
 	prefix := r.extensionPrefix(owner, symbol)
@@ -931,6 +931,26 @@ func (r *resolver) extend(from string, imp repoImport, lazy bool) (string, error
 	key := prefix
 	if ext.direct != nil {
 		key = name
+	}
+	// Label construction needs only the canonical mapping. For example,
+	// rules_go exports a list of nogo analyzers from Gazelle's go_deps.
+	// Loading go:def.bzl must not run Gazelle or fetch an SDK for them.
+	if lazy {
+		if ext.direct == nil {
+			root := r.modules[0]
+			for _, use := range root.uses {
+				if alias := use.overrides[imp.name]; alias != "" && use.symbol == symbol && root.usesFile("", use.file, l) {
+					return r.resolveName("", alias, true)
+				}
+			}
+		}
+		if !r.extensions[key] {
+			if r.deferred == nil {
+				r.deferred = make(map[string]repoImport)
+			}
+			r.deferred[name] = imp
+		}
+		return name, nil
 	}
 	if !r.extensions[key] {
 		if r.a.progress != nil {
@@ -971,15 +991,12 @@ func (r *resolver) extend(from string, imp repoImport, lazy bool) (string, error
 		}
 	}
 	if ext.direct != nil {
-		if lazy {
-			return name, nil
-		}
 		return r.materialize(name, imp.name)
 	}
 	if r.imports[name] == nil {
 		return "", fmt.Errorf("%s did not generate @%s", ext.symbol, imp.name)
 	}
-	return r.resolveName(name, imp.name, lazy)
+	return r.resolve(name, imp.name)
 }
 
 // The innate extension belongs to the calling module. Bazel 9 splits

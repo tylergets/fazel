@@ -29,8 +29,16 @@ func TestJSRunBinary(t *testing.T) {
 	checkout := func() string {
 		dir := p.checkout(t)
 		writeWorkspace(t, dir, map[string]string{
-			"MODULE.bazel": string(module) + "\nbazel_dep(name = \"platforms\", version = \"1.1.0\")\n",
-			"BUILD":        strings.ReplaceAll(string(build), `data = [":lib",`, `data = ["//architect/datum:main_types", "//architect/composer/concept_sdk:file_runtime", ":lib",`),
+			// Loading rules_go constructs Labels for Gazelle's nogo analyzers.
+			// Neither go_deps nor an SDK is needed for the JavaScript targets.
+			"MODULE.bazel": strings.Replace(string(module), "bazel_dep(", goSDKModule+"bazel_dep(", 1),
+			"BUILD":        strings.ReplaceAll(string(build), `data = [":lib",`, `data = ["//ionic/api:runtime", "//architect/datum:main_types", "//architect/composer/concept_sdk:file_runtime", ":lib",`),
+			"ionic/api/BUILD.bazel": `load("@rules_go//go:def.bzl", "go_library")
+load("@aspect_rules_js//js:defs.bzl", "js_library")
+go_library(name="unused", srcs=["unused.go"], importpath="example.org/demo")
+js_library(name="runtime", srcs=["api.js"], visibility=["//visibility:public"])`,
+			"ionic/api/unused.go": "package demo\n",
+			"ionic/api/api.js":    "module.exports = 'ionic';\n",
 			"architect/composer/concept_sdk/BUILD": `load("@libtools//lib:transitions.bzl", "platform_transition_filegroup")
 load("@aspect_rules_js//js:defs.bzl", "js_binary", "js_run_binary")
 constraint_setting(name = "environment")
@@ -81,7 +89,8 @@ output_files(
 const [src, out] = process.argv.slice(2);
 writeFileSync(process.env.JS_BINARY__EXECROOT + "/" + out,
     "export type " + readFileSync(src, "utf8").trim() + " = string;\n");`,
-			"case0.test.js": `test("declaration", () => expect(require("node:fs").readFileSync(
+			"case0.test.js": `test("api", () => expect(require("./ionic/api/api.js")).toBe("ionic"));
+test("declaration", () => expect(require("node:fs").readFileSync(
     "architect/datum/main.d.ts", "utf8")).toBe("export type Datum = string;\n"));
 test("runtime", () => expect(require("./architect/composer/concept_sdk/file_runtime_script_dist/file_runtime.js"))
     .toMatch(/^worker bazel-out\/k8-fastbuild-ST-/));`,
@@ -131,7 +140,7 @@ test("runtime", () => expect(require("./architect/composer/concept_sdk/file_runt
 	t.Setenv("BAZEL_DISTDIR", empty)
 	dir, worker := checkout(), t.TempDir()
 	st := s.build(t, dir, worker, append([]string{"--remote-cache=" + remote.URL}, targets...)...)
-	if !st.Hit || st.Executed != 0 || st.Evaluations != 0 || st.Restored != 159 {
+	if !st.Hit || st.Executed != 0 || st.Evaluations != 0 || st.Restored != 160 {
 		t.Fatalf("fresh worker: %+v", st)
 	}
 	compareProducts(t, want, products(dir, "fazel"))
@@ -145,7 +154,7 @@ test("runtime", () => expect(require("./architect/composer/concept_sdk/file_runt
 	writeWorkspace(t, dir, map[string]string{"architect/datum/name.txt": "Edited\n"})
 	st = s.build(t, dir, worker, targets...)
 	data, err := os.ReadFile(filepath.Join(dir, "fazel-bin/architect/datum/main.d.ts"))
-	if err != nil || string(data) != "export type Edited = string;\n" || !st.Hit || st.Executed != 2 || st.Restored != 157 {
+	if err != nil || string(data) != "export type Edited = string;\n" || !st.Hit || st.Executed != 2 || st.Restored != 158 {
 		t.Fatalf("generator input edit: %+v: %s: %v", st, data, err)
 	}
 	t.Logf("input edit: %+v", st)

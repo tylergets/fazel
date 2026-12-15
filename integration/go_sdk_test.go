@@ -19,11 +19,11 @@ import (
 	"fazel/internal/cache"
 )
 
-const goSDKModule = `bazel_dep(name="rules_go", version="0.65.0", repo_name="io_bazel_rules_go")
+const goSDKModule = `bazel_dep(name="rules_go", version="0.65.0")
 bazel_dep(name="platforms", version="1.1.0")
 bazel_dep(name="rules_cc", version="0.2.30")
 bazel_dep(name="rules_shell", version="0.10.0")
-go_sdk = use_extension("@io_bazel_rules_go//go:extensions.bzl", "go_sdk")
+go_sdk = use_extension("@rules_go//go:extensions.bzl", "go_sdk")
 go_sdk.download(name="go_sdk", version="1.27.4")
 use_repo(go_sdk, "go_sdk", "go_toolchains")
 register_toolchains("@go_toolchains//:all")
@@ -34,7 +34,16 @@ register_toolchains("@go_toolchains//:all")
 func TestGoSDKDownload(t *testing.T) {
 	dir := t.TempDir()
 	const archive = "go1.27.4.linux-amd64.tar.gz"
-	writeArchive(t, dir, "sdk.tar", map[string]string{"go/VERSION": "go1.27.4\ntime 2026-12-01T00:00:00Z\n"})
+	writeArchive(t, dir, "sdk.tar", map[string]string{
+		"go/VERSION":                      "go1.27.4\ntime 2026-12-01T00:00:00Z\n",
+		"go/lib/wasm/wasm_exec.js":        "globalThis.Go = class {};\n",
+		"go/lib/time/zoneinfo.zip":        "",
+		"go/bin/go":                       "",
+		"go/bin/gofmt":                    "",
+		"go/pkg/include/textflag.h":       "",
+		"go/pkg/tool/linux_amd64/compile": "",
+		"go/src/runtime/runtime.go":       "package runtime\n",
+	})
 	raw, err := os.ReadFile(filepath.Join(dir, "sdk.tar"))
 	if err != nil {
 		t.Fatal(err)
@@ -75,9 +84,13 @@ func TestGoSDKDownload(t *testing.T) {
 	defer func() { http.DefaultTransport = prev }()
 
 	writeWorkspace(t, dir, map[string]string{
-		"MODULE.bazel": "module(name=\"demo\")\n" + goSDKModule,
-		"BUILD": `load("@go_sdk//:version.bzl", "MAJOR_VERSION", "MINOR_VERSION", "PATCH_VERSION")
-genrule(name="version", outs=["version.txt"], cmd="echo %s.%s.%s > $@" % (MAJOR_VERSION, MINOR_VERSION, PATCH_VERSION))`,
+		"MODULE.bazel": "module(name=\"demo\")\n" + goSDKModule + `bazel_dep(name="bazel_skylib", version="1.9.2")
+bazel_dep(name="supply-chain-go", version="0.0.7")`,
+		"runtime.bzl": `WASM = Label("@go_sdk//:lib/wasm/wasm_exec.js")`,
+		"BUILD": `load(":runtime.bzl", "WASM")
+load("@go_sdk//:version.bzl", "MAJOR_VERSION", "MINOR_VERSION", "PATCH_VERSION")
+genrule(name="version", srcs=[WASM], outs=["version.txt"],
+        cmd="echo %s.%s.%s > $@ && cat $< >> $@" % (MAJOR_VERSION, MINOR_VERSION, PATCH_VERSION))`,
 	})
 	t.Chdir(dir)
 	store := cache.Store{Dir: t.TempDir()}
@@ -102,7 +115,7 @@ genrule(name="version", outs=["version.txt"], cmd="echo %s.%s.%s > $@" % (MAJOR_
 		if err := run(); err != nil {
 			t.Fatal(err)
 		}
-		if got, err := os.ReadFile("fazel-bin/version.txt"); err != nil || string(got) != "1.27.4\n" || requests.Load() != 2 {
+		if got, err := os.ReadFile("fazel-bin/version.txt"); err != nil || string(got) != "1.27.4\nglobalThis.Go = class {};\n" || requests.Load() != 2 {
 			t.Fatalf("version=%q: %q (%v), %d SDK requests", version, got, err, requests.Load())
 		}
 	}

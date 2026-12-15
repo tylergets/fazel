@@ -227,9 +227,12 @@ declaration from a `js_library` by checking and indexing its `types`
 output group. Its `platform_transition_filegroup` also selects the worker
 runtime for `//architect/composer/concept_sdk:file_runtime_build`. A second
 `js_run_binary` expands `$(execpath :file_runtime_script_dist/file_runtime.js)`
-from its own `outs` and Vitest loads the generated module. The test compares
-829 products with Bazel 9, including the transitioned directory.
-A fresh HTTP worker restores 159 actions with downloads disabled and an
+from its own `outs` and Vitest loads the generated module. `//ionic/api`
+declares a `go_library` alongside the JavaScript library. Loading
+`@rules_go//go:def.bzl` resolves the Go analyzer labels without running
+Gazelle's `go_deps` extension or fetching the Go SDK.
+The test compares 830 products with Bazel 9, including the transitioned directory.
+A fresh HTTP worker restores 160 actions with downloads disabled and an
 empty distdir. Editing the generator input reruns only its copy and the
 generator. Those two actions need just coreutils, `spawn_binary` and the
 patched `rules_js` archive. [Paired measurements](benchmarks/FRESH_WORKER_BENCHMARKS.md#repository-tools-and-patched-rules)
