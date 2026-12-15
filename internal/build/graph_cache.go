@@ -22,6 +22,24 @@ type graphIndex struct {
 	Paths      []string
 	LockDigest string     `json:",omitempty"`
 	Facts      factInputs `json:",omitempty"`
+	slot       graphSlot
+	start      string
+}
+
+// A different include chain or extension can change the set of inputs
+// needed to compute the key itself. Keep a few recent lookup recipes.
+const maxWatchSets = 3
+
+type graphLookup struct {
+	indexes      []graphIndex
+	inline       graphIndex
+	inlineDigest string // before following any redirects
+}
+
+func (index graphIndex) sameWatches(other graphIndex) bool {
+	return slices.Equal(index.Paths, other.Paths) && maps.EqualFunc(index.Facts, other.Facts, func(a, b factInput) bool {
+		return a.Version == b.Version
+	})
 }
 
 // Stable workspaces pay no extra lookup. If two checkouts collide
@@ -108,22 +126,18 @@ func (s *graphSlot) preserve(store cache.Store, key string) error {
 	})
 }
 
-func (s *graphSlot) put(store cache.Store, key string, g graph, data []byte) {
-	// Changing a watched repository input can select another slot entirely.
-	if key == s.base {
-		key = s.leaf
-		if name, old, now := s.difference(g); name != "" && s.preserve(store, variantKey(key, name, old)) == nil {
-			store.Put(variantKey(key, name, now), data)
-			store.Put(key, append([]byte{1}, name...))
-			return
-		}
+func (s *graphSlot) put(store cache.Store, g graph, data []byte) {
+	if name, old, now := s.difference(g); name != "" && s.preserve(store, variantKey(s.base, name, old)) == nil {
+		store.Put(variantKey(s.base, name, now), data)
+		store.Put(s.leaf, append([]byte{1}, name...))
+		return
 	}
-	store.Put(key, data)
+	store.Put(s.leaf, data)
 }
 
-func (a *analyzer) saveGraph(store cache.Store, key string, data []byte, slot *graphSlot) {
-	if len(a.watched) == 0 && len(a.graph.ExtensionFacts) == 0 {
-		slot.put(store, key, a.graph, data)
+func (a *analyzer) saveGraph(store cache.Store, key string, data []byte, lookup *graphLookup) {
+	if len(a.watched) == 0 && len(a.graph.ExtensionFacts) == 0 && len(lookup.indexes) == 0 {
+		lookup.inline.slot.put(store, a.graph, data)
 		return
 	}
 	index := graphIndex{Facts: a.graph.ExtensionFacts}
@@ -134,71 +148,142 @@ func (a *analyzer) saveGraph(store cache.Store, key string, data []byte, slot *g
 		index.Paths = append(index.Paths, name)
 	}
 	slices.Sort(index.Paths)
-	raw, _ := json.Marshal(index)
-	slot.put(store, cache.Key("watched-graph", []any{key, a.watched, index.Facts}), a.graph, data)
+	// When the first watched variant arrives, move the old plain record
+	// aside. Its split keys stay rooted at the original analysis key.
+	if lookup.inlineDigest != "" {
+		root := graphSlot{leaf: key, previous: lookup.inlineDigest}
+		if root.preserve(store, cache.Key("plain-graph", key)) == nil {
+			lookup.indexes = append(lookup.indexes, graphIndex{})
+		}
+	}
+	indexes := []graphIndex{index}
+	slot := index.slotFor(key, a.watched)
+	for _, prior := range lookup.indexes {
+		if index.sameWatches(prior) {
+			if prior.start == slot.leaf {
+				slot = prior.slot
+			}
+		} else if len(indexes) < maxWatchSets {
+			indexes = append(indexes, prior)
+		}
+	}
+	raw, _ := json.Marshal(indexes)
+	slot.put(store, a.graph, data)
 	store.Put(key, append([]byte{0}, raw...))
 }
 
-// Hash an unchanged lock once. If Bazel rewrote it, compare just the facts
-// seen by the extensions. An explicit ctx.read of the same file is still
-// validated in full via Paths.
-func (index *graphIndex) refreshFacts() bool {
-	if len(index.Facts) == 0 {
-		return true
+func (index graphIndex) slotFor(key string, observed map[string]string) graphSlot {
+	if len(observed) == 0 && len(index.Facts) == 0 {
+		return graphSlot{base: key, leaf: cache.Key("plain-graph", key)}
 	}
-	data, digest, err := readModuleLock()
-	if err != nil {
-		return false
-	}
-	if digest != index.LockDigest {
-		facts, err := parseLockFacts(data)
-		if err != nil {
-			return false
-		}
-		for name, input := range index.Facts {
-			index.Facts.observe(facts, name, input.Version)
-		}
-		index.LockDigest = digest
-	}
-	return true
+	key = cache.Key("watched-graph", []any{key, observed, index.Facts})
+	return graphSlot{base: key, leaf: key}
 }
 
-func (a *analyzer) cachedGraph(store cache.Store, key string, slot *graphSlot) (graph, bool) {
+// Overlapping watch sets often share a large lockfile. Hash it once and
+// decode only when the digest shortcut fails for at least one candidate.
+type graphReads struct {
+	digests map[string]string
+	lock    []byte
+	facts   *lockFacts
+}
+
+func (r *graphReads) digest(name string) (string, bool) {
+	if digest, ok := r.digests[name]; ok {
+		return digest, true
+	}
+	var digest string
+	if name == moduleLock {
+		var err error
+		r.lock, digest, err = readModuleLock()
+		if err != nil {
+			return "", false
+		}
+	} else {
+		var ok bool
+		if digest, ok = watchedDigest(name); !ok {
+			return "", false
+		}
+	}
+	if r.digests == nil {
+		r.digests = make(map[string]string)
+	}
+	r.digests[name] = digest
+	return digest, true
+}
+
+func (index *graphIndex) observe(r *graphReads) (map[string]string, bool) {
+	if len(index.Facts) != 0 {
+		digest, ok := r.digest(moduleLock)
+		if !ok {
+			return nil, false
+		}
+		if digest != index.LockDigest {
+			if r.facts == nil {
+				var err error
+				if r.facts, err = parseLockFacts(r.lock); err != nil {
+					return nil, false
+				}
+			}
+			for name, input := range index.Facts {
+				index.Facts.observe(r.facts, name, input.Version)
+			}
+			index.LockDigest = digest
+		}
+	}
+	if len(index.Paths) == 0 {
+		return nil, true
+	}
+	observed := make(map[string]string, len(index.Paths))
+	for _, name := range index.Paths {
+		digest, ok := r.digest(name)
+		if !ok {
+			return nil, false
+		}
+		observed[name] = digest
+	}
+	return observed, true
+}
+
+func (a *analyzer) cachedGraph(store cache.Store, key string, lookup *graphLookup) (graph, bool) {
 	if a.progress != nil {
 		defer a.progress.Activity("Checking analysis cache")()
 	}
-	out := &cache.Output{Digest: &slot.previous}
-	data, ok := store.GetOutput(key, out)
+	lookup.inline.slot = graphSlot{base: key, leaf: key}
+	data, ok := store.GetOutput(key, &cache.Output{Digest: &lookup.inline.slot.previous})
 	if !ok || len(data) == 0 {
 		return graph{}, false
 	}
-	var observed map[string]string
-	var index graphIndex
-	if data[0] == 0 {
-		if json.Unmarshal(data[1:], &index) != nil || !index.refreshFacts() {
-			return graph{}, false
-		}
-		if len(index.Paths) != 0 {
-			observed = make(map[string]string, len(index.Paths))
-		}
-		for _, name := range index.Paths {
-			if name == moduleLock && len(index.Facts) != 0 {
-				observed[name] = index.LockDigest
-				continue
-			}
-			digest, valid := watchedDigest(name)
-			if !valid {
-				return graph{}, false
-			}
-			observed[name] = digest
-		}
-		key = cache.Key("watched-graph", []any{key, observed, index.Facts})
-		data, ok = store.GetOutput(key, out)
+	if data[0] != 0 {
+		lookup.inlineDigest = lookup.inline.slot.previous
+		return a.matchGraph(store, &lookup.inline, data, nil)
+	}
+	var indexes []graphIndex
+	if json.Unmarshal(data[1:], &indexes) != nil || len(indexes) > maxWatchSets {
+		return graph{}, false
+	}
+	lookup.indexes = indexes
+	var reads graphReads
+	for i := range indexes {
+		index := &indexes[i]
+		observed, ok := index.observe(&reads)
 		if !ok {
-			return graph{}, false
+			continue
+		}
+		index.slot = index.slotFor(key, observed)
+		index.start = index.slot.leaf
+		if data, ok := store.GetOutput(index.slot.leaf, &cache.Output{Digest: &index.slot.previous}); ok {
+			if g, hit := a.matchGraph(store, index, data, observed); hit {
+				return g, true
+			}
 		}
 	}
-	slot.base, slot.leaf = key, key
+	return graph{}, false
+}
+
+func (a *analyzer) matchGraph(store cache.Store, index *graphIndex, data []byte, observed map[string]string) (graph, bool) {
+	slot := &index.slot
+	out := &cache.Output{Digest: &slot.previous}
 	depth := 0
 	for len(data) > 0 && data[0] == 1 {
 		name := string(data[1:])
@@ -215,7 +300,9 @@ func (a *analyzer) cachedGraph(store cache.Store, key string, slot *graphSlot) (
 			}
 			observed[name] = digest
 		}
-		slot.leaf = variantKey(slot.leaf, name, digest)
+		slot.leaf = variantKey(slot.base, name, digest)
+		slot.base = slot.leaf
+		var ok bool
 		data, ok = store.GetOutput(slot.leaf, out)
 		if !ok {
 			return graph{}, false

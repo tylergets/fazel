@@ -1405,6 +1405,11 @@ collision it uses the differing file's digest to select between them.
 It follows at most three such lookups and validates the selected graph
 against the checkout. Worktrees that never collide pay no extra lookup.
 
+The cache also remembers up to three sets of watched files and extension
+facts for the same build. For example, if a branch moves a tool lockfile
+and updates a nested `include()`, a fresh worker can still find the graph
+for the original branch.
+
 For external dependencies, Fazel also checks the repository declarations,
 registry metadata and patches, extension code, repository tool contents
 and declared `repository_rule(environ = …)` values. The graph includes

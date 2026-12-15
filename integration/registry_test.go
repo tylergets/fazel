@@ -450,6 +450,16 @@ func BenchmarkLintLockEdits(b *testing.B) {
 // lint.bzl. After priming, alternate fresh copies of each tree. The BUILD
 // and MODULE files, targets, lockfile and tool versions are identical.
 func BenchmarkLintWorktrees(b *testing.B) {
+	benchmarkLintWorktrees(b, false)
+}
+
+// The second branch also moves the rules_multitool lockfile. The root
+// MODULE stays identical; an included module fragment selects the label.
+func BenchmarkLintWatchSets(b *testing.B) {
+	benchmarkLintWorktrees(b, true)
+}
+
+func benchmarkLintWorktrees(b *testing.B, moveLock bool) {
 	s := setup(b)
 	b.Setenv("USE_BAZEL_VERSION", "9.3.3")
 	lintWorkspace(b)
@@ -457,6 +467,28 @@ func BenchmarkLintWorktrees(b *testing.B) {
 	args := p.buildArgs()
 	checkout := func(i int) string {
 		dir := p.checkout(b)
+		if moveLock {
+			module, err := os.ReadFile(filepath.Join(dir, "MODULE.bazel"))
+			if err != nil {
+				b.Fatal(err)
+			}
+			const start = `mt = use_extension("@rules_multitool//multitool:extension.bzl", "multitool")`
+			root, tools, ok := strings.Cut(string(module), start)
+			if !ok {
+				b.Fatal("missing multitool extension")
+			}
+			if i == 1 {
+				tools = strings.Replace(tools, "//:multitool.lock.json", "//tools:multitool.lock.json", 1)
+				writeWorkspace(b, dir, map[string]string{"tools/BUILD": `exports_files(["multitool.lock.json"])`})
+				if err := os.Rename(filepath.Join(dir, "multitool.lock.json"), filepath.Join(dir, "tools/multitool.lock.json")); err != nil {
+					b.Fatal(err)
+				}
+			}
+			writeWorkspace(b, dir, map[string]string{
+				"MODULE.bazel":       root + `include("//:tools.MODULE.bazel")`,
+				"tools.MODULE.bazel": start + tools,
+			})
+		}
 		if i == 1 {
 			editArchiveSource(b, filepath.Join(dir, "lint.bzl"), `args = ["--no-cache"]`, `args = ["--no-cache", "--ignore=F821"]`)
 		}
@@ -1716,6 +1748,20 @@ include("//:missing.MODULE.bazel", dev_dependency=True)`
 			}
 			files[fragment] = original
 			compareProducts(t, want, p.products(t, filepath.Join(build(true), "fazel-bin")))
+			// A branch may rename a nested fragment. Each fresh worker has
+			// only the fragment selected by its own include chain.
+			const parent = "deps/tools.MODULE.bazel"
+			const renamed = "deps/other.MODULE.bazel"
+			tools := files[parent]
+			files[parent] = strings.Replace(tools, "source.MODULE", "other.MODULE", 1)
+			files[renamed] = strings.Replace(original, "first", "second", 1)
+			delete(files, fragment)
+			if got, err := os.ReadFile(filepath.Join(build(false), "fazel-bin/rendered")); err != nil || string(got) != "second world\n" {
+				t.Fatalf("renamed include: %q, %v", got, err)
+			}
+			files[parent], files[fragment] = tools, original
+			delete(files, renamed)
+			compareProducts(t, want, p.products(t, filepath.Join(build(true), "fazel-bin")))
 			for _, tc := range []struct{ src, want string }{
 				{`include("//deps:tools.MODULE.bazel")`, "include() cycle"},
 				{`include("//deps:bad.bzl")`, "invalid include label"},
@@ -2230,7 +2276,21 @@ tools = module_extension(implementation=_impl)`,
 			t.Fatalf("want %q, hit=%v; got %q: %+v %v", want, hit, got, st, err)
 		}
 	}
+	// Start with two versions that need no lockfile lookup. Adding the
+	// facts read must keep both graphs reachable from a fresh worker.
+	ext := filepath.Join(dir, "ext.bzl")
+	const readFacts = `ctx.facts.get("version", "empty")`
+	editArchiveSource(t, ext, readFacts, `"original"`)
+	build("", "original", false)
+	editArchiveSource(t, ext, `"original"`, `"edited"`)
+	build("", "edited", false)
+	editArchiveSource(t, ext, `"edited"`, readFacts)
 	build("", "empty", false)
+	editArchiveSource(t, ext, readFacts, `"original"`)
+	build("", "original", true)
+	editArchiveSource(t, ext, `"original"`, `"edited"`)
+	build("", "edited", true)
+	editArchiveSource(t, ext, `"edited"`, readFacts)
 	build(`{"facts":{"//:other.bzl%tools":{"version":"unused"}}}`, "empty", true)
 	const locked = `{"facts":{"//:ext.bzl%tools":{"version":"locked"}}}`
 	build(locked, "locked", false)
@@ -2242,7 +2302,7 @@ tools = module_extension(implementation=_impl)`,
 		lock := fmt.Sprintf(`{"facts":{"//:ext.bzl%%tools":{"version":"read"}},"other":%d}`, n)
 		build(lock, lock, false)
 	}
-	ext := filepath.Join(dir, "ext.bzl")
+	build(locked, "locked", true) // this branch never reads the whole lock
 	editArchiveSource(t, ext, "implementation=_impl)", "implementation=_impl, facts_version=1)")
 	build(locked, "empty", false)
 	build(`{"facts":{"//:ext.bzl%tools":{"version":"ignored"}}}`, "empty", true)
