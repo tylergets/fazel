@@ -282,7 +282,9 @@ from a small API library. All 397 products matched sandboxed Bazel 9.3.3,
 including the compiled standard library. Cold builds took 71.278 s with
 Fazel and 70.311 s with Bazel. Editing the library rebuilt four actions
 in 544 ms versus 5.633 s. A [fresh HTTP worker](benchmarks/FRESH_WORKER_BENCHMARKS.md#go-sdk)
-restores all nine actions without extracting the SDK.
+restores all nine actions without extracting the SDK. In a separate
+[SDK benchmark](benchmarks/GO_SDK.md), reusing the tree inspected by
+`rules_go` cut cold setup from 2.633 s to 1.884 s.
 
 `TestVitestGoGenerator` adds the generated schema to eight Vitest targets.
 When the registered LLVM implementation is unsupported, `rules_go` sees
