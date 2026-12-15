@@ -16,7 +16,7 @@ import (
 func BenchmarkFreshWorker(b *testing.B) {
 	s := setup(b)
 	b.Setenv("USE_BAZEL_VERSION", "9.3.3")
-	for _, p := range []project{tarProject, vitestProject, conversionProject, ruffProject, modernConversionProject, descriptorProject} {
+	for _, p := range []project{tarProject, vitestProject, linkedProject, conversionProject, ruffProject, modernConversionProject, descriptorProject} {
 		b.Run(p.name, func(b *testing.B) {
 			oracle := p.checkout(b)
 			args := append([]string{"--jobs=8", "--repository_disable_download"}, p.targets...)

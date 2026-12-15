@@ -162,14 +162,16 @@ jar(name = "custom", downloaded_file_name = "formatter.jar",
     integrity = "sha256-MwaLu9zhCZmC7BFx9eICiY6zXykZz0hhQeQ5/G46QgM=",
     urls = ["https://example.invalid/google-java-format-1.17.0-all-deps.jar"])
 `,
-			"BUILD": `genrule(name = "formatters", srcs = ["@google-java-format//jar:file", "@custom//jar:file"],
+			"BUILD": `genrule(name = "formatters", srcs = ["@google-java-format//jar:file", "@custom//jar:file", "input"],
     outs = ["jars.txt"], cmd = "sha256sum $(SRCS) > $@")`,
+			"input": "original",
 		})
 		return dir
 	}
 	const target = "//:formatters"
 	ref := checkout()
-	run(t, ref, os.Getenv("BAZEL_9"), bazel9Args(t.TempDir(), "build", target)...)
+	args := bazel9Args(t.TempDir(), "build", target)
+	run(t, ref, os.Getenv("BAZEL_9"), args...)
 	p := project{name: "Google Java Format", count: 1}
 	want := p.products(t, filepath.Join(ref, "bazel-bin"))
 	local := t.TempDir()
@@ -182,6 +184,29 @@ jar(name = "custom", downloaded_file_name = "formatter.jar",
 			t.Fatalf("offline worker: %+v", st)
 		}
 		compareProducts(t, want, p.products(t, filepath.Join(dir, "fazel-bin")))
+		if worker == local {
+			continue
+		}
+		// The first miss on this worker must verify the staged downloads
+		// even though analysis and the original genrule were cache hits.
+		for _, root := range []string{ref, dir} {
+			writeWorkspace(t, root, map[string]string{"input": "edited"})
+		}
+		t.Run("bad jar on first miss", func(t *testing.T) {
+			const jar = "google-java-format-1.17.0-all-deps.jar"
+			omitDistFiles(t, jar, "")
+			writeWorkspace(t, os.Getenv("BAZEL_DISTDIR"), map[string]string{jar: "broken"})
+			cmd := exec.CommandContext(t.Context(), s.binary, "build", "--cache-dir="+worker, "--repository_disable_download", target)
+			cmd.Dir = dir
+			if log, err := cmd.CombinedOutput(); err == nil || !bytes.Contains(log, []byte(jar)) {
+				t.Fatalf("expected corrupt JAR rejection: %v %s", err, log)
+			}
+		})
+		run(t, ref, os.Getenv("BAZEL_9"), args...)
+		if st := s.build(t, dir, worker, "--repository_disable_download", target); !st.Hit || st.Executed != 1 {
+			t.Fatalf("first successful JAR use: %+v", st)
+		}
+		compareProducts(t, p.products(t, filepath.Join(ref, "bazel-bin")), p.products(t, filepath.Join(dir, "fazel-bin")))
 	}
 }
 

@@ -86,6 +86,14 @@ func (e *executor) readSource(in *artifact, name string, retained *atomic.Int64)
 		return nil
 	}
 	if r != nil && r.Generated != nil {
+		if r.download != nil {
+			file := r.Generated[rel]
+			if file.Download == nil {
+				return fmt.Errorf("unexpected input %s in pinned repository", name)
+			}
+			in.digest, in.mode = file.Download.SHA256, 0444|file.Exec&0111
+			return nil
+		}
 		if _, file := r.Generated[rel]; !file {
 			// Patched npm imports expose the expanded package directory as
 			// one source. Key only its members, not unrelated repo metadata.
@@ -251,6 +259,32 @@ func fileDigest(name string, info os.FileInfo, memoDir string) (string, error) {
 		}
 	}
 	return digest, err
+}
+
+func (e *executor) stageSource(in *artifact, name, dest string) error {
+	repo, rel := splitRepository(name)
+	r := e.repos[repo]
+	src := e.repos.sourcePath(name)
+	if r == nil || r.Archive == nil && r.Generated == nil {
+		return in.stageVerified(src, dest, "")
+	}
+	if r.download != nil {
+		if _, err := os.Stat(src); os.IsNotExist(err) {
+			// Stage straight from the distdir or download cache. Neither
+			// is an immutable repository, so always check the copied bytes.
+			src, err = r.download(r.Generated[rel].Download)
+			if err != nil {
+				return err
+			}
+			return in.stageVerified(src, dest, "")
+		}
+	}
+	if r.Deferred != nil && r.Deferred.unpack != nil {
+		if err := r.Deferred.unpack(); err != nil {
+			return err
+		}
+	}
+	return in.stageVerified(src, dest, e.store.Dir)
 }
 
 // Reread a source or restored artifact only on a downstream cache miss.

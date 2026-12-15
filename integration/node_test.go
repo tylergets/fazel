@@ -124,6 +124,9 @@ test("runtime", () => expect(require("./architect/composer/concept_sdk/file_runt
 	}
 	remote := httptest.NewServer(cache.Store{Dir: local}.Handler())
 	defer remote.Close()
+	// A worker with cached package trees can rebuild the generator and
+	// its consumer offline without downloading the npm inputs again.
+	omitDistFiles(t, "", ".tgz")
 	dir, worker := checkout(), t.TempDir()
 	st := s.build(t, dir, worker, append([]string{"--remote-cache=" + remote.URL}, targets...)...)
 	if !st.Hit || st.Executed != 0 || st.Evaluations != 0 {

@@ -454,17 +454,7 @@ func (e *executor) stageInput(dir, name string, seen map[string]bool) error {
 			return in.stageVerified(e.outputPath(name), p, "")
 		}
 		if in.producer == nil && in.data == nil {
-			var memoDir string
-			repo, _ := splitRepository(name)
-			if r := e.repos[repo]; r != nil && (r.Archive != nil || r.Generated != nil) {
-				if r.Deferred != nil && r.Deferred.unpack != nil {
-					if err := r.Deferred.unpack(); err != nil {
-						return err
-					}
-				}
-				memoDir = e.store.Dir
-			}
-			return in.stageVerified(e.repos.sourcePath(name), p, memoDir)
+			return e.stageSource(in, name, p)
 		}
 		return os.WriteFile(p, in.data, in.mode)
 	}
