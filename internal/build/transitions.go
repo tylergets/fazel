@@ -23,6 +23,7 @@ const (
 	runfileLinksOption   = "//command_line_option:build_runfile_links"
 	runfilesOption       = "//command_line_option:enable_runfiles"
 	stampOption          = "//command_line_option:stamp"
+	coverageOption       = "//command_line_option:collect_code_coverage"
 	suffixOption         = "//command_line_option:platform_suffix"
 	platformsOption      = "//command_line_option:platforms"
 	testArgOption        = "//command_line_option:test_arg"
@@ -226,7 +227,7 @@ func (a *analyzer) settingDefault(key string) (starlark.Value, error) {
 		return starlark.True, nil
 	case runfilesOption:
 		return autoRunfiles{}, nil
-	case stampOption:
+	case stampOption, coverageOption:
 		return starlark.False, nil
 	}
 	l, err := a.parseLabelMode("", key, true)
@@ -390,7 +391,7 @@ func (a *analyzer) transition(t *transition, attrs starlark.StringDict, incoming
 				if err != nil {
 					return nil, err
 				}
-			case hostCPUOption, hostPlatformOption, extraToolsOption, runfileLinksOption, runfilesOption, stampOption:
+			case hostCPUOption, hostPlatformOption, extraToolsOption, runfileLinksOption, runfilesOption, stampOption, coverageOption:
 				if equal, _ := starlark.Equal(value, def); !equal {
 					return nil, fmt.Errorf("changing %s is unsupported", key)
 				}

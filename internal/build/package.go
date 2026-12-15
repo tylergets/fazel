@@ -1123,7 +1123,13 @@ func (p *loader) builtin(thread *starlark.Thread, fn *starlark.Builtin, args sta
 					match = match && value == "gcc"
 				case "compilation_mode":
 					match = match && value == p.a.opts.Mode
-				case "stamp", "experimental_proto_descriptor_sets_include_source_info":
+				case "strip":
+					strip := "sometimes"
+					if p.a.isExec() {
+						strip = "always"
+					}
+					match = match && value == strip
+				case "force_pic", "stamp", "experimental_proto_descriptor_sets_include_source_info":
 					match = match && (value == "0" || value == "false")
 				case "strict_proto_deps":
 					match = match && value == "error"

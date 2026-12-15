@@ -87,18 +87,12 @@ func gccLinkVariableSet(items []starlark.Tuple) (starlark.Value, error) {
 }
 
 func (v *gccLinkVariables) flags(c *featureConfiguration, action string) (stringList, error) {
-	if c.paths == nil {
-		return nil, fmt.Errorf("expected the configured local GCC toolchain")
-	}
 	var flags stringList
 	archive := action == "c++-link-static-library"
 	shared := action == "c++-link-nodeps-dynamic-library" || action == "c++-link-dynamic-library"
-	if archive {
-		flags = append(flags, "rcsD")
-		if v.output != "" {
-			flags = append(flags, v.output)
-		}
-	} else {
+	if archive && v.output != "" {
+		flags = append(flags, "rcsD", v.output)
+	} else if !archive {
 		if shared {
 			flags = append(flags, "-shared")
 		} else if action != "c++-link-executable" {
@@ -117,7 +111,12 @@ func (v *gccLinkVariables) flags(c *featureConfiguration, action string) (string
 			flags = append(flags, "-Wl,-S")
 		}
 		if c.enabled("default_link_flags") {
-			gcc, _, _ := c.paths.Get(starlark.String("gcc"))
+			var gcc starlark.Value
+			if c.paths != nil {
+				gcc, _, _ = c.paths.Get(starlark.String("gcc"))
+			} else {
+				gcc, _ = c.toolchain.Attr("compiler_executable")
+			}
 			flags = appendGCCLinkFlags(flags, path.Dir(string(gcc.(starlark.String))), c.enabled("opt"))
 		}
 	}

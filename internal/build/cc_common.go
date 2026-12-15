@@ -88,6 +88,7 @@ func (a *analyzer) localGCC() (*resolvedToolchain, error) {
 	fields := starlark.StringDict{
 		"all_files": &fileSet{}, "cpu": starlark.String("k8"), "compiler": starlark.String("gcc"),
 		"libc": starlark.String("glibc"), "sysroot": starlark.None,
+		"target_gnu_system_name": starlark.String("local"),
 	}
 	for _, tool := range []string{"gcc", "ar"} {
 		path, err := a.ccTool(tool)
@@ -101,6 +102,9 @@ func (a *analyzer) localGCC() (*resolvedToolchain, error) {
 		fields[field] = starlark.String(path)
 	}
 	providers := starlark.StringDict{}
+	for _, name := range []string{"static_runtime_lib", "dynamic_runtime_lib", "needs_pic_for_dynamic_libraries"} {
+		fields[name] = starlark.NewBuiltin(name, ccRuntimeSetting)
+	}
 	if strings.HasPrefix(a.bazelVersion, "9.") {
 		if err := a.gccConfiguration(fields, providers); err != nil {
 			return nil, err
@@ -231,10 +235,11 @@ func ccVariables(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, 
 	v := &toolchainVariables{archive: fn.Name() == "create_link_variables"}
 	params := []any{"cc_toolchain", &cc, "feature_configuration", &c, "output_file??", &v.output}
 	linker := true
+	var dynamic bool
 	var defines *fileSet
 	var p ccPreprocessor
 	if v.archive {
-		params = append(params, "is_using_linker?", &linker)
+		params = append(params, "is_using_linker?", &linker, "is_linking_dynamic_library?", &dynamic)
 	} else {
 		params = append(params, "source_file??", &v.source, "user_compile_flags??", &v.flags, "use_pic?", &v.pic,
 			"preprocessor_defines??", &defines, "include_directories??", &p.normal,
@@ -247,7 +252,9 @@ func ccVariables(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, 
 		return nil, fmt.Errorf("feature configuration belongs to another toolchain")
 	}
 	if v.archive && linker {
-		return nil, fmt.Errorf("only static archive link variables are supported")
+		// The action name selects -shared. With no user link flags the
+		// dynamic-library switch doesn't change any of the GCC variables.
+		v.link = &gccLinkVariables{output: v.output, libraries: starlark.Tuple{}}
 	}
 	if defines != nil {
 		for _, item := range defines.flatten() {
@@ -339,6 +346,16 @@ func ccAction(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwa
 	if fn.Name() == "action_is_enabled" {
 		return starlark.Bool(known), nil
 	}
+	// rules_go queries these even on Linux. GCC has no corresponding
+	// action configs, so no flags or environment, and no tool to return.
+	if action == "objc-compile" || action == "objc++-compile" {
+		switch fn.Name() {
+		case "get_environment_variables":
+			return starlark.NewDict(0), nil
+		case "get_memory_inefficient_command_line":
+			return starlark.NewList(nil), nil
+		}
+	}
 	if !known {
 		return nil, fmt.Errorf("unsupported C++ toolchain action %q", action)
 	}
@@ -370,7 +387,7 @@ func ccAction(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwa
 	}
 	if fn.Name() == "get_environment_variables" {
 		env := starlark.NewDict(1)
-		if archive && c.paths == nil {
+		if (archive || link) && c.paths == nil {
 			env.SetKey(starlark.String("ZERO_AR_DATE"), starlark.String("1"))
 		}
 		return env, nil

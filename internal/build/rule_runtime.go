@@ -13,7 +13,7 @@ import (
 )
 
 type ruleFragments struct {
-	cpp, platform, coverage, proto, py, bazelPy bool
+	apple, cpp, platform, coverage, proto, py, bazelPy bool
 }
 
 // Without --protocopt or suffix overrides these values are identical in
@@ -43,6 +43,8 @@ func parseFragments(names stringList) (ruleFragments, bool) {
 	var f ruleFragments
 	for _, name := range names {
 		switch name {
+		case "apple":
+			f.apple = true
 		case "cpp":
 			f.cpp = true
 		case "platform":
@@ -85,7 +87,7 @@ func (*ruleContext) Freeze()               {}
 func (*ruleContext) Truth() starlark.Bool  { return true }
 func (*ruleContext) Hash() (uint32, error) { return 0, fmt.Errorf("unhashable: ctx") }
 func (c *ruleContext) AttrNames() []string {
-	names := []string{"actions", "attr", "bin_dir", "build_file_path", "build_setting_value", "configuration", "disabled_features", "exec_groups", "executable", "expand_location", "expand_make_variables", "features", "file", "files", "fragments", "genfiles_dir", "info_file", "label", "outputs", "runfiles", "split_attr", "target_platform_has_constraint", "toolchains", "var", "version_file", "workspace_name"}
+	names := []string{"actions", "attr", "bin_dir", "build_file_path", "build_setting_value", "configuration", "coverage_instrumented", "disabled_features", "exec_groups", "executable", "expand_location", "expand_make_variables", "features", "file", "files", "fragments", "genfiles_dir", "info_file", "label", "outputs", "runfiles", "split_attr", "target_platform_has_constraint", "toolchains", "var", "version_file", "workspace_name"}
 	if c.rule != nil {
 		names = append(names, "rule")
 	}
@@ -103,6 +105,9 @@ func (c *ruleContext) Attr(name string) (starlark.Value, error) {
 	case "fragments":
 		a := c.actions.analyzer
 		fragments := starlark.StringDict{}
+		if c.fragments.apple {
+			fragments["apple"] = a.appleFragment()
+		}
 		if c.fragments.cpp {
 			fragments["cpp"] = a.cppFragment()
 		}
@@ -148,12 +153,18 @@ func (c *ruleContext) Attr(name string) (starlark.Value, error) {
 			env.Freeze()
 			a.config = record("configuration", starlark.StringDict{
 				"coverage_enabled": starlark.False, "default_shell_env": env,
+				"host_path_separator":             starlark.String(":"),
 				"is_tool_configuration":           constantBuiltin("is_tool_configuration", starlark.Bool(a.isExec())),
 				"is_sibling_repository_layout":    constantBuiltin("is_sibling_repository_layout", starlark.False),
 				"has_separate_genfiles_directory": constantBuiltin("has_separate_genfiles_directory", starlark.False),
 			})
 		}
 		return a.config, nil
+	case "coverage_instrumented":
+		return starlark.NewBuiltin(name, func(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+			var target *dependency
+			return starlark.False, starlark.UnpackArgs(fn.Name(), args, kwargs, "target??", &target)
+		}), nil
 	case "target_platform_has_constraint":
 		return starlark.NewBuiltin(name, func(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 			var info *starlarkstruct.Struct

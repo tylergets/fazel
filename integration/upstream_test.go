@@ -109,7 +109,7 @@ func (p project) usesPython() bool {
 }
 
 func (p project) compareExec() bool {
-	return p.usesPython() || p.src == descriptorProject.src || p.src == flatbuffersProject.src || p.src == variablesProject.src || p.src == filtersProject.src || p.src == "EXEC_FIXTURE" || p.src == "SHELLCHECK_SRC" || p.name == javaToolProject.name || p.src == starlarkProject.src
+	return p.usesPython() || p.src == goGenerator.src || p.src == descriptorProject.src || p.src == flatbuffersProject.src || p.src == variablesProject.src || p.src == filtersProject.src || p.src == "EXEC_FIXTURE" || p.src == "SHELLCHECK_SRC" || p.name == javaToolProject.name || p.src == starlarkProject.src
 }
 
 func (p project) usesJava() bool {
@@ -117,6 +117,9 @@ func (p project) usesJava() bool {
 }
 
 func (p project) actions() int {
+	if p.src == goGenerator.src {
+		return 9 // bootstrap, package list, two tool links, stdlib, two compiles, link, generator
+	}
 	if p.src == "SHELLCHECK_SRC" {
 		return 4 // tool, two ShellCheck invocations (each with exit code), SARIF
 	}
@@ -158,7 +161,7 @@ func (p project) buildArgs() []string {
 	if p.src == modernConversionProject.src {
 		return append([]string{"--jobs=8", "--repository_disable_download", "--features=-supports_start_end_lib"}, p.targets...)
 	}
-	if p.src == ccAPIProject.src || p.src == descriptorProject.src || p.src == pyProtoProject.src || p.usesVenv() {
+	if p.src == ccAPIProject.src || p.src == descriptorProject.src || p.src == pyProtoProject.src || p.src == goGenerator.src || p.usesVenv() {
 		return append([]string{"--jobs=8", "--repository_disable_download"}, p.targets...)
 	}
 	if p.src == conversionProject.src {
@@ -313,7 +316,8 @@ func (p project) scanWithRepositories(t testing.TB, root, workspace, repositorie
 			return err
 		}
 		if entry.IsDir() {
-			if strings.HasPrefix(name, "node_modules/") || strings.Contains(name, "/node_modules/") {
+			if strings.HasPrefix(name, "node_modules/") || strings.Contains(name, "/node_modules/") ||
+				p.src == goGenerator.src && strings.HasPrefix(name, "external/rules_go+/stdlib_/pkg") {
 				// Bazel makes tree artifacts read-only, including nested
 				// directories. Let TempDir remove them after comparison.
 				dir := filepath.Join(root, name)

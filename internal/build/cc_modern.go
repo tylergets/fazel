@@ -76,9 +76,6 @@ func (a *analyzer) gccConfiguration(fields, providers starlark.StringDict) error
 	fields["_solib_dir"] = starlark.String("_solib_k8")
 	fields["_build_variables_dict"] = starlark.NewDict(0)
 	fields["_if_so_builder"] = starlark.None
-	for _, name := range []string{"static_runtime_lib", "dynamic_runtime_lib", "needs_pic_for_dynamic_libraries"} {
-		fields[name] = starlark.NewBuiltin(name, ccRuntimeSetting)
-	}
 	fields["_supports_header_parsing"] = starlark.False
 	fields["_cc_info"] = record("CcInfo", starlark.StringDict{
 		"compilation_context": gccCompilationContext,

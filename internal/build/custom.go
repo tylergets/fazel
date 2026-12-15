@@ -291,6 +291,9 @@ var attributes = func() starlark.Value {
 			}
 			if labelAttr {
 				pkg, _ := thread.Local("package").(string)
+				if p, ok := thread.Local("loader").(*loader); ok {
+					pkg = p.definingPackage(thread)
+				}
 				fields["default_package"] = starlark.String(pkg)
 			}
 			if namedGroup {
@@ -457,8 +460,14 @@ func (p *loader) ruleFields(impl starlark.Callable, attrs *starlark.Dict, groups
 		required, _ := attr.Attr("mandatory")
 		if !required.Truth() {
 			f.def, _ = attr.Attr("default")
-			if f.kind == "string_keyed_label_dict" || f.kind == "label_keyed_string_dict" || name == "_allowlist_function_transition" {
+			// Resolve literal defaults once, relative to the .bzl declaring
+			// the attribute. Explicit values still use the caller's package.
+			switch f.def.(type) {
+			case starlark.String, *starlark.List, *starlark.Dict:
 				origin, _ := attr.Attr("default_package")
+				if origin == nil || !f.def.Truth() {
+					break
+				}
 				from, _ := starlark.AsString(origin)
 				var err error
 				f.def, err = p.a.typedAttribute(from, impl.Name(), name, attr, f.def)
@@ -469,7 +478,12 @@ func (p *loader) ruleFields(impl starlark.Callable, attrs *starlark.Dict, groups
 			if v, ok := f.def.(*starlarkstruct.Struct); ok && v.Constructor() == starlark.String("configuration_field") {
 				fragment, _ := v.Attr("fragment")
 				field, _ := v.Attr("name")
-				if fragment == starlark.String("cpp") && field == starlark.String("custom_malloc") ||
+				if fragment == starlark.String("apple") && field == starlark.String("xcode_config_label") {
+					if _, err := p.a.resolver(); err != nil {
+						return nil, err
+					}
+					f.def = labelValue{p.a.hostXcodes()}
+				} else if fragment == starlark.String("cpp") && field == starlark.String("custom_malloc") ||
 					fragment == starlark.String("coverage") && field == starlark.String("output_generator") {
 					// Neither custom malloc nor coverage is enabled.
 					f.def = starlark.None

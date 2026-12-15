@@ -29,11 +29,155 @@ use_repo(go_sdk, "go_sdk", "go_toolchains")
 register_toolchains("@go_toolchains//:all")
 `
 
+var goGenerator = project{"rules_go 0.65.0 OpenAPI generator", "GO_GENERATOR_SRC", []string{"//:schema"}, 397}
+
+// Go declares these fragments for every target, even on Linux where
+// cgo never invokes the Apple toolchain.
+func TestGoHostConfiguration(t *testing.T) {
+	s := setup(t)
+	for _, version := range []string{"", "9.3.3"} {
+		t.Setenv("USE_BAZEL_VERSION", version)
+		module := "module(name=\"demo\")\nbazel_dep(name=\"platforms\",version=\"1.1.0\")"
+		if version != "" {
+			data, err := os.ReadFile("cc9/MODULE.bazel")
+			if err != nil {
+				t.Fatal(err)
+			}
+			module = string(data)
+		}
+		dir := t.TempDir()
+		writeWorkspace(t, dir, map[string]string{
+			"MODULE.bazel": module,
+			"BUILD": `load("//defs:rules.bzl", "report")
+filegroup(name="data")
+config_setting(name="sometimes", values={"strip":"sometimes", "force_pic":"false"})
+config_setting(name="always", values={"strip":"always", "force_pic":"false"})
+strip = select({":sometimes":"sometimes", ":always":"always", "//conditions:default":"other"})
+report(name="tool", strip=strip)
+report(name="host", strip=strip, tool=":tool", plain=":data")`,
+			"lib/BUILD":  `filegroup(name="data", visibility=["//visibility:public"])`,
+			"defs/BUILD": `filegroup(name="data", visibility=["//visibility:public"])`,
+			"lib/fields.bzl": `def dep():
+    return attr.label(default=":data")`,
+			"defs/rules.bzl": `load("//lib:fields.bzl", "dep")
+Tool = provider(fields=["settings"])
+def _impl(ctx):
+    settings = [ctx.attr.strip, ctx.attr.dep.label, ctx.attr.plain.label]
+    if not ctx.attr.tool:
+        return [Tool(settings=settings)]
+    apple = ctx.fragments.apple
+    target = ctx.attr._xcode
+    xc = target[apple_common.XcodeVersionConfig]
+    fields = [type(apple), apple.single_arch_cpu, apple.single_arch_platform,
+              target.label, type(xc), xc.xcode_version(), xc.availability(),
+              sorted(xc.execution_info().items()), ctx.configuration.host_path_separator,
+              ctx.fragments.cpp.copts, ctx.coverage_instrumented(),
+              ctx.coverage_instrumented(target)] + settings + ctx.attr.tool[Tool].settings
+    out = ctx.actions.declare_file("report.txt")
+    ctx.actions.write(out, "\n".join([str(f) for f in fields]))
+    return [DefaultInfo(files=depset([out]))]
+report = rule(implementation=_impl, fragments=["apple","cpp"], attrs={
+    "_xcode": attr.label(default=configuration_field(fragment="apple", name="xcode_config_label")),
+    "strip": attr.string(),
+    "tool": attr.label(cfg="exec"),
+    "dep": dep(),
+    "plain": attr.label(default=":data"),
+})`,
+		})
+		if version == "" {
+			s.bazel(t, dir, "--enable_bzlmod", "--registry=file://"+os.Getenv("BAZEL_REGISTRY"), "//:host")
+		} else {
+			run(t, dir, os.Getenv("BAZEL_9"), bazel9Args(t.TempDir(), "build", "//:host")...)
+		}
+		s.build(t, dir, t.TempDir(), "--repository_disable_download", "//:host")
+		want, err := os.ReadFile(filepath.Join(dir, "bazel-bin/report.txt"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, err := os.ReadFile(filepath.Join(dir, "fazel-bin/report.txt")); err != nil || !bytes.Equal(got, want) {
+			t.Fatalf("version=%q: %v\nBazel: %s\nFazel: %s", version, err, want, got)
+		}
+	}
+}
+
+func goWorkspace(t testing.TB) {
+	t.Helper()
+	dir := t.TempDir()
+	module := "module(name = \"demo\")\n" + strings.Replace(goSDKModule, `version="1.27.4")`, `version="1.27.4",
+    sdks={"linux_amd64": ["go1.27.4.linux-amd64.tar.gz", "7226736c2339719cda28fbf3a54d71aa63bcefe376e98cef00034268dab24840"]})`, 1) + `
+bazel_dep(name="bazel_skylib", version="1.9.2")
+bazel_dep(name="supply-chain-go", version="0.0.7")
+bazel_dep(name="protobuf", version="36.2")
+bazel_dep(name="rules_python", version="2.5.2")
+bazel_dep(name="bazel_lib", version="3.7.0")
+`
+	if _, err := os.Stat("/usr/bin/env"); os.IsNotExist(err) {
+		// The Nix sandbox has no /usr/bin/env for the bootstrap script.
+		module += `single_version_override(module_name="rules_go", patches=["//:bash.patch"], patch_strip=1)`
+		writeWorkspace(t, dir, map[string]string{"bash.patch": `--- a/go/private/rules/binary_wrapper.sh
++++ b/go/private/rules/binary_wrapper.sh
+@@ -1 +1 @@
+-#!/usr/bin/env bash
++#!` + os.Getenv("BAZEL_SH") + `
+`})
+	}
+	writeWorkspace(t, dir, map[string]string{
+		"MODULE.bazel": module,
+		"BUILD": `genrule(name="schema", tools=["//ionic/api/cmd/openapi:openapi"],
+    outs=["schema.json"], cmd="$(location //ionic/api/cmd/openapi:openapi) > $@")`,
+		"ionic/api/BUILD.bazel": `load("@rules_go//go:def.bzl", "go_library")
+go_library(name="api", srcs=["api.go"], importpath="example.org/demo/api", visibility=["//visibility:public"])`,
+		"ionic/api/api.go": "package api\nconst Version = \"3.1.0\"\n",
+		"ionic/api/cmd/openapi/BUILD.bazel": `load("@rules_go//go:def.bzl", "go_binary")
+go_binary(name="openapi", srcs=["main.go"], deps=["//ionic/api:api"], visibility=["//visibility:public"])`,
+		"ionic/api/cmd/openapi/main.go": `package main
+import ("fmt"; "example.org/demo/api")
+func main() { fmt.Printf("{\"openapi\":%q}", api.Version) }
+`,
+	})
+	t.Setenv(goGenerator.src, dir)
+}
+
+func editGoAPI(t testing.TB, dir string) {
+	editArchiveSource(t, filepath.Join(dir, "ionic/api/api.go"), `"3.1.0"`, `"3.1.1"`)
+}
+
+func TestGoGenerator(t *testing.T) {
+	s := setup(t)
+	goWorkspace(t)
+	t.Setenv("USE_BAZEL_VERSION", "9.3.3")
+	p := goGenerator
+	ref := p.checkout(t)
+	// Local unsandboxed Bazel sees excluded SDK test sources. Isolate
+	// actions so both builders compile exactly the declared standard library.
+	args := bazel9Args(t.TempDir(), "build", "--spawn_strategy=processwrapper-sandbox",
+		"--jobs=8", "--shell_executable="+os.Getenv("EXAMPLES_SHELL"), "//:schema")
+	build := func() map[string]fingerprint {
+		t.Helper()
+		run(t, ref, os.Getenv("BAZEL_9"), args...)
+		return p.products(t, filepath.Join(ref, "bazel-bin"))
+	}
+	want := build()
+	p.targets = p.buildArgs()
+	dir, local, _ := s.checkProjectCaches(t, p, want)
+	editGoAPI(t, ref)
+	editGoAPI(t, dir)
+	edited := build()
+	if edited["schema.json"] == want["schema.json"] {
+		t.Fatal("Go library edit did not reach generated schema")
+	}
+	if st := s.build(t, dir, local, p.targets...); !st.Hit || st.Executed != 4 || st.Restored != 5 {
+		t.Fatalf("Go library edit after HTTP restore: %+v", st)
+	}
+	compareProducts(t, edited, p.products(t, filepath.Join(dir, "fazel-bin")))
+}
+
 // Exercise the upstream SDK rule, including its patch helper and version
 // detection, without depending on a 67 MiB download in the Nix sandbox.
 func TestGoSDKDownload(t *testing.T) {
 	dir := t.TempDir()
 	const archive = "go1.27.4.linux-amd64.tar.gz"
+	omitDistFiles(t, archive, "")
 	writeArchive(t, dir, "sdk.tar", map[string]string{
 		"go/VERSION":                      "go1.27.4\ntime 2026-12-01T00:00:00Z\n",
 		"go/lib/wasm/wasm_exec.js":        "globalThis.Go = class {};\n",
