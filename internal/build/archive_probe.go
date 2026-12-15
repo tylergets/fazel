@@ -75,10 +75,10 @@ func (w *repoWork) inspectArchive(name, op string) ([]byte, error) {
 		if op == "lstat" {
 			stat = root.Lstat
 		}
-		if _, err = stat(name); os.IsNotExist(err) {
-			err = nil
-		} else if err == nil {
-			data = []byte{1}
+		var kind repoPathKind
+		kind, err = pathKind(stat(name))
+		if kind != repoMissing {
+			data = []byte{byte(kind)}
 		}
 	}
 	if key != "" && err == nil && len(data) <= 64<<10 {

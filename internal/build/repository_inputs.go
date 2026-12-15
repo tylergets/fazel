@@ -1,11 +1,13 @@
 package build
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path"
 	"path/filepath"
 	"strings"
+	"syscall"
 
 	"go.starlark.net/starlark"
 )
@@ -24,7 +26,7 @@ func (s repoSource) Freeze()               {}
 func (s repoSource) Truth() starlark.Bool  { return true }
 func (s repoSource) Hash() (uint32, error) { return starlark.String(s.filename).Hash() }
 func (s repoSource) AttrNames() []string {
-	return []string{"basename", "dirname", "exists", "get_child"}
+	return []string{"basename", "dirname", "exists", "get_child", "is_dir"}
 }
 func (s repoSource) Attr(name string) (starlark.Value, error) {
 	switch name {
@@ -50,6 +52,15 @@ func (s repoSource) Attr(name string) (starlark.Value, error) {
 		return starlark.NewBuiltin(name, getChild).BindReceiver(s), nil
 	case "exists":
 		return s.observe()
+	case "is_dir":
+		logical := path.Join(s.label.pkg, s.label.name)
+		if src := s.work.a.graph.Repositories.sourcePath(logical); !filepath.IsAbs(src) {
+			return s.work.workspaceStat(src, name)
+		}
+		repo, _ := splitRepository(logical)
+		s.work.trackTree(repo)
+		kind, err := pathKind(os.Stat(s.filename))
+		return starlark.Bool(kind == repoDirectory), err
 	}
 	return nil, nil
 }
@@ -129,13 +140,69 @@ func (w *repoWork) trackSource(name, digest string) {
 	}
 }
 
-func (w *repoWork) trackExistence(name string, exists bool) {
-	w.dynamicInputs = true
-	g := &w.a.graph
-	if g.RepoExists == nil {
-		g.RepoExists = map[string]bool{}
+// Both path predicates follow symlinks. Record the kind, not just existence:
+// Gazelle treats a BUILD directory differently from a BUILD file.
+type repoPathKind byte
+type repoPaths map[string]repoPathKind
+
+const (
+	repoMissing repoPathKind = iota
+	repoFilePath
+	repoDirectory
+)
+
+func pathKind(info os.FileInfo, err error) (repoPathKind, error) {
+	if os.IsNotExist(err) || errors.Is(err, syscall.ENOTDIR) {
+		return repoMissing, nil
 	}
-	g.RepoExists[name] = exists
+	if err != nil {
+		return repoMissing, err
+	}
+	if info.IsDir() {
+		return repoDirectory, nil
+	}
+	return repoFilePath, nil
+}
+
+func (p repoPaths) valid() bool {
+	for name, want := range p {
+		if !validTargetName(name) {
+			return false
+		}
+		if kind, err := pathKind(os.Stat(name)); err != nil || kind != want {
+			return false
+		}
+	}
+	return true
+}
+
+func (w *repoWork) trackPath(name string, kind repoPathKind) {
+	if w.a.graph.RepoPaths == nil {
+		w.a.graph.RepoPaths = repoPaths{}
+	}
+	w.a.graph.RepoPaths[name] = kind
+	if !w.module {
+		if w.inputs.Paths == nil {
+			w.inputs.Paths = repoPaths{}
+		}
+		w.inputs.Paths[name] = kind
+	}
+}
+
+func (w *repoWork) workspaceStat(name, attr string) (starlark.Bool, error) {
+	kind, err := pathKind(os.Stat(name))
+	if err != nil {
+		return false, err
+	}
+	w.trackPath(name, kind)
+	return kind.matches(attr), nil
+}
+
+func (k repoPathKind) matches(attr string) starlark.Bool {
+	if attr == "is_dir" {
+		return starlark.Bool(k == repoDirectory)
+	}
+	return starlark.Bool(k != repoMissing)
 }
 
 func (s repoSource) observe() (starlark.Bool, error) {
@@ -157,7 +224,7 @@ func (s repoSource) observe() (starlark.Bool, error) {
 	if info.IsDir() {
 		// Pinned directories follow their repository recipe.
 		if src := g.Repositories.sourcePath(name); !filepath.IsAbs(src) {
-			w.trackExistence(src, true)
+			w.trackPath(src, repoDirectory)
 		} else {
 			repo, _ := splitRepository(name)
 			w.trackTree(repo)

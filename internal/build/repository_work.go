@@ -470,7 +470,7 @@ func (p repoPath) Freeze()               {}
 func (p repoPath) Truth() starlark.Bool  { return true }
 func (p repoPath) Hash() (uint32, error) { return starlark.String(filepath.Join(p.dir, p.name)).Hash() }
 func (p repoPath) AttrNames() []string {
-	return []string{"basename", "dirname", "exists", "get_child"}
+	return []string{"basename", "dirname", "exists", "get_child", "is_dir"}
 }
 func (p repoPath) Attr(name string) (starlark.Value, error) {
 	switch name {
@@ -487,21 +487,19 @@ func (p repoPath) Attr(name string) (starlark.Value, error) {
 		return p, nil
 	case "get_child":
 		return starlark.NewBuiltin(name, getChild).BindReceiver(p), nil
-	case "exists":
+	case "exists", "is_dir":
+		if p.name == "" {
+			return starlark.True, nil
+		}
 		if p.work.archive != nil {
-			if p.name == "" {
-				return starlark.True, nil
+			data, err := p.work.inspectArchive(p.name, "kind")
+			if err != nil || len(data) == 0 {
+				return starlark.False, err
 			}
-			data, err := p.work.inspectArchive(p.name, "stat")
-			return starlark.Bool(len(data) != 0), err
-		} else if p.work.commandTree != nil {
-			p.dir = p.work.root.Name()
+			return repoPathKind(data[0]).matches(name), nil
 		}
-		_, err := os.Stat(p.String())
-		if os.IsNotExist(err) {
-			return starlark.False, nil
-		}
-		return starlark.True, err
+		kind, err := pathKind(p.work.root.Stat(p.name))
+		return kind.matches(name), err
 	}
 	return nil, nil
 }

@@ -40,13 +40,15 @@ func (p repoExecutable) String() string        { return string(p) }
 func (p repoExecutable) Freeze()               {}
 func (p repoExecutable) Truth() starlark.Bool  { return true }
 func (p repoExecutable) Hash() (uint32, error) { return starlark.String(p).Hash() }
-func (p repoExecutable) AttrNames() []string   { return []string{"basename", "exists"} }
+func (p repoExecutable) AttrNames() []string   { return []string{"basename", "exists", "is_dir"} }
 func (p repoExecutable) Attr(name string) (starlark.Value, error) {
 	switch name {
 	case "basename":
 		return starlark.String(filepath.Base(string(p))), nil
 	case "exists":
 		return starlark.True, nil
+	case "is_dir":
+		return starlark.False, nil
 	}
 	return nil, nil
 }
@@ -138,7 +140,7 @@ func (p workspacePath) Freeze()               {}
 func (p workspacePath) Truth() starlark.Bool  { return true }
 func (p workspacePath) Hash() (uint32, error) { return starlark.String(p.String()).Hash() }
 func (p workspacePath) AttrNames() []string {
-	return []string{"basename", "dirname", "exists", "get_child"}
+	return []string{"basename", "dirname", "exists", "get_child", "is_dir"}
 }
 func (p workspacePath) Attr(name string) (starlark.Value, error) {
 	switch name {
@@ -155,16 +157,11 @@ func (p workspacePath) Attr(name string) (starlark.Value, error) {
 			dir = ""
 		}
 		return workspacePath{p.work, dir}, nil
-	case "exists":
+	case "exists", "is_dir":
 		if p.name == "" {
 			return starlark.True, nil
 		}
-		_, err := os.Stat(p.name)
-		if err != nil && !os.IsNotExist(err) {
-			return nil, err
-		}
-		p.work.trackExistence(p.name, err == nil)
-		return starlark.Bool(err == nil), nil
+		return p.work.workspaceStat(p.name, name)
 	case "get_child":
 		return starlark.NewBuiltin(name, getChild).BindReceiver(p), nil
 	}

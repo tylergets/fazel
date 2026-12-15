@@ -46,8 +46,8 @@ func (p *loader) repositoryKey(impl starlark.Callable, attrs starlark.StringDict
 		env[name] = environmentKey(name)
 	}
 	repositoryToolPath(env)
-	// Older readers do not validate external repository dependencies.
-	return cache.Key("repo-call-v7", []any{p.repoCode, fn.Position().String(), attrs.String(), environ, env})
+	// Older readers do not validate observed path kinds.
+	return cache.Key("repo-call-v8", []any{p.repoCode, fn.Position().String(), attrs.String(), environ, env})
 }
 
 func repositoryToolPath(env map[string]string) string {
@@ -73,6 +73,7 @@ type repoInputs struct {
 	Tools    []repoToolInput
 	Env      map[string]string `json:",omitempty"`
 	Sources  map[string]string `json:",omitempty"` // workspace reads, including absent patches
+	Paths    repoPaths         `json:",omitempty"` // workspace path predicates
 	Trees    map[string]string `json:",omitempty"` // canonical repo -> immutable tree key
 	Which    map[string]string `json:",omitempty"` // executable searches, including misses
 	Executed bool
@@ -145,7 +146,7 @@ func (w *repoWork) reuse(key string) *repository {
 	local := cache.Store{Dir: w.a.store.Dir}
 	data, ok := local.Get(key)
 	var cached repoRecord
-	if !ok || json.Unmarshal(data, &cached) != nil || len(cached.Files) == 0 {
+	if !ok || json.Unmarshal(data, &cached) != nil || len(cached.Files) == 0 || !cached.Inputs.Paths.valid() {
 		return nil
 	}
 	for name, digest := range cached.Inputs.Env {
@@ -207,6 +208,9 @@ func (w *repoWork) reuse(key string) *repository {
 	}
 	for name, digest := range cached.Inputs.Sources {
 		w.trackSource(name, digest)
+	}
+	for name, kind := range cached.Inputs.Paths {
+		w.trackPath(name, kind)
 	}
 	for name, digest := range cached.Inputs.Which {
 		w.trackTool(name, digest)

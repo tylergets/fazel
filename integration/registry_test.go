@@ -899,6 +899,8 @@ def _impl(ctx):
     result = ctx.execute([tool]).stdout if tool else ctx.read("fallback")
     result += ctx.execute(["cat", extra]).stdout
     result += ctx.execute(["cat", ctx.path(Label("@upstream//:input"))]).stdout
+    if suffix.dirname.get_child("config").is_dir:
+        result += "-dir"
     ctx.file("BUILD", 'exports_files(["result"])')
     ctx.file("result", result + (ctx.read(suffix) if suffix.exists else ""))
     return ctx.repo_metadata(reproducible=True)
@@ -938,6 +940,14 @@ find = repository_rule(implementation=_impl)`, sha256.Sum256([]byte("missing")))
 	editArchiveSource(t, filepath.Join(dir, "MODULE.bazel"), `text=""`, `text="-transitive"`)
 	check("edited-two-transitive?", false)
 	check("edited-two-transitive?", true)
+	// Reuse the reproducible repository on a graph miss. Its cached
+	// directory probe must still invalidate both caches on the next build.
+	editArchiveSource(t, filepath.Join(dir, "BUILD"), "genrule(", "# reload\ngenrule(")
+	check("edited-two-transitive?", false)
+	if err := os.Mkdir(filepath.Join(dir, "config"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	check("edited-two-transitive-dir?", false)
 }
 
 func TestRepositoryCommandEnvironment(t *testing.T) {
@@ -1042,6 +1052,64 @@ generate = repository_rule(implementation=_impl)`, sha256.Sum256([]byte("seed"))
 	}
 }
 
+// Gazelle probes BUILD after fetching a module. A directory of the same
+// name must not suppress generation, even on a case-insensitive filesystem.
+func TestRepositoryPathKind(t *testing.T) {
+	s := setup(t)
+	dir, local := t.TempDir(), t.TempDir()
+	writeWorkspace(t, dir, map[string]string{
+		"MODULE.bazel": `module(name="demo")
+bazel_dep(name="platforms", version="1.1.0")
+probe = use_repo_rule("//:probe.bzl", "probe")
+probe(name="probe")`,
+		"BUILD": `genrule(name="copy", srcs=["@probe//:report"], outs=["out"], cmd="cat $< > $@")`,
+		"probe.bzl": `def _probe(ctx):
+    ctx.file("src/BUILD/child", "")
+    ctx.file("src/BUILD.bazel", "")
+    root = ctx.path(Label("//:BUILD")).dirname
+    paths = [ctx.path(n) for n in [".", "src/BUILD", "src/BUILD.bazel", "missing"]]
+    paths.extend([root, root.get_child("candidate")])
+    ctx.file("report", str([(p.exists, p.is_dir) for p in paths]) + str(ctx.path(Label("//:pointer")).is_dir))
+    ctx.file("BUILD", 'exports_files(["report"])')
+probe = repository_rule(implementation=_probe)`,
+		"candidate": "",
+	})
+	if err := os.Symlink("candidate", filepath.Join(dir, "pointer")); err != nil {
+		t.Fatal(err)
+	}
+	for _, version := range []string{"", "9.3.3"} {
+		t.Setenv("USE_BAZEL_VERSION", version)
+		if version == "" {
+			s.bazel(t, dir, "--enable_bzlmod", "--registry=file://"+os.Getenv("BAZEL_REGISTRY"), "//:copy")
+		} else {
+			run(t, dir, os.Getenv("BAZEL_9"), bazel9Args(t.TempDir(), "build", "//:copy")...)
+		}
+		want, err := os.ReadFile(filepath.Join(dir, "bazel-bin/out"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, warm := range []bool{false, true} {
+			st := s.build(t, dir, local, "//:copy")
+			got, err := os.ReadFile(filepath.Join(dir, "fazel-bin/out"))
+			if err != nil || !bytes.Equal(got, want) || st.Hit != warm {
+				t.Fatalf("version=%q want %s warm=%t, got %s %+v %v", version, want, warm, got, st, err)
+			}
+		}
+	}
+	// Existence is unchanged, but both the path and its symlink now denote a directory.
+	name := filepath.Join(dir, "candidate")
+	if err := os.Remove(name); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(name, 0755); err != nil {
+		t.Fatal(err)
+	}
+	st := s.build(t, dir, local, "//:copy")
+	if got, err := os.ReadFile(filepath.Join(dir, "fazel-bin/out")); err != nil || st.Hit || !strings.HasSuffix(string(got), "(True, True)]True") {
+		t.Fatalf("file replaced by directory: %s %+v %v", got, st, err)
+	}
+}
+
 func TestArchiveInspection(t *testing.T) {
 	s := setup(t)
 	dir, dist, local := t.TempDir(), t.TempDir(), t.TempDir()
@@ -1054,7 +1122,7 @@ sdk(name="sdk", digest="%x")`, sum),
 		"sdk.bzl": `def _sdk(ctx):
     ctx.download_and_extract("https://example.invalid/sdk.tar", sha256=ctx.attr.digest, output="lib")
     version = ctx.path("lib/VERSION")
-    if not version.exists or ctx.delete("scratch"):
+    if not version.exists or version.is_dir or not version.dirname.is_dir or ctx.delete("scratch"):
         fail("unexpected archive contents")
     value = ctx.read(version)
     if not ctx.delete(version):

@@ -101,7 +101,7 @@ type graph struct {
 	RepoTools         map[string]string   `json:",omitempty"`
 	RepoWhich         map[string]string   `json:",omitempty"`
 	CCTools           map[string]string   `json:",omitempty"` // action tool name -> selected absolute path
-	RepoExists        map[string]bool     `json:",omitempty"`
+	RepoPaths         repoPaths           `json:",omitempty"`
 	IgnoredDirs       map[string][]string `json:",omitempty"` // REPO.bazel patterns by canonical repository
 	MissingFiles      map[string]bool     `json:",omitempty"`
 	Registry          map[string]string   `json:",omitempty"`
@@ -426,13 +426,8 @@ func (a *analyzer) matches(g graph, observed map[string]string) bool {
 				}
 			}
 		}
-		for name, exists := range g.RepoExists {
-			if !validPath(name) {
-				return false
-			}
-			if _, err := os.Stat(name); (err == nil) != exists || err != nil && !os.IsNotExist(err) {
-				return false
-			}
+		if !g.RepoPaths.valid() {
+			return false
 		}
 		if len(g.Registry) != 0 {
 			_, builtin := g.Modules["external/bazel_tools/MODULE.bazel"]
@@ -567,7 +562,7 @@ func analyze(targets []string, store cache.Store, stats *Stats, opts Options) (g
 	if err != nil {
 		return graph{}, err
 	}
-	keyParts := []string{"graph-v117", runtime.GOOS, runtime.GOARCH, version, opts.Mode, opts.Command, os.Getenv("FAZEL_SCRIPT_SHELL"), ignoreDigest}
+	keyParts := []string{"graph-v118", runtime.GOOS, runtime.GOARCH, version, opts.Mode, opts.Command, os.Getenv("FAZEL_SCRIPT_SHELL"), ignoreDigest}
 	// Worktrees often build identical labels with different SDK versions.
 	// Keep their analysis records side by side rather than overwriting the
 	// last graph whenever a checkout changes the root module.
