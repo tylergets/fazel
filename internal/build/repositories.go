@@ -271,8 +271,8 @@ func (g *graph) finishRepositories(c repositoryCache, requested []string) error 
 		}
 	}
 	for name, r := range g.Repositories {
-		if !ephemeral[name] && r.Archive != nil && r.Archive.isXZ() {
-			r.TarZstd = r.Archive.snapshotDigest(c)
+		if src := r.Archive; !ephemeral[name] && src != nil && (src.isXZ() || src.gzipTool()) {
+			r.TarZstd = src.snapshotDigest(c)
 		}
 	}
 	for name := range ephemeral {

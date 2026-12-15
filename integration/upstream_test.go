@@ -1143,10 +1143,17 @@ func (s suite) checkProjectCaches(t *testing.T, p project, want map[string]finge
 	defer remote.Close()
 	primed = local
 	dir, local = p.checkout(t), t.TempDir()
-	if p.src == goGenerator.src {
+	dist := os.Getenv("BAZEL_DISTDIR")
+	switch p.src {
+	case goGenerator.src:
 		// Restoring the builder and stdlib must not require the SDK archive.
-		dist := os.Getenv("BAZEL_DISTDIR")
 		omitDistFiles(t, "go1.27.4.linux-amd64.tar.gz", "")
+		defer t.Setenv("BAZEL_DISTDIR", dist)
+	case lintProject.src:
+		// Tool links need real executables even on a complete cache hit.
+		// Restore both inspected archives without their original sources.
+		omitDistFiles(t, "shellcheck-", ".tar.xz")
+		omitDistFiles(t, "ruff-", ".tar.gz")
 		defer t.Setenv("BAZEL_DISTDIR", dist)
 	}
 	st := s.build(t, dir, local, append([]string{"--jobs=8", "--remote-cache=" + remote.URL}, p.targets...)...)

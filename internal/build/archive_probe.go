@@ -18,8 +18,9 @@ type archiveProbe struct {
 
 func (w *repoWork) primary() *archiveProbe {
 	src := w.archive
-	// XZ extraction prefetches digests using the published destination.
-	if src == nil || src.isXZ() || src.Override != nil || len(src.Patches)+len(src.Overlay) != 0 ||
+	// A prefetched XZ digest is keyed by the base path. If overlays change
+	// the destination, the promoted file gets a fresh digest on first use.
+	if src == nil || src.Override != nil || len(src.Patches)+len(src.Overlay) != 0 ||
 		len(src.Files)+len(src.Deleted)+len(src.Additional) != 0 {
 		return nil
 	}

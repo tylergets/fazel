@@ -1252,11 +1252,12 @@ published links and override patch commands can still require extraction.
 exposes the JAR as `//jar:file` and a Java import as `//jar:jar`. The default
 filename is `downloaded.jar`; set `downloaded_file_name` to change it.
 
-For XZ tarballs of at least 8 MiB, Fazel also compresses the original tar
-stream with Zstandard during extraction. It publishes the snapshot only
+Fazel compresses the original tar stream with Zstandard during extraction
+for XZ archives of at least 2 MiB and gzip release archives of at least
+8 MiB unpacked into tool subdirectories. It publishes the snapshot only
 after verifying the source pin and decoder checksum. A fresh worker with
 an analysis hit can restore a primary archive from this snapshot even when
-the XZ file is absent. It checks the snapshot against the SHA-256 in the
+the original archive is absent. It checks the snapshot against the SHA-256 in the
 graph before extraction and reapplies the repository's overlays and patches.
 Missing or corrupt snapshots fall back to the pinned archive. This trades
 cache space and network traffic for faster decompression on fast links.
@@ -1523,7 +1524,7 @@ nix develop -c go test -count=1 -v ./...          # Run tests with verbose outpu
 ./scripts/benchmark.sh --tar 3                    # Brotli sources via upstream tar.bzl and bsdtar
 ./scripts/benchmark.sh --typescript 3             # TypeScript 7 SDK, warm RSS and compiler change
 ./scripts/benchmark.sh --compiler-change 10       # Isolate the switch to 5.8.2, including CPU time
-./scripts/benchmark.sh --fresh-worker 10          # HTTP restores: tar, JS, C++, Ruff, Protobuf and Go
+./scripts/benchmark.sh --fresh-worker 10          # HTTP restores: tar, JS, C++, lint, Protobuf and Go
 ./scripts/benchmark.sh --bazel-env 4              # Node SDK, formatter and upstream bazel_env launchers
 ./scripts/benchmark.sh --npm 3                    # Imports, lockfile translation, linking and TypeScript
 ./scripts/benchmark.sh --transitions 3            # C++ variants, wrapped test and split transitions

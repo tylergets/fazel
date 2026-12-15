@@ -454,15 +454,13 @@ func (r *repository) unpackPrimary(dest string, c repositoryCache) (err error) {
 		}
 	}
 	var prefetch *tarPrefetch
-	if src.isXZ() {
-		if c.jobs > 1 && r.localRoot != "" {
-			prefetch = &tarPrefetch{final: path.Join(r.localRoot, src.Output)}
-			defer func() { prefetch.finish(c.store.Dir, err == nil) }()
-		}
-		if r.TarZstd != "" {
-			if ok, err := src.restoreSnapshot(dest, c, r.TarZstd, prefetch); ok || err != nil {
-				return err
-			}
+	if (src.isXZ() || r.TarZstd != "") && c.jobs > 1 && r.localRoot != "" {
+		prefetch = &tarPrefetch{final: path.Join(r.localRoot, src.Output)}
+		defer func() { prefetch.finish(c.store.Dir, err == nil) }()
+	}
+	if r.TarZstd != "" {
+		if ok, err := src.restoreSnapshot(dest, c, r.TarZstd, prefetch); ok || err != nil {
+			return err
 		}
 	}
 	return src.unpack(dest, c, prefetch)
@@ -571,13 +569,16 @@ func (src *archiveSource) unpackFile(file, dest string, c repositoryCache, prefe
 			return err
 		}
 		if src.isXZ() {
-			if info.Size() >= 8<<20 {
+			if info.Size() >= 2<<20 {
 				snapshot = startSnapshot(c.store)
 			}
 			cmd := exec.Command("xz", "--decompress", "--stdout", "--format=xz", "--memlimit-decompress=256MiB")
 			extractErr = src.extractCommand(cmd, stream, dest, snapshot, prefetch)
 		} else {
-			extractErr = src.extract(stream, dest, c.jobs > 1 && info.Size() >= 512<<10)
+			if info.Size() >= 8<<20 && src.gzipTool() {
+				snapshot = startSnapshot(c.store)
+			}
+			extractErr = src.extract(stream, dest, c.jobs > 1 && info.Size() >= 512<<10, snapshot)
 		}
 	}
 	_, err = io.Copy(io.Discard, stream)
@@ -699,10 +700,21 @@ func (s *archiveSource) isXZ() bool {
 	return strings.HasSuffix(name, ".tar.xz") || strings.HasSuffix(name, ".txz")
 }
 
-func (s *archiveSource) extract(stream io.Reader, dir string, pipeline bool) error {
+func (s *archiveSource) isGzip() bool {
 	name := s.archiveName()
+	return strings.HasSuffix(name, ".tar.gz") || strings.HasSuffix(name, ".tgz")
+}
+
+// Tool hubs unpack release binaries into subdirectories and expose them
+// through symlinks. Restoring those links needs the actual executable.
+// Avoid recompressing registry source trees and npm packages in bulk.
+func (s *archiveSource) gzipTool() bool {
+	return s.Output != "" && s.Release != "" && s.isGzip()
+}
+
+func (s *archiveSource) extract(stream io.Reader, dir string, pipeline bool, snapshot *tarSnapshot) error {
 	switch {
-	case strings.HasSuffix(name, ".tar.gz"), strings.HasSuffix(name, ".tgz"):
+	case s.isGzip():
 		gz, err := gzip.NewReader(stream)
 		if err != nil {
 			return err
@@ -730,9 +742,12 @@ func (s *archiveSource) extract(stream io.Reader, dir string, pipeline bool) err
 			}()
 			stream = bufio.NewReaderSize(r, block)
 		}
-	case strings.HasSuffix(name, ".tar"):
+	case strings.HasSuffix(s.archiveName(), ".tar"):
 	default:
 		return fmt.Errorf("unsupported archive type: %s", s.File)
+	}
+	if snapshot != nil {
+		stream = io.TeeReader(stream, snapshot)
 	}
 	return s.extractTar(stream, dir, nil)
 }

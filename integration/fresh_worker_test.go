@@ -37,7 +37,7 @@ func BenchmarkFreshWorker(b *testing.B) {
 	s := setup(b)
 	b.Setenv("USE_BAZEL_VERSION", "9.3.3")
 	sdk := project{"rules_ts 3.9.2 + TypeScript 7.0.2 + Vitest", vitestProject.src, vitestProject.targets, 3539}
-	for _, p := range []project{tarProject, vitestProject, linkedProject, sdk, conversionProject, ruffProject, modernConversionProject, descriptorProject, goGenerator, otelProject} {
+	for _, p := range []project{tarProject, vitestProject, linkedProject, sdk, conversionProject, ruffProject, lintProject, modernConversionProject, descriptorProject, goGenerator, otelProject} {
 		b.Run(p.name, func(b *testing.B) {
 			switch p.name {
 			case otelProject.name:
@@ -45,16 +45,18 @@ func BenchmarkFreshWorker(b *testing.B) {
 				otelWorkspace(b)
 			case goGenerator.name:
 				goWorkspace(b)
+			case lintProject.name:
+				lintWorkspace(b)
 			}
 			checkout := func() string { return p.checkout(b) }
-			products := func(dir, tool string) map[string]fingerprint {
-				return p.products(b, filepath.Join(dir, tool+"-bin"))
+			products := func(dir, tool, local string) map[string]fingerprint {
+				return p.productsWithCache(b, filepath.Join(dir, tool+"-bin"), local)
 			}
 			actions := p.actions()
 			if p.name == sdk.name {
 				checkout = patchedViteFixture(b)
 				actions = 198
-				products = func(dir, tool string) map[string]fingerprint {
+				products = func(dir, tool, _ string) map[string]fingerprint {
 					got := viteProducts(b, dir, tool) // includes the exec-configured compiler
 					if len(got) != p.count {
 						b.Fatalf("%s produced %d products, want %d", tool, len(got), p.count)
@@ -85,7 +87,7 @@ func BenchmarkFreshWorker(b *testing.B) {
 				}
 				run(b, oracle, os.Getenv("BAZEL_9"), bazel9Args(b.TempDir(), "build", append(flags, p.targets...)...)...)
 			}
-			want := products(oracle, "bazel")
+			want := products(oracle, "bazel", "")
 			type client struct {
 				name string
 				suite
@@ -121,7 +123,7 @@ func BenchmarkFreshWorker(b *testing.B) {
 					if !st.Hit || st.Evaluations != 0 || st.Executed != 0 || st.Restored != actions {
 						b.Fatalf("%s fresh worker: %+v", c.name, st)
 					}
-					compareProducts(b, want, products(dir, "fazel"))
+					compareProducts(b, want, products(dir, "fazel", local))
 					samples.record(b, c.name, wall, st, len(want))
 					// Keep disk use bounded for multi-gigabyte SDK trials.
 					for _, tree := range []string{dir, local} {

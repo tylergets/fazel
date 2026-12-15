@@ -14,11 +14,15 @@ import (
 )
 
 // Preserve the original tar stream (before stripping, overlays or patches).
-// A different encoder can produce different bytes for the same XZ input.
+// A different encoder can produce different bytes for the same input.
 // Keep the pin -> digest observation local and put the actual digest in the
 // checked analysis graph. Never ask HTTP to translate a source pin.
 func (s *archiveSource) snapshotKey() string {
-	return cache.Key("xz-snapshot-v1", []string{s.SHA256, s.Integrity, s.CanonicalID})
+	kind := "xz-snapshot-v1"
+	if s.isGzip() {
+		kind = "gzip-snapshot-v1"
+	}
+	return cache.Key(kind, []string{s.SHA256, s.Integrity, s.CanonicalID})
 }
 
 func (s *archiveSource) snapshotDigest(c repositoryCache) string {
@@ -36,7 +40,7 @@ type tarSnapshot struct {
 	err   error
 }
 
-// Compress alongside XZ decoding, not by walking the expanded SDK again.
+// Compress alongside decoding, not by walking the expanded SDK again.
 // Disk, pipe and compressor failures must not invalidate a good extraction.
 func startSnapshot(store cache.Store) *tarSnapshot {
 	blob, err := store.NewBlob()
@@ -84,7 +88,7 @@ func (s *archiveSource) restoreSnapshot(dest string, c repositoryCache, digest s
 	}
 	// Verify the cache record and the graph's digest before decompression.
 	// Use a private path so a concurrent cache replacement cannot change it.
-	tmp, err := os.MkdirTemp(c.store.Dir, ".restore-xz-")
+	tmp, err := os.MkdirTemp(c.store.Dir, ".restore-tar-")
 	if err != nil {
 		return false, nil
 	}
