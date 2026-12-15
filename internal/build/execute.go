@@ -400,7 +400,7 @@ func (e *executor) stageInput(dir, name string, seen map[string]bool) error {
 		if in.producer == nil && in.mode.IsDir() {
 			repo, rel := splitRepository(name)
 			if e.repos[repo].Archive != nil {
-				digest, err := repositoryDirectory(e.repos.sourcePath(name), p, "")
+				digest, err := repositoryDirectory(e.repos.sourcePath(name), p, e.store.Dir)
 				if err != nil {
 					return err
 				}
@@ -432,10 +432,15 @@ func (e *executor) stageInput(dir, name string, seen map[string]bool) error {
 			return unpackTree(p, bytes.NewReader(in.data))
 		}
 		if e.local && in.producer != nil {
-			return in.stageVerified(e.outputPath(name), p)
+			return in.stageVerified(e.outputPath(name), p, "")
 		}
 		if in.producer == nil && in.data == nil {
-			return in.stageVerified(e.repos.sourcePath(name), p)
+			var memoDir string
+			repo, _ := splitRepository(name)
+			if r := e.repos[repo]; r != nil && (r.Archive != nil || r.Generated != nil) {
+				memoDir = e.store.Dir
+			}
+			return in.stageVerified(e.repos.sourcePath(name), p, memoDir)
 		}
 		return os.WriteFile(p, in.data, in.mode)
 	}

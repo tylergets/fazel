@@ -19,6 +19,8 @@ import (
 // retained bytes independently of the number of files and requested jobs.
 const sourceBudget = 32 << 20
 
+const smallSource = 1 << 20
+
 func (e *executor) readSources(names []string, jobs int, progress Progress) error {
 	if len(names) == 0 {
 		return nil
@@ -142,7 +144,7 @@ func (in *artifact) readSource(name string, retained *atomic.Int64, memoDir stri
 		return fmt.Errorf("%s is not a regular file", name)
 	}
 	in.mode = 0444 | info.Mode()&0111
-	if info.Size() <= 1<<20 && retained.Add(info.Size()) <= sourceBudget {
+	if info.Size() <= smallSource && retained.Add(info.Size()) <= sourceBudget {
 		// Read one extra byte to detect growth without a second stat or
 		// allocating a second buffer if the file changes during this build.
 		f, err := os.Open(name)
@@ -199,14 +201,11 @@ func repositoryDirectory(src, dest, memoDir string) (string, error) {
 		if dest == "" {
 			item.Digest, err = fileDigest(source, info, memoDir)
 		} else {
-			f, openErr := os.OpenFile(filepath.Join(dest, name), os.O_CREATE|os.O_EXCL|os.O_WRONLY, item.Mode)
-			if openErr != nil {
-				return openErr
+			memo := ""
+			if info.Size() > smallSource {
+				memo = memoDir
 			}
-			item.Digest, err = streamDigest(source, f)
-			if closeErr := f.Close(); err == nil {
-				err = closeErr
-			}
+			item.Digest, err = stageFile(source, filepath.Join(dest, name), item.Mode, memo)
 		}
 		entries = append(entries, item)
 		return err
@@ -220,21 +219,28 @@ func repositoryDirectory(src, dest, memoDir string) (string, error) {
 // Avoid streaming large SDK binaries on every graph and action hit.
 // Only memoize files in immutable repository trees. Keep file identity
 // local to this worker; only content hashes participate in shared keys.
-func fileDigest(name string, info os.FileInfo, memoDir string) (string, error) {
-	var key string
-	local := cache.Store{Dir: memoDir}
-	if memoDir != "" && info.Size() > 1<<20 {
-		key = archiveDigestKey(name, info)
+func archiveMemo(name string, info os.FileInfo, memoDir string) (key, digest string) {
+	if memoDir == "" || info.Size() <= smallSource {
+		return "", ""
 	}
+	key = archiveDigestKey(name, info)
 	if key != "" {
-		if data, ok := local.Get(key); ok && len(data) == 2*sha256.Size {
-			return string(data), nil
+		if data, ok := (cache.Store{Dir: memoDir}).Get(key); ok && len(data) == 2*sha256.Size {
+			digest = string(data)
 		}
+	}
+	return key, digest
+}
+
+func fileDigest(name string, info os.FileInfo, memoDir string) (string, error) {
+	key, digest := archiveMemo(name, info, memoDir)
+	if digest != "" {
+		return digest, nil
 	}
 	digest, err := streamDigest(name, nil)
 	if err == nil && key != "" {
 		if after, statErr := os.Stat(name); statErr == nil && archiveDigestKey(name, after) == key {
-			local.Put(key, []byte(digest))
+			cache.Store{Dir: memoDir}.Put(key, []byte(digest))
 		}
 	}
 	return digest, err
@@ -243,20 +249,38 @@ func fileDigest(name string, info os.FileInfo, memoDir string) (string, error) {
 // Reread a source or restored artifact only on a downstream cache miss.
 // Check the bytes actually staged, so a concurrent edit cannot poison the
 // action cache under the digest computed during the input phase.
-func (in *artifact) stageVerified(src, dest string) error {
-	f, err := os.OpenFile(dest, os.O_CREATE|os.O_EXCL|os.O_WRONLY, in.mode)
-	if err != nil {
-		return err
-	}
-	digest, err := streamDigest(src, f)
-	closeErr := f.Close()
+func (in *artifact) stageVerified(src, dest, memoDir string) error {
+	digest, err := stageFile(src, dest, in.mode, memoDir)
 	if err != nil {
 		return err
 	}
 	if digest != in.digest {
 		return fmt.Errorf("%s changed during the build", src)
 	}
-	return closeErr
+	return nil
+}
+
+func stageFile(src, dest string, mode os.FileMode, memoDir string) (string, error) {
+	f, err := os.Open(src)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	out, err := os.OpenFile(dest, os.O_CREATE|os.O_EXCL|os.O_WRONLY, mode)
+	if err != nil {
+		return "", err
+	}
+	var digest string
+	if memoDir != "" {
+		digest, err = cloneArchiveMember(f, out, memoDir)
+	}
+	if digest == "" && err == nil {
+		digest, err = copyDigest(f, out)
+	}
+	if closeErr := out.Close(); err == nil {
+		err = closeErr
+	}
+	return digest, err
 }
 
 var inputBuffers = sync.Pool{New: func() any { return new([64 << 10]byte) }}
@@ -267,6 +291,10 @@ func streamDigest(name string, dst io.Writer) (string, error) {
 		return "", err
 	}
 	defer f.Close()
+	return copyDigest(f, dst)
+}
+
+func copyDigest(f *os.File, dst io.Writer) (string, error) {
 	h := sha256.New()
 	if dst == nil {
 		dst = h

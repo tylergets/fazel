@@ -810,7 +810,7 @@ func (r *repository) writeGenerated(dir, prefix string, c repositoryCache) error
 				return err
 			}
 			in := artifact{mode: mode, digest: file.Download.SHA256}
-			if err := in.stageVerified(src, dest); err != nil {
+			if err := in.stageVerified(src, dest, ""); err != nil {
 				return err
 			}
 		} else {
