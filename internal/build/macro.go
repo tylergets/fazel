@@ -25,22 +25,6 @@ func omitNone(kwargs []starlark.Tuple) []starlark.Tuple {
 	return kwargs
 }
 
-// Macro implementations receive Labels for visibility. Keep the package
-// spelling used by the visibility checker for local visibility patterns.
-type visibilityList stringList
-
-func (v *visibilityList) Unpack(value starlark.Value) error {
-	if err := (*labelList)(v).Unpack(value); err != nil {
-		return err
-	}
-	for i, text := range *v {
-		if strings.HasPrefix(text, "@@//") {
-			(*v)[i] = text[2:]
-		}
-	}
-	return nil
-}
-
 func (p *loader) saveSchema(fn *starlark.Builtin, attrs *starlark.Dict) {
 	if p.schemas == nil {
 		p.schemas = make(map[*starlark.Builtin]*starlark.Dict)

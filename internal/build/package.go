@@ -80,41 +80,52 @@ type rule struct {
 
 func (r *rule) isTest() bool { return strings.HasSuffix(r.kind, "_test") || r.kind == "test_suite" }
 func (a *analyzer) visible(r *rule, owner, pkg string) bool {
-	repo, _ := splitRepository(owner)
-	from, pkg := splitRepository(pkg)
 	for _, v := range r.visibility {
-		if v == "//visibility:public" {
+		switch v {
+		case "//visibility:public", "@@//visibility:public":
 			return true
-		}
-		if repo != from {
+		case "//visibility:private", "@@//visibility:private":
 			continue
 		}
-		if v == "//"+pkg+":__pkg__" {
-			return true
+		// Gazelle grants internal packages to sibling Go modules by their
+		// apparent names. Resolve in the owner's mapping without fetching
+		// every repository mentioned in the visibility list.
+		group, err := a.parseLabelMode(owner, v, true)
+		if err != nil {
+			continue
 		}
-		if prefix, ok := strings.CutSuffix(v, ":__subpackages__"); ok {
-			base := strings.TrimPrefix(prefix, "//")
-			if base == "" || pkg == base || strings.HasPrefix(pkg, base+"/") {
+		switch group.name {
+		case "__pkg__":
+			if pkg == group.pkg {
+				return true
+			}
+			continue
+		case "__subpackages__":
+			repo, base := splitRepository(group.pkg)
+			from, rel := splitRepository(pkg)
+			if repo == from && (base == "" || rel == base || strings.HasPrefix(rel, base+"/")) {
 				return true
 			}
 			continue
 		}
-		if v == "//visibility:private" || strings.HasSuffix(v, ":__pkg__") {
-			continue
-		}
-		group, err := a.parseLabel(owner, v)
+		f, err := a.load(group.pkg)
 		if err != nil {
 			continue
 		}
-		f, err := a.load(group.pkg)
-		if err == nil && f.rules[group.name] != nil && f.rules[group.name].matchesPackage(pkg) {
+		g := f.rules[group.name]
+		if g != nil && g.kind == "package_group" && g.matchesPackage(group.pkg, pkg) {
 			return true
 		}
 	}
 	return false
 }
 
-func (r *rule) matchesPackage(pkg string) bool {
+func (r *rule) matchesPackage(owner, pkg string) bool {
+	repo, _ := splitRepository(owner)
+	from, pkg := splitRepository(pkg)
+	if repo != from {
+		return slices.Contains(r.packages, "public")
+	}
 	match := false
 	for _, spec := range r.packages {
 		pattern, exclude := strings.CutPrefix(spec, "-")
@@ -665,9 +676,7 @@ func (p *loader) checkLoad(name, parent string) error {
 	if access == nil || parent == p.a.modulePkgs[name] || slices.Contains(access.packages, "public") {
 		return nil
 	}
-	repo, _ := splitRepository(p.a.modulePkgs[name])
-	from, pkg := splitRepository(parent)
-	if repo != from || !access.matchesPackage(pkg) {
+	if !access.matchesPackage(p.a.modulePkgs[name], parent) {
 		return fmt.Errorf("%s is not visible to //%s", name, parent)
 	}
 	return nil
@@ -970,7 +979,7 @@ func (p *loader) unpackNative(r *rule, kwargs []starlark.Tuple) error {
 	if r.kind == "sh_binary" || r.kind == "py_binary" || r.kind == "cc_binary" || r.kind == "java_binary" || strings.HasSuffix(r.kind, "_test") {
 		params = append(params, "args?", &r.args)
 	}
-	params = append(params, "visibility??", (*visibilityList)(&r.visibility), "tags??", &r.tags, "data??", (*labelList)(&r.data), "testonly??", &testonly, "features??", &features)
+	params = append(params, "visibility??", (*labelList)(&r.visibility), "tags??", &r.tags, "data??", (*labelList)(&r.data), "testonly??", &testonly, "features??", &features)
 	params = append(params, "exec_properties?", &properties, "deprecation?", &deprecation)
 	params = append(params, "target_compatible_with?", (*labelList)(&r.targetConstraints))
 	if err := starlark.UnpackArgs(kind, nil, omitNone(kwargs), params...); err != nil {
@@ -1232,7 +1241,7 @@ func (p *loader) builtin(thread *starlark.Thread, fn *starlark.Builtin, args sta
 	case "package":
 		var testonly starlark.Value
 		var features stringList
-		if err := unpack("default_visibility?", &p.visibility, "default_testonly?", &testonly, "default_applicable_licenses?", &p.metadata, "default_package_metadata?", &p.metadata, "features?", &features); err != nil {
+		if err := unpack("default_visibility?", (*labelList)(&p.visibility), "default_testonly?", &testonly, "default_applicable_licenses?", &p.metadata, "default_package_metadata?", &p.metadata, "features?", &features); err != nil {
 			return nil, err
 		}
 		requests, err := parseFeatures(features)
@@ -1284,7 +1293,7 @@ func (p *loader) builtin(thread *starlark.Thread, fn *starlark.Builtin, args sta
 		return starlark.None, unpack("licenses", &list)
 	case "exports_files":
 		var files, vis, licenses stringList
-		if err := unpack("srcs", &files, "visibility?", &vis, "licenses?", &licenses); err != nil {
+		if err := unpack("srcs", &files, "visibility?", (*labelList)(&vis), "licenses?", &licenses); err != nil {
 			return nil, err
 		}
 		if vis == nil {

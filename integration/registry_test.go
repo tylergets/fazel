@@ -1528,6 +1528,63 @@ genrule(name="copy",srcs=["@common//:text","@bridge//:via","suffix"],outs=["out"
 	}
 }
 
+// Gazelle grants internal Go packages to sibling modules. The extension's
+// names differ from the root's imports, and not every grantee is needed.
+func TestSiblingVisibility(t *testing.T) {
+	s := setup(t)
+	files := map[string]string{
+		"MODULE.bazel": `module(name="demo")
+bazel_dep(name="platforms", version="1.1.0")
+mods = use_extension("//:modules.bzl", "mods")
+use_repo(mods, exporter="otlptracehttp", core="otel")`,
+		"BUILD": `genrule(name="build", srcs=["@exporter//internal/observ:observ"], outs=["report"], cmd="cat $(SRCS) > $@")
+filegroup(name="denied", srcs=["@core//internal/global:global"])`,
+		"modules.bzl": `def _repo(ctx):
+    if ctx.attr.kind == "otel":
+        ctx.file("internal/global/BUILD", """
+filegroup(name="global", srcs=["state"], visibility=["//:__subpackages__", "@unused//:__subpackages__", "@otlptracehttp//:__subpackages__"])
+exports_files(["specific"], visibility=["@otlptracehttp//internal/observ:__pkg__"])
+exports_files(["tree"], visibility=["@otlptracehttp//internal:__subpackages__"])
+""")
+        for f in ["state", "specific", "tree"]:
+            ctx.file("internal/global/" + f, f)
+    elif ctx.attr.kind == "otlptracehttp":
+        ctx.file("internal/observ/BUILD", """
+filegroup(name="observ", srcs=["@otel//internal/global:global", "@otel//internal/global:specific", "@otel//internal/global:tree"],
+          visibility=["//visibility:public"])
+""")
+        for pkg, src in [("internal/observ/child", "specific"), ("internal2", "tree")]:
+            ctx.file(pkg + "/BUILD", 'filegroup(name="denied", srcs=["@otel//internal/global:%s"], visibility=["//visibility:public"])' % src)
+    else:
+        fail("visibility lookup fetched an unused module")
+
+_module = repository_rule(implementation=_repo, attrs={"kind":attr.string()})
+def _impl(ctx):
+    for name in ["otel", "otlptracehttp", "unused"]:
+        _module(name=name, kind=name)
+mods = module_extension(implementation=_impl)`,
+	}
+	ref := t.TempDir()
+	writeWorkspace(t, ref, files)
+	run(t, ref, os.Getenv("BAZEL_9"), bazel9Args(t.TempDir(), "build", "//:build")...)
+	p := project{name: "sibling visibility", count: 1}
+	want := p.products(t, filepath.Join(ref, "bazel-bin"))
+	for _, version := range []string{"9.3.3", ""} {
+		t.Setenv("USE_BAZEL_VERSION", version)
+		dir, local := t.TempDir(), t.TempDir()
+		writeWorkspace(t, dir, files)
+		s.build(t, dir, local, "//:build")
+		compareProducts(t, want, p.products(t, filepath.Join(dir, "fazel-bin")))
+		for _, target := range []string{"//:denied", "@exporter//internal/observ/child:denied", "@exporter//internal2:denied"} {
+			cmd := exec.CommandContext(t.Context(), s.binary, "build", "--cache-dir="+local, target)
+			cmd.Dir = dir
+			if out, err := cmd.CombinedOutput(); err == nil || !strings.Contains(string(out), "is not visible to") {
+				t.Fatalf("%s: expected visibility failure, got %v: %s", target, err, out)
+			}
+		}
+	}
+}
+
 // Identical tags from different use_extension calls retain their dev status.
 func TestExtensionDevDependency(t *testing.T) {
 	s := setup(t)

@@ -624,7 +624,7 @@ func (p *loader) defineRule(thread *starlark.Thread, _ *starlark.Builtin, args s
 		var features, environments stringList
 		metadata := p.metadata
 		params := make([]any, 0, 10+2*len(fields))
-		params = append(params, "name", &r.name, "visibility??", (*visibilityList)(&r.visibility), "tags??", &r.tags, "testonly??", &testonly, "applicable_licenses??", &metadata, "package_metadata??", &metadata)
+		params = append(params, "name", &r.name, "visibility??", (*labelList)(&r.visibility), "tags??", &r.tags, "testonly??", &testonly, "applicable_licenses??", &metadata, "package_metadata??", &metadata)
 		params = append(params, "deprecation?", &deprecation, "compatible_with?", &environments, "exec_compatible_with?", (*labelList)(&r.execConstraints),
 			"target_compatible_with?", (*labelList)(&r.targetConstraints), "features?", &features, "exec_properties?", &properties)
 		scope := "universal"
@@ -882,12 +882,7 @@ func (r *rule) bindAttr(p *loader, f *ruleField, supplied starlark.Value) error 
 			return err
 		}
 		group := pkg.rules[l.name]
-		owner, _ := splitRepository(l.pkg)
-		allowed := func(from string) bool {
-			repo, rel := splitRepository(from)
-			return repo == owner && group.matchesPackage(rel) || slices.Contains(group.packages, "public")
-		}
-		if group == nil || group.kind != "package_group" || !allowed(c.defPkg) && !allowed(p.pkg) {
+		if group == nil || group.kind != "package_group" || !group.matchesPackage(l.pkg, c.defPkg) && !group.matchesPackage(l.pkg, p.pkg) {
 			return fmt.Errorf("function transition not permitted by %s", l)
 		}
 		return nil
