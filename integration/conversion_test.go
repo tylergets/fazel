@@ -80,14 +80,67 @@ func (s suite) checkConversionCache(t *testing.T, local string, want map[string]
 	t.Log("default link: reused 22 objects and relinked once")
 }
 
+// Both the Starlark compile and the native caller must use the new symbol
+// when the compiler changes in place, even with an unchanged search path.
+func TestCCToolReplacement(t *testing.T) {
+	s := setup(t)
+	dir, local, tools := ccAPIProject.checkout(t), t.TempDir(), t.TempDir()
+	path := os.Getenv("FAZEL_TOOL_PATH")
+	t.Setenv("FAZEL_TOOL_PATH", tools+":"+path)
+	wrap := func(name, arg string) {
+		t.Helper()
+		script := "#!" + os.Getenv("BAZEL_SH") + "\nexport PATH=" + path + "\nexec " + name + " " + arg + " \"$@\"\n"
+		if err := os.WriteFile(filepath.Join(tools, name), []byte(script), 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	wrap("ar", "")
+	for _, symbol := range []string{"first", "second"} {
+		wrap("gcc", "-Dfoo="+symbol)
+		s.build(t, dir, local, ccAPIProject.buildArgs()...)
+		bin := filepath.Join(dir, "fazel-bin/examples/my_c_archive/main")
+		run(t, dir, bin)
+		if !bytes.Contains(run(t, dir, "nm", bin), []byte(" T "+symbol+"\n")) {
+			t.Fatalf("expected rebuilt executable to define %s", symbol)
+		}
+	}
+	// Replacing only ar must rerun the archive. Its output is identical,
+	// so no compilation or relinking is necessary.
+	wrap("ar", " ")
+	if st := s.build(t, dir, local, ccAPIProject.buildArgs()...); st.Executed != 1 || st.Restored != 4 {
+		t.Fatalf("archiver replacement: %+v", st)
+	}
+}
+
 func TestCCFeatures(t *testing.T) {
 	s := setup(t)
 	files := map[string]string{
 		"WORKSPACE": "",
-		"BUILD": `package(features=["-supports_start_end_lib", "-default_compile_flags"])
+		"BUILD": `load(":flags.bzl", "flags")
+package(features=["-supports_start_end_lib", "-default_compile_flags"])
+flags(name="flags", features=["default_compile_flags", "treat_warnings_as_errors"])
 cc_library(name="init", srcs=["init.cc"], alwayslink=True, features=["default_compile_flags"])
 cc_binary(name="archive", srcs=["main.cc"], deps=[":init"])
 cc_binary(name="group", srcs=["main.cc"], deps=[":init"], features=["supports_start_end_lib"])`,
+		"flags.bzl": `CPP = Label("@bazel_tools//tools/cpp:toolchain_type")
+def _impl(ctx):
+    tc = ctx.toolchains[CPP]
+    cc = getattr(tc, "cc", tc)
+    config = cc_common.configure_features(
+        ctx=ctx, cc_toolchain=cc, requested_features=ctx.features,
+        unsupported_features=ctx.disabled_features + ["random_seed"])
+    variables = cc_common.create_compile_variables(
+        cc_toolchain=cc, feature_configuration=config, use_pic=True,
+        source_file="main.cc", output_file="main.o",
+        user_compile_flags=ctx.fragments.cpp.cxxopts)
+    flags = cc_common.get_memory_inefficient_command_line(
+        feature_configuration=config, action_name="c++-compile", variables=variables)
+    enabled = [name for name in ["default_compile_flags", "supports_start_end_lib", "opt", "pic", "random_seed", "treat_warnings_as_errors"]
+               if cc_common.is_enabled(feature_configuration=config, feature_name=name)]
+    out = ctx.actions.declare_file("flags.txt")
+    ctx.actions.write(out, str([sorted(ctx.features), sorted(ctx.disabled_features), enabled, flags]))
+    return [DefaultInfo(files=depset([out]))]
+flags = rule(implementation=_impl, fragments=["cpp"], toolchains=[CPP])`,
 		"init.cc": `extern int value; struct Init { Init() { value = 42; } } init;`,
 		"main.cc": `int value; int main() { return value != 42; }`,
 	}
@@ -96,10 +149,10 @@ cc_binary(name="group", srcs=["main.cc"], deps=[":init"], features=["supports_st
 		dir, oracle := t.TempDir(), t.TempDir()
 		writeWorkspace(t, dir, files)
 		writeWorkspace(t, oracle, files)
-		args := append(flags, "-c", "opt", "//:archive", "//:group")
+		args := append(flags, "-c", "opt", "--cxxopt=-DCLIENT=1", "//:archive", "//:group", "//:flags")
 		root := s.bazel(t, oracle, append([]string{"--dynamic_mode=off"}, args...)...)
 		s.build(t, dir, local, args...)
-		p := project{name: "alwayslink", count: 6}
+		p := project{name: "C++ features", count: 7}
 		bin := filepath.Join(dir, "fazel-bin")
 		compareProducts(t, p.products(t, root), p.products(t, bin))
 		for _, name := range []string{"archive", "group"} {

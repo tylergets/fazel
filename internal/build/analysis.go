@@ -97,6 +97,7 @@ type graph struct {
 	RepoEnv           map[string]string   `json:",omitempty"`
 	RepoTools         map[string]string   `json:",omitempty"`
 	RepoWhich         map[string]string   `json:",omitempty"`
+	CCTools           map[string]string   `json:",omitempty"` // action tool name -> selected absolute path
 	RepoExists        map[string]bool     `json:",omitempty"`
 	MissingFiles      map[string]bool     `json:",omitempty"`
 	Registry          map[string]string   `json:",omitempty"`
@@ -367,6 +368,13 @@ func (a *analyzer) matches(g graph, observed map[string]string) bool {
 			return false
 		}
 	}
+	// A local toolchain can be selected even without an external repository.
+	for name, want := range g.RepoWhich {
+		_, got, err := findRepoTool(repositoryToolPath(g.RepoEnv), name, a.store.Dir)
+		if err != nil || got != want {
+			return false
+		}
+	}
 	if g.Repositories != nil {
 		// Check local declarations and patches before reconstructing any
 		// archived repository that may run the root's patch commands.
@@ -381,12 +389,6 @@ func (a *analyzer) matches(g graph, observed map[string]string) bool {
 				if src, err := os.ReadFile(name); err != nil || cache.Digest(src) != digest {
 					return false
 				}
-			}
-		}
-		for name, want := range g.RepoWhich {
-			_, got, err := findRepoTool(repositoryToolPath(g.RepoEnv), name, a.store.Dir)
-			if err != nil || got != want {
-				return false
 			}
 		}
 		for name, exists := range g.RepoExists {
@@ -524,7 +526,7 @@ func analyze(targets []string, store cache.Store, stats *Stats, opts Options) (g
 	if err != nil {
 		return graph{}, err
 	}
-	keyParts := []string{"graph-v75", runtime.GOOS, runtime.GOARCH, version, opts.Mode, opts.Command, os.Getenv("FAZEL_SCRIPT_SHELL"), ignoreDigest}
+	keyParts := []string{"graph-v77", runtime.GOOS, runtime.GOARCH, version, opts.Mode, opts.Command, os.Getenv("FAZEL_SCRIPT_SHELL"), ignoreDigest}
 	// Worktrees often build identical labels with different SDK versions.
 	// Keep their analysis records side by side rather than overwriting the
 	// last graph whenever a checkout changes the root module.
@@ -614,6 +616,9 @@ func analyze(targets []string, store cache.Store, stats *Stats, opts Options) (g
 		a.graph.Sources = unique(a.graph.Sources)
 	}
 	a.graph.trimSDKInputs(requested)
+	if err := a.bindCCTools(); err != nil {
+		return graph{}, err
+	}
 	if err := a.graph.finishRepositories(a.repositoryCache); err != nil {
 		return graph{}, err
 	}
@@ -961,6 +966,12 @@ func (a *analyzer) resolveRule(l label, r *rule) (target, error) {
 	switch r.kind {
 	case "constraint_setting", "toolchain_type", "platform":
 		return target{}, nil
+	case "cc_toolchain_alias":
+		selected, err := a.requiredToolchain(cppToolchainType)
+		if err != nil {
+			return target{}, err
+		}
+		return selected.target, nil
 	case "constraint_value":
 		info := starlarkstruct.FromStringDict(constraintValueInfo, starlark.StringDict{"label": labelValue{l}})
 		return target{providers: starlark.StringDict{constraintValueInfo.key: info}}, nil

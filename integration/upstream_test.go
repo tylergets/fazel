@@ -47,6 +47,8 @@ var flatbuffersProject = project{"FlatBuffers 1.11.0", "FLATBUFFERS_SRC",
 var registryProject = project{"RE2 2023-09-01 + Abseil + GoogleTest + Google Benchmark", "MODULE_RE2_SRC",
 	[]string{"//:all"}, 220}
 
+var ccAPIProject = project{"rules_cc 0.0.14", "CC_API_SRC", []string{"//examples/my_c_archive:main"}, 5}
+
 var loggingProject = project{"Bzlmod glog + gflags b3cd192", "MODULE_LOGGING_SRC", []string{"//:main"}, 21}
 
 var sqliteProject = project{"SQLite 3.49.1", "MODULE_SQLITE_SRC",
@@ -143,6 +145,9 @@ func (p project) actions() int {
 }
 
 func (p project) buildArgs() []string {
+	if p.src == ccAPIProject.src {
+		return append([]string{"--jobs=8", "--repository_disable_download"}, p.targets...)
+	}
 	if p.src == conversionProject.src {
 		return append([]string{"--jobs=8", "--features=-supports_start_end_lib"}, p.targets...)
 	}
@@ -426,7 +431,7 @@ func TestUpstream(t *testing.T) {
 	s := setup(t)
 	t.Setenv("USE_BAZEL_VERSION", "7.6.0")
 	t.Setenv("MY_SHELL_BIN_PATH", os.Getenv("BAZEL_SH"))
-	projects := append(slices.Clone(upstreamProjects), conversionProject, registryProject, generatorProject, providersProject, loggingProject, runtimeProject, variablesProject, filtersProject, wrappersProject, sqliteProject, transitionsProject, jsProject, javaProject, starlarkProject, protoProject, glopProject, cpsatProject)
+	projects := append(slices.Clone(upstreamProjects), conversionProject, ccAPIProject, registryProject, generatorProject, providersProject, loggingProject, runtimeProject, variablesProject, filtersProject, wrappersProject, sqliteProject, transitionsProject, jsProject, javaProject, starlarkProject, protoProject, glopProject, cpsatProject)
 	for _, p := range append(projects, extensionProjects...) {
 		t.Run(p.name, func(t *testing.T) {
 			oracle := p.checkout(t)
@@ -445,6 +450,21 @@ func TestUpstream(t *testing.T) {
 					continue
 				}
 				switch p.src {
+				case ccAPIProject.src:
+					run(t, dir, filepath.Join(dir, "fazel-bin/examples/my_c_archive/main"))
+					// Change both the Starlark compile flags and the native
+					// library representation without changing the checkout.
+					p.targets = append(slices.Clone(p.targets), "//examples/my_c_compile:foo", "//examples/write_cc_toolchain_cpu:write_me_the_cpu")
+					p.count += 3 // standalone object, toolchain CPU and libbar.a
+					args := []string{"-c", "opt", "--features=-default_compile_flags", "--features=-supports_start_end_lib"}
+					root := s.bazel(t, oracle, append(args, p.bazelTargets()...)...)
+					st = s.build(t, dir, cacheDir, append(args, p.buildArgs()...)...)
+					if st.Hit || st.Executed != p.count {
+						t.Fatalf("unexpected optimized archive build: %+v", st)
+					}
+					compareProducts(t, p.products(t, root), p.products(t, filepath.Join(dir, "fazel-bin")))
+					run(t, dir, filepath.Join(dir, "fazel-bin/examples/my_c_archive/main"))
+					t.Logf("%d products match Bazel after switching to opt and static archives", p.count)
 				case conversionProject.src:
 					checkConversion(t, ref)
 					checkConversion(t, filepath.Join(dir, "fazel-bin"))

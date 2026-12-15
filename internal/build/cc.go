@@ -68,39 +68,51 @@ func sortCompiles(compiles []compileTask, jobs int) {
 	}
 }
 
-type ccFeatures uint8
+type ccFeatures uint16
 
 const (
 	defaultCompileFlags ccFeatures = 1 << iota
 	defaultLinkLibs
 	supportsStartEndLib
 	noCoptsTokenization
-	gccDefaults = defaultCompileFlags | defaultLinkLibs | supportsStartEndLib
+	layeringCheck
+	parseHeaders
+	headerModules
+	warningsAsErrors
+	randomSeed
+	gccDefaults = defaultCompileFlags | defaultLinkLibs | supportsStartEndLib | randomSeed
 )
+
+var featureNames = map[string]ccFeatures{
+	"default_compile_flags": defaultCompileFlags, "default_link_libs": defaultLinkLibs,
+	"supports_start_end_lib": supportsStartEndLib, "no_copts_tokenization": noCoptsTokenization,
+	"layering_check": layeringCheck, "parse_headers": parseHeaders, "header_modules": headerModules,
+	"treat_warnings_as_errors": warningsAsErrors, "random_seed": randomSeed,
+}
 
 type featureRequests struct{ enabled, disabled ccFeatures }
 
-func (r featureRequests) apply(base ccFeatures) ccFeatures {
-	return (base | r.enabled) &^ r.disabled
+func (r featureRequests) names(disabled bool) *starlark.List {
+	bits := r.enabled
+	if disabled {
+		bits = r.disabled
+	}
+	var names stringList
+	for name, bit := range featureNames {
+		if bits&bit != 0 {
+			names = append(names, name)
+		}
+	}
+	slices.Sort(names)
+	return names.list()
 }
 
 func parseFeatures(features []string) (featureRequests, error) {
 	var requests featureRequests
 	for _, feature := range features {
 		name, off := strings.CutPrefix(feature, "-")
-		var bit ccFeatures
-		switch name {
-		case "default_compile_flags":
-			bit = defaultCompileFlags
-		case "default_link_libs":
-			bit = defaultLinkLibs
-		case "supports_start_end_lib":
-			bit = supportsStartEndLib
-		case "no_copts_tokenization":
-			bit = noCoptsTokenization
-		case "layering_check", "parse_headers", "header_modules":
-			continue // unavailable on the local GCC toolchain
-		default:
+		bit := featureNames[name]
+		if bit == 0 {
 			return requests, fmt.Errorf("unsupported feature %q", feature)
 		}
 		if off {
@@ -116,14 +128,60 @@ func parseFeatures(features []string) (featureRequests, error) {
 // take precedence even over an explicit request on the target.
 func (o *Options) AddFeature(feature string) error {
 	r, err := parseFeatures([]string{feature})
-	o.features.enabled |= r.enabled &^ gccDefaults
+	o.features.enabled |= r.enabled
 	o.features.disabled |= r.disabled
 	return err
 }
 
+// ctx.features lists explicit requests, not the toolchain's defaults.
+func (a *analyzer) featureRequests(pkg string, target featureRequests) featureRequests {
+	base := a.files[pkg].features
+	off := (base.disabled &^ target.enabled) | target.disabled | a.opts.features.disabled
+	on := (base.enabled | target.enabled | a.opts.features.enabled) &^ off
+	return featureRequests{on, off}
+}
+
 func (a *analyzer) ccFeatures(pkg string, opts *ccAttrs) ccFeatures {
-	base := a.files[pkg].features.apply(gccDefaults | a.opts.features.enabled)
-	return opts.features.apply(base) &^ a.opts.features.disabled
+	r := a.featureRequests(pkg, opts.features)
+	return (gccDefaults | r.enabled) &^ r.disabled
+}
+
+// Native compilation and Starlark compile variables use the same GCC
+// features. The caller supplies include paths, defines and user flags.
+func gccCompileFlags(args []string, mode string, features ccFeatures, cxx, pic bool, obj string) []string {
+	if features&defaultCompileFlags != 0 {
+		args = append(args, "-U_FORTIFY_SOURCE", "-fstack-protector", "-Wall", "-Wunused-but-set-parameter", "-Wno-free-nonheap-object", "-fno-omit-frame-pointer")
+		switch mode {
+		case "opt":
+			args = append(args, "-g0", "-O2", "-D_FORTIFY_SOURCE=1", "-DNDEBUG", "-ffunction-sections", "-fdata-sections")
+		case "dbg":
+			args = append(args, "-g")
+		}
+		if cxx {
+			args = append(args, "-std=c++14")
+		}
+	}
+	if obj != "" && features&randomSeed != 0 {
+		args = append(args, "-frandom-seed="+obj)
+	}
+	if pic {
+		args = append(args, "-fPIC")
+	}
+	return args
+}
+
+func gccCompileFiles(args []string, features ccFeatures, src, obj string) []string {
+	args = append(args, "-fno-canonical-system-headers", "-Wno-builtin-macro-redefined", `-D__DATE__="redacted"`, `-D__TIMESTAMP__="redacted"`, `-D__TIME__="redacted"`)
+	if features&warningsAsErrors != 0 {
+		args = append(args, "-Werror")
+	}
+	if src != "" {
+		args = append(args, "-c", src)
+	}
+	if obj != "" {
+		args = append(args, "-o", obj)
+	}
+	return args
 }
 
 type ccAttrs struct {
@@ -274,29 +332,15 @@ func (a *analyzer) compile(l label, r *rule, srcs, hdrs, runtimeFiles []string, 
 			stem += ".pic"
 		}
 		obj := binPrefix + path.Join(l.pkg, "_objs", l.name, stem+".o")
-		args := []string{"gcc"}
-		if features&defaultCompileFlags != 0 {
-			args = append(args, "-U_FORTIFY_SOURCE", "-fstack-protector", "-Wall", "-Wunused-but-set-parameter", "-Wno-free-nonheap-object", "-fno-omit-frame-pointer")
-			switch a.opts.Mode {
-			case "opt":
-				args = append(args, "-g0", "-O2", "-D_FORTIFY_SOURCE=1", "-DNDEBUG", "-ffunction-sections", "-fdata-sections")
-			case "dbg":
-				args = append(args, "-g")
-			}
-			if ext := path.Ext(src); ext != ".c" && ext != ".s" && ext != ".S" {
-				args = append(args, "-std=c++14")
-			}
-		}
-		args = append(args, "-frandom-seed="+obj)
-		if pic {
-			args = append(args, "-fPIC")
-		}
+		ext := path.Ext(src)
+		cxx := ext != ".c" && ext != ".s" && ext != ".S"
+		args := gccCompileFlags([]string{"gcc"}, a.opts.Mode, features, cxx, pic, obj)
 		args = append(args, "-iquote", ".", "-iquote", strings.TrimSuffix(binPrefix, "/"))
 		args = append(args, flags...)
 		for _, d := range opts.localDefines {
 			args = append(args, "-D"+d)
 		}
-		if ext := path.Ext(src); ext != ".c" && ext != ".s" && ext != ".S" {
+		if cxx {
 			args = append(args, a.opts.Cxxopts...)
 		}
 		args = append(args, opts.copts...)
@@ -309,7 +353,7 @@ func (a *analyzer) compile(l label, r *rule, srcs, hdrs, runtimeFiles []string, 
 			// -MD includes project headers under -isystem, unlike -MMD.
 			args = append(args, "-MD", "-MF", depfile)
 		}
-		args = append(args, "-fno-canonical-system-headers", "-Wno-builtin-macro-redefined", `-D__DATE__="redacted"`, `-D__TIMESTAMP__="redacted"`, `-D__TIME__="redacted"`, "-c", src, "-o", obj)
+		args = gccCompileFiles(args, features, src, obj)
 		act := action{Inputs: []string{src}, Outputs: []string{obj}, Args: args, Depfile: depfile}
 		if depfile != "" {
 			act.headers = headers
@@ -401,12 +445,12 @@ func (a *analyzer) link(bin string, info *ccInfo, shared bool) action {
 		order = info.linkOrder()
 	}
 	for _, dep := range order {
-		if len(dep.objects) == 0 {
+		if len(dep.objects) == 0 && dep.archive == "" {
 			continue
 		}
 		// The consuming link selects archives or object groups, irrespective
 		// of the feature requests on the libraries themselves.
-		if info.features&supportsStartEndLib == 0 {
+		if len(dep.objects) == 0 || info.features&supportsStartEndLib == 0 {
 			objects = append(objects, dep.archive)
 			if dep.alwayslink {
 				args = append(args, "-Wl,-whole-archive", dep.archive, "-Wl,-no-whole-archive")
@@ -430,6 +474,9 @@ func (a *analyzer) link(bin string, info *ccInfo, shared bool) action {
 	}
 	if info.features&defaultLinkLibs != 0 {
 		args = append(args, "-Wl,--push-state,-as-needed", "-lstdc++", "-Wl,--pop-state", "-Wl,--push-state,-as-needed", "-lm", "-Wl,--pop-state")
+	}
+	if info.features&warningsAsErrors != 0 {
+		args = append(args, "-Wl,-fatal-warnings")
 	}
 	return action{Inputs: objects, Outputs: []string{bin}, Args: args}
 }

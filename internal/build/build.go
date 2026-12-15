@@ -65,20 +65,21 @@ type task struct {
 }
 
 type executor struct {
-	repos     repositories
-	repoLinks map[string]string
-	store     cache.Store
-	progress  Progress
-	messages  map[string]string
-	files     map[string]*artifact
-	local     bool
-	binPrefix string
-	tools     sync.Map // action tool name -> resolved executable
-	pathEnv   string
-	platform  string
-	existing  bool
-	openRoot  func() (string, error)
-	staged    atomic.Int64
+	repos       repositories
+	repoLinks   map[string]string
+	store       cache.Store
+	progress    Progress
+	messages    map[string]string
+	files       map[string]*artifact
+	local       bool
+	binPrefix   string
+	tools       sync.Map // action tool name -> resolved executable
+	pathEnv     string
+	platform    string
+	ccPlatforms map[string]string
+	existing    bool
+	openRoot    func() (string, error)
+	staged      atomic.Int64
 }
 
 // Run builds targets relative to the current workspace.
@@ -109,7 +110,7 @@ func Run(targets []string, store cache.Store, opts Options) (Stats, error) {
 	}
 	start = time.Now()
 	e := executor{store: store, local: opts.Strategy == "local", binPrefix: opts.binPrefix(), files: make(map[string]*artifact, len(g.Sources)+len(g.Actions))}
-	e.prepareExecution()
+	e.prepareExecution(&g)
 	if err := adoptBin(); err != nil {
 		return stats, err
 	}

@@ -16,6 +16,8 @@ import (
 // Keep rule implementation functions in analysis only. The reusable graph
 // contains ordinary actions with fully resolved, workspace-relative paths.
 type customRule struct {
+	cpp        bool
+	features   featureRequests
 	class      string
 	defPkg     string
 	cfg        *transition
@@ -541,7 +543,8 @@ func (p *loader) defineRule(thread *starlark.Thread, _ *starlark.Builtin, args s
 		}
 		// A toolchain registration package may also declare unrelated
 		// validation targets. Only requested targets need their fragments.
-		if len(fragments) > 0 {
+		c.cpp = len(fragments) == 1 && fragments[0] == "cpp"
+		if len(fragments) > 0 && !c.cpp {
 			r.selectErr = fmt.Errorf("unsupported rule fragments %v", fragments)
 			return starlark.None, p.add(r.name, r)
 		}
@@ -557,8 +560,10 @@ func (p *loader) defineRule(thread *starlark.Thread, _ *starlark.Builtin, args s
 		}
 		if len(environments) > 0 || !compatible(execConstraints) || !compatible(r.execConstraints) || !p.a.targetCompatible(p.pkg, r.targetConstraints) {
 			r.selectErr = fmt.Errorf("incompatible rule constraints")
-		} else if _, err := parseFeatures(features); err != nil {
+		} else if requests, err := parseFeatures(features); err != nil {
 			r.selectErr = err
+		} else {
+			c.features = requests
 		}
 		// Target-scoped settings start from their declaration defaults in
 		// the separate exec configuration.
@@ -886,15 +891,12 @@ func (a *analyzer) resolveCustom(l label, r *rule) (target, error) {
 					if key == "data" && len(r.args) > 0 {
 						dataLabels = append(dataLabels, dep)
 					}
+					d := cfg.dependency(dep, child)
 					for _, p := range in.required {
-						if child.providers[p.key] == nil {
+						if d.providers[p.key] == nil {
 							return target{}, fmt.Errorf("%s: %s lacks required provider %s", key, dep, p)
 						}
 					}
-					if child.cc != nil {
-						cfg.materialize(child)
-					}
-					d := cfg.dependency(dep, child)
 					set := d.files
 					if in.aspects != nil {
 						if err := cfg.applyAspects(d, child, in.aspects); err != nil {
@@ -1003,6 +1005,7 @@ func (a *analyzer) resolveCustom(l label, r *rule) (target, error) {
 		out.actions = &actions
 	}
 	ctx := &ruleContext{
+		cpp: c.cpp, features: a.featureRequests(l.pkg, c.features),
 		actions: &actions, outputs: out, files: filesByAttr, toolchains: toolchains,
 		attr: record("attr", c.values), file: record("file", inputs), executable: record("executable", executables),
 	}

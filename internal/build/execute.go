@@ -53,10 +53,20 @@ func decodeOutputs(buf []byte, n int) [][]byte {
 	return files
 }
 
-func (e *executor) prepareExecution() {
+func (e *executor) prepareExecution(g *graph) {
 	tools := os.Getenv("FAZEL_TOOL_PATH")
 	if tools != "" {
 		e.platform = cache.Key("platform", []any{runtime.GOOS, runtime.GOARCH, tools, e.local})
+		if len(g.CCTools) != 0 {
+			// Keep compiler and archiver identities separate. An ar update
+			// must not invalidate compilation or unrelated generators.
+			e.ccPlatforms = make(map[string]string, 2*len(g.CCTools))
+			for name, path := range g.CCTools {
+				key := cache.Key("cc-platform", []string{e.platform, g.RepoWhich[name]})
+				e.ccPlatforms[name], e.ccPlatforms[path] = key, key
+				e.tools.Store(name, path)
+			}
+		}
 	} else {
 		tools = os.Getenv("PATH")
 	}
@@ -97,18 +107,24 @@ func (e *executor) execute(ctx context.Context, a *action, stageJobs int) (bool,
 		store.Remote = ""
 	}
 	if e.platform != "" && !a.NoCache {
+		platform := e.platform
+		if len(a.Args) != 0 && e.ccPlatforms != nil {
+			if key := e.ccPlatforms[a.Args[0]]; key != "" {
+				platform = key
+			}
+		}
 		if a.Text != nil && len(a.Text.Content) >= largeLiteral && len(a.Inputs) == 0 {
 			// Literal writes have no tools or input files. Hash the payload
 			// directly instead of embedding a second JSON copy in the key.
 			key = cache.Key("write", []any{e.platform, a.Outputs, cache.Digest([]byte(a.Text.Content))})
 		} else if a.Depfile != "" {
-			manifest = cache.Key("includes", []any{e.platform, a, a.headers.digest, e.files[a.Inputs[0]].digest})
+			manifest = cache.Key("includes", []any{platform, a, a.headers.digest, e.files[a.Inputs[0]].digest})
 			if mask, ok := store.Get(manifest); ok && len(mask) == 1+len(a.headers.names) && mask[0] == 1 {
 				key = e.objectKey(manifest, a, mask)
 			}
 		} else {
 			parts := make([]any, 0, 2+2*len(a.Inputs))
-			parts = append(parts, e.platform, a)
+			parts = append(parts, platform, a)
 			for _, name := range a.Inputs {
 				in := e.files[name]
 				parts = append(parts, in.digest, in.mode)

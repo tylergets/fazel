@@ -18,8 +18,21 @@ var toolchainInfo = &provider{key: "ToolchainInfo"}
 // rules_cc constructs an empty compilation context at module load, even
 // when the consumer only imports a non-C++ toolchain.
 var ccCommon = record("cc_common", starlark.StringDict{
-	"merge_cc_infos":                        starlark.NewBuiltin("merge_cc_infos", unsupportedBuiltin),
-	"do_not_use_tools_cpp_compiler_present": starlark.NewBuiltin("do_not_use_tools_cpp_compiler_present", unsupportedBuiltin),
+	"CcToolchainInfo": ccToolchainInfo,
+	"is_cc_toolchain_resolution_enabled_do_not_use": starlark.NewBuiltin("is_cc_toolchain_resolution_enabled_do_not_use", ccResolutionEnabled),
+	"configure_features":                            starlark.NewBuiltin("configure_features", configureFeatures),
+	"is_enabled":                                    starlark.NewBuiltin("is_enabled", ccEnabled),
+	"get_tool_for_action":                           starlark.NewBuiltin("get_tool_for_action", ccAction),
+	"create_compile_variables":                      starlark.NewBuiltin("create_compile_variables", ccVariables),
+	"create_link_variables":                         starlark.NewBuiltin("create_link_variables", ccVariables),
+	"get_memory_inefficient_command_line":           starlark.NewBuiltin("get_memory_inefficient_command_line", ccAction),
+	"get_environment_variables":                     starlark.NewBuiltin("get_environment_variables", ccAction),
+	"create_library_to_link":                        starlark.NewBuiltin("create_library_to_link", createLibraryToLink),
+	"create_linker_input":                           starlark.NewBuiltin("create_linker_input", createLinkerInput),
+	"create_compilation_context":                    constantBuiltin("create_compilation_context", emptyCompilationContext),
+	"create_linking_context":                        starlark.NewBuiltin("create_linking_context", createLinkingContext),
+	"merge_cc_infos":                                starlark.NewBuiltin("merge_cc_infos", mergeCcInfos),
+	"do_not_use_tools_cpp_compiler_present":         starlark.NewBuiltin("do_not_use_tools_cpp_compiler_present", unsupportedBuiltin),
 	"internal_DO_NOT_USE": constantBuiltin("internal_DO_NOT_USE", record("cc_internal", starlark.StringDict{
 		"create_header_info": constantBuiltin("create_header_info", record("header_info", nil)),
 		"freeze": starlark.NewBuiltin("freeze", func(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
@@ -316,6 +329,9 @@ func (a *analyzer) findToolchain(r *resolver, want label) (*resolvedToolchain, e
 		if i == 0 && want == (label{"external/bazel_tools/tools/sh", "toolchain_type"}) {
 			info := starlarkstruct.FromStringDict(toolchainInfo, starlark.StringDict{"path": starlark.String(os.Getenv("FAZEL_SCRIPT_SHELL"))})
 			return &resolvedToolchain{info: info}, nil
+		}
+		if i == 0 && want == cppToolchainType {
+			return a.localGCC()
 		}
 		// Bazel 9's built-in test toolchain constrains execution to the
 		// target platform and supplies an empty ToolchainInfo.

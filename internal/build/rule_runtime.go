@@ -13,6 +13,8 @@ import (
 // Provider-only libraries usually access just ctx.attr and ctx.files. Bind
 // the action methods only when an implementation actually uses ctx.actions.
 type ruleContext struct {
+	cpp                    bool
+	features               featureRequests
 	split                  *starlarkstruct.Struct
 	setting                starlark.Value
 	actions                *ruleActions
@@ -29,11 +31,22 @@ func (*ruleContext) Freeze()               {}
 func (*ruleContext) Truth() starlark.Bool  { return true }
 func (*ruleContext) Hash() (uint32, error) { return 0, fmt.Errorf("unhashable: ctx") }
 func (*ruleContext) AttrNames() []string {
-	return []string{"actions", "attr", "bin_dir", "build_file_path", "build_setting_value", "configuration", "executable", "expand_location", "expand_make_variables", "file", "files", "info_file", "label", "outputs", "runfiles", "split_attr", "target_platform_has_constraint", "toolchains", "var", "version_file", "workspace_name"}
+	return []string{"actions", "attr", "bin_dir", "build_file_path", "build_setting_value", "configuration", "disabled_features", "executable", "expand_location", "expand_make_variables", "features", "file", "files", "fragments", "info_file", "label", "outputs", "runfiles", "split_attr", "target_platform_has_constraint", "toolchains", "var", "version_file", "workspace_name"}
 }
 
 func (c *ruleContext) Attr(name string) (starlark.Value, error) {
 	switch name {
+	case "features", "disabled_features":
+		return c.features.names(name == "disabled_features"), nil
+	case "fragments":
+		if !c.cpp {
+			return record("fragments", nil), nil
+		}
+		cpp := record("cpp", starlark.StringDict{
+			"copts": starlark.NewList(nil), "conlyopts": starlark.NewList(nil),
+			"cxxopts": stringList(c.actions.analyzer.opts.Cxxopts).list(),
+		})
+		return record("fragments", starlark.StringDict{"cpp": cpp}), nil
 	case "info_file":
 		return &ruleFile{name: stableStatus, short: "stable-status.txt"}, nil
 	case "version_file":

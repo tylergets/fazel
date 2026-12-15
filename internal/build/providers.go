@@ -104,6 +104,12 @@ func defineAspect(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, 
 
 func (a *analyzer) dependency(dep label, child target) *dependency {
 	d := &dependency{labelValue: labelValue{dep}, files: child.defaults, providers: child.providers}
+	// A Starlark dependency may forward only CcInfo. Leave the library's
+	// default archives and shared objects deferred until a file is used.
+	if child.cc != nil && d.providers[ccInfoProvider.key] == nil {
+		d.providers = starlark.StringDict{ccInfoProvider.key: nativeCcInfo(child.cc)}
+		maps.Copy(d.providers, child.providers)
+	}
 	if d.files == nil {
 		d.files = &fileSet{}
 		for _, file := range child.files {
@@ -368,6 +374,9 @@ func (p *provider) CallInternal(thread *starlark.Thread, args starlark.Tuple, kw
 }
 
 func (p *provider) construct(args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+	if p == ccInfoProvider {
+		return newCcInfo(args, kwargs)
+	}
 	if p.key == "FeatureFlagInfo" {
 		var value string
 		if err := starlark.UnpackArgs(p.Name(), args, kwargs, "value", &value); err != nil {
@@ -646,6 +655,9 @@ func (t *target) acceptProviders(result starlark.Value, aspect bool) error {
 				return fmt.Errorf("duplicate provider %s", p)
 			}
 			t.providers[p.key] = info
+			if cc, ok := info.(*ccProviderValue); ok {
+				t.cc = cc.info
+			}
 		}
 	}
 	return nil

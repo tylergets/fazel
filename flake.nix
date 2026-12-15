@@ -40,6 +40,16 @@
       moduleArchive = module:
         let source = builtins.fromJSON (builtins.readFile "${registry}/modules/${module}/source.json");
         in download source.url source.integrity;
+      workspaceArchive = name: version:
+        let source = builtins.fromJSON (builtins.readFile "${registry}/modules/${name}/${version}/source.json");
+        in ''
+          http_archive(
+              name = "${name}",
+              urls = ["${source.url}"],
+              strip_prefix = "${source.strip_prefix or ""}",
+              integrity = "${source.integrity}",
+          )
+        '';
       # rules_java 7.11.1's remote_java_tools extension, shared with Bazel.
       javaArchive = download "https://mirror.bazel.build/bazel_java_tools/releases/java/v13.8/java_tools-v13.8.zip"
         "sha256-IkKH7ytYF5U5LL2LG59DBtEau5W7pB6nKBDMnHhypfg=";
@@ -256,9 +266,7 @@
         DOUBLE_CONVERSION_SRC = "${doubleConversion}";
         # Keep the BCR overlay and source patch. The library needs the split
         # rules_cc entry points, but not the executable's m4 runtime.
-        FLEX_SRC = let
-          cc = builtins.fromJSON (builtins.readFile "${registry}/modules/rules_cc/0.0.14/source.json");
-        in pkgs.runCommand "flex-library-2.6.4" {} ''
+        FLEX_SRC = pkgs.runCommand "flex-library-2.6.4" {} ''
           mkdir "$out"
           cd "$out"
           tar -xzf ${(moduleArchive "flex/2.6.4").path} --strip-components=1
@@ -267,12 +275,21 @@
           cat > WORKSPACE <<'EOF'
           workspace(name = "flex")
           load("@bazel_tools//tools/build_defs/repo:http.bzl", "http_archive")
-          http_archive(
-              name = "rules_cc",
-              urls = ["${cc.url}"],
-              strip_prefix = "${cc.strip_prefix}",
-              integrity = "${cc.integrity}",
-          )
+          ${workspaceArchive "rules_cc" "0.0.14"}
+          EOF
+        '';
+        # The released rules and examples share one archive. Keep the
+        # example packages intact and load the rule set as @rules_cc.
+        CC_API_SRC = pkgs.runCommand "rules-cc-examples-0.0.14" {} ''
+          mkdir "$out"
+          cd "$out"
+          tar -xzf ${(moduleArchive "rules_cc/0.0.14").path} --strip-components=1 \
+            rules_cc-0.0.14/examples/{my_c_archive,my_c_compile,write_cc_toolchain_cpu}
+          cat > WORKSPACE <<'EOF'
+          workspace(name = "demo")
+          load("@bazel_tools//tools/build_defs/repo:http.bzl", "http_archive")
+          ${workspaceArchive "rules_cc" "0.0.14"}
+          ${workspaceArchive "bazel_skylib" "1.6.1"}
           EOF
         '';
         FLATBUFFERS_SRC = packageTree "flatbuffers-generator" flatbuffers [ "BUILD" "build_defs.bzl" "include" "src" "tests" "grpc" ];
