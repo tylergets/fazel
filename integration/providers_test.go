@@ -79,17 +79,30 @@ func TestConfiguredOutputGroup(t *testing.T) {
 	files := map[string]string{
 		"MODULE.bazel":    string(module) + "\n" + `register_toolchains("//tools/...", "//:fallback")`,
 		"tools/opt/BUILD": `toolchain(name = "optimized", toolchain_type = "//:compat", toolchain = "//:fast", target_settings = ["//:opt"])`,
-		"defs.bzl": `def _impl(ctx):
+		"tools/BUILD":     `genrule(name = "tag", outs = ["tag.txt"], cmd = "echo $(COMPILATION_MODE) > $@")`,
+		"tools/tag.bzl": `Tag = provider(fields = ["value"])
+def _tag(target, ctx):
+    return [Tag(value = ctx.toolchains["//:type"].mode + ":" + ctx.file._tag.path)]
+tag = aspect(
+    implementation = _tag,
+    attrs = {"_tag": attr.label(default = Label(":tag"), allow_single_file = True, cfg = "exec")},
+    toolchains = ["//:type"],
+)`,
+		"defs.bzl": `load("//tools:tag.bzl", "Tag", "tag")
+def _impl(ctx):
     return [platform_common.ToolchainInfo(mode = ctx.label.name)]
 tool = rule(implementation = _impl)
 
 def _manifest(ctx):
     out = ctx.actions.declare_file("manifest.txt")
     unused = ctx.actions.declare_file("unused")
-    entries = [dep.label.name + "=" + alias for dep, alias in ctx.attr.deps.items()]
+    entries = [dep.label.name + "=" + alias + ":" + dep[Tag].value for dep, alias in ctx.attr.deps.items()]
     entries.extend([alias + "=" + dep[platform_common.ToolchainInfo].mode for alias, dep in ctx.attr.tools.items()])
     direct = ctx.attr.tool[platform_common.ToolchainInfo]
-    ctx.actions.write(out, ctx.attr.exec_properties["Pool"] + ":" + direct.mode + ":" + ctx.toolchains["//:type"].mode + ":" + ",".join(entries))
+    args = ctx.actions.args().set_param_file_format("multiline")
+    args.add(ctx.attr.exec_properties["Pool"] + ":" + direct.mode + ":" + ctx.toolchains["//:type"].mode + ":" + ",".join(entries))
+    args.add_all([ctx.label, Label("@libtools//lib:utils.bzl"), Label("@@hidden+//:x")])
+    ctx.actions.write(out, args)
     ctx.actions.write(unused, "not requested")
     groups = OutputGroupInfo(index = depset([out]), docs = [])
     if type(groups) != "OutputGroupInfo" or len(groups) != 2 or list(groups) != ["docs", "index"]:
@@ -98,7 +111,7 @@ def _manifest(ctx):
         fail("incorrect group lookup", groups)
     return [DefaultInfo(files = depset([unused])), groups]
 manifest = rule(implementation = _manifest, attrs = {
-    "deps": attr.label_keyed_string_dict(),
+    "deps": attr.label_keyed_string_dict(aspects = [tag]),
     "tools": attr.string_keyed_label_dict(providers = [platform_common.ToolchainInfo]),
     "tool": attr.label(default = ":fast", providers = [platform_common.ToolchainInfo]),
 }, toolchains = [config_common.toolchain_type("//:compat", mandatory = False)])

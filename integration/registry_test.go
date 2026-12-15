@@ -185,6 +185,60 @@ jar(name = "custom", downloaded_file_name = "formatter.jar",
 	}
 }
 
+func TestShellCheckAspect(t *testing.T) {
+	s := setup(t)
+	t.Setenv("USE_BAZEL_VERSION", "9.3.3")
+	t.Setenv("DO_NOT_TRACK", "1")
+	src := vitestProject.checkout(t)
+	module, err := os.ReadFile(filepath.Join(src, "MODULE.bazel"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeWorkspace(t, src, map[string]string{
+		"MODULE.bazel": string(module) + "\n" + lintModules + `bazel_dep(name = "rules_shell", version = "0.10.0")
+bazel_dep(name = "rules_java", version = "9.3.0")
+`,
+		"lint.bzl": `load("@aspect_rules_lint//lint:shellcheck.bzl", "lint_shellcheck_aspect")
+shellcheck = lint_shellcheck_aspect(
+    binary = Label("@aspect_rules_lint//lint:shellcheck_bin"),
+    config = Label("//:.shellcheckrc"),
+)
+def _reports(ctx):
+    groups = ctx.attr.src[OutputGroupInfo]
+    return [DefaultInfo(files = depset(transitive = [groups.rules_lint_human, groups.rules_lint_machine]))]
+reports = rule(implementation = _reports, attrs = {"src": attr.label(aspects = [shellcheck])})`,
+		"BUILD": `load("@rules_shell//shell:sh_library.bzl", "sh_library")
+load(":lint.bzl", "reports")
+exports_files([".shellcheckrc"])
+sh_library(name = "scripts", srcs = ["script.sh"])
+reports(name = "lint", src = ":scripts")`,
+		"script.sh":     "#!/bin/bash\necho $1\n",
+		".shellcheckrc": "shell=bash\n",
+	})
+	p := project{"ShellCheck 0.11.0", "SHELLCHECK_SRC", []string{"--repository_disable_download", "//:lint"}, 6}
+	t.Setenv(p.src, src)
+	ref, root := p.checkout(t), t.TempDir()
+	build := func() map[string]fingerprint {
+		t.Helper()
+		run(t, ref, os.Getenv("BAZEL_9"), bazel9Args(root, "build", "//:lint")...)
+		return p.products(t, filepath.Join(ref, "bazel-bin"))
+	}
+	want := build()
+	dir, local, _ := s.checkProjectCaches(t, p, want)
+	for _, path := range []string{ref, dir} {
+		writeWorkspace(t, path, map[string]string{".shellcheckrc": "shell=bash\ndisable=SC2086\n"})
+	}
+	if st := s.build(t, dir, local, p.targets...); !st.Hit || st.Executed != 3 || st.Restored != 1 {
+		t.Fatalf("ShellCheck config edit: %+v", st)
+	}
+	changed := build()
+	const code = "scripts.AspectRulesLintShellCheck.out.exit_code"
+	if want[code].hash != sha256.Sum256([]byte("1\n")) || changed[code].hash != sha256.Sum256([]byte("0\n")) {
+		t.Fatalf("expected SC2086 before disabling it: %v -> %v", want[code], changed[code])
+	}
+	compareProducts(t, changed, p.productsWithCache(t, filepath.Join(dir, "fazel-bin"), local))
+}
+
 func TestRuleExecutionConstraints(t *testing.T) {
 	s := setup(t)
 	dir, local := t.TempDir(), t.TempDir()

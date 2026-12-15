@@ -207,6 +207,7 @@ bundle(name="bundle", src="version")`,
     a.write(listing, paths)
     shell = a.args().add_all(["", "a b", "x'y", "~home", "a~b", "@%-_+:,./", "$HOME", "café"])
     shell.add("--pair", "x=y")
+    shell.add("--label", ctx.label).add_all([Label("@bazel_tools//:x"), 123, True, False, None])
     quoted = a.declare_file("quoted")
     a.write(quoted, shell)
     flags = a.args().add("positional").add("--opt", "one two")

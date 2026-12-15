@@ -67,9 +67,11 @@ func (t target) hasProviders(required *starlark.List) (bool, error) {
 }
 
 type aspect struct {
-	key                string
+	key, defPkg        string
 	impl               starlark.Callable
 	attrs, fragments   stringList
+	defaults           []pendingAttr
+	toolchains         toolchainRequirements
 	required, provides *starlark.List
 	tools              starlark.Callable
 	unsupported        string
@@ -81,6 +83,15 @@ func (*aspect) Truth() starlark.Bool  { return true }
 func (*aspect) Hash() (uint32, error) { return 0, fmt.Errorf("unhashable: aspect") }
 func (d *aspect) Freeze() {
 	d.impl.Freeze()
+	for _, attr := range d.defaults {
+		f := attr.field
+		if f.def != nil {
+			f.def.Freeze()
+		}
+		if f.aspects != nil {
+			f.aspects.Freeze()
+		}
+	}
 	if d.tools != nil {
 		d.tools.Freeze()
 	}
@@ -92,28 +103,39 @@ func (d *aspect) Freeze() {
 	}
 }
 
-func defineAspect(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
-	def := &aspect{}
+func (p *loader) defineAspect(thread *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+	def := &aspect{defPkg: p.definingPackage(thread)}
 	var propagated starlark.Value
 	var fields *starlark.Dict
 	var requiredAspects, requires *starlark.List
-	var toolchains toolchainRequirements
 	var doc string
 	if err := starlark.UnpackArgs("aspect", args, kwargs, "implementation", &def.impl, "attr_aspects?", &def.attrs, "doc?", &doc,
 		"fragments?", &def.fragments, "toolchains_aspects?", &propagated,
 		"required_aspect_providers?", &requiredAspects, "requires?", &requires,
-		"attrs?", &fields, "required_providers?", &def.required, "provides?", &def.provides, "toolchains?", &toolchains); err != nil {
+		"attrs?", &fields, "required_providers?", &def.required, "provides?", &def.provides, "toolchains?", &def.toolchains); err != nil {
 		return nil, err
+	}
+	if fields != nil {
+		schema, err := p.ruleFields(def.impl, fields)
+		if err != nil {
+			return nil, err
+		}
+		def.defaults = make([]pendingAttr, len(schema))
+		for i := range schema {
+			f := &schema[i]
+			def.defaults[i].field = f
+			if !strings.HasPrefix(f.name, "_") || f.kind == "output" || f.kind == "output_list" {
+				def.unsupported = "parameter " + f.name
+			} else if f.unsupported != "" {
+				def.unsupported = f.name + ": " + f.unsupported
+			}
+		}
 	}
 	def.tools, _ = propagated.(starlark.Callable)
 	// Unsupported options only matter on targets satisfying required_providers.
 	switch {
-	case len(toolchains) != 0:
-		def.unsupported = "toolchains"
 	case def.tools == nil && propagated != nil && bool(propagated.Truth()):
 		def.unsupported = "toolchains_aspects"
-	case fields != nil && fields.Len() != 0:
-		def.unsupported = "attrs"
 	case requiredAspects != nil && requiredAspects.Len() != 0:
 		def.unsupported = "required_aspect_providers"
 	case requires != nil && requires.Len() != 0:
@@ -430,15 +452,28 @@ func (a *analyzer) aspectProviders(l label, child target, def *aspect) (starlark
 	}
 	a.aspects[key] = nil
 	r := a.files[l.pkg].rules[l.name]
-	rule, err := a.aspectRule(l, r, def, child.class)
+	underlying, err := a.aspectRule(l, r, def, child.class)
 	if err != nil {
 		return nil, err
 	}
 	actions := ruleActions{analyzer: a, owner: l}
 	ctx := &ruleContext{
-		rule: rule, actions: &actions, attr: record("attr", nil), file: record("file", nil),
-		executable: record("executable", nil), toolchains: emptyDict,
+		rule: underlying, actions: &actions,
 		cpp: slices.Contains(def.fragments, "cpp"), platform: slices.Contains(def.fragments, "platform"),
+	}
+	// ctx.rule holds the visited target; ctx.attr and ctx.toolchains belong
+	// to the aspect and resolve relative to the aspect's defining package.
+	if len(def.defaults) == 0 && len(def.toolchains) == 0 {
+		ctx.attr, ctx.file = record("attr", nil), record("file", nil)
+		ctx.executable, ctx.toolchains = record("executable", nil), emptyDict
+	} else {
+		params := &rule{name: l.name, custom: &customRule{
+			defPkg: def.defPkg, toolchains: def.toolchains, deferred: def.defaults,
+			values: starlark.StringDict{}, inputs: map[string]inputAttr{},
+		}}
+		if _, err := a.configureContext(l, params, ctx); err != nil {
+			return nil, err
+		}
 	}
 	result, err := starlark.Call(a.thread(l.String()), def.impl, starlark.Tuple{a.dependency(l, child), ctx}, nil)
 	if err != nil {

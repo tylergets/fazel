@@ -185,6 +185,33 @@ func appendMapped(values []string, thread *starlark.Thread, mapper starlark.Call
 	return nil, fmt.Errorf("map_each must return a string, list of strings or None, got %s", mapped.Type())
 }
 
+// Args renders labels for the main repository's command line. Unlike
+// str(Label), this uses the apparent name when the root imports the repo.
+func (a *analyzer) argumentLabel(v labelValue) (string, error) {
+	repo, pkg := splitRepository(v.pkg)
+	if repo == "" {
+		return v.label.String(), nil
+	}
+	l := label{pkg, v.name}
+	if repo == "bazel_tools" {
+		return "@bazel_tools" + l.String(), nil
+	}
+	r, err := a.resolver()
+	if err != nil {
+		return "", err
+	}
+	var alias string
+	for name, imp := range r.imports[""] {
+		if imp.ext == nil && imp.name == repo && (alias == "" || name < alias) {
+			alias = name
+		}
+	}
+	if alias == "" {
+		return v.String(), nil
+	}
+	return "@" + alias + l.String(), nil
+}
+
 func (a *commandArgs) add(thread *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 	if a.frozen {
 		return nil, fmt.Errorf("cannot modify frozen Args")
@@ -265,11 +292,22 @@ func (a *commandArgs) add(thread *starlark.Thread, fn *starlark.Builtin, args st
 			values = append(values, f.name)
 			continue
 		}
-		text, ok := starlark.AsString(value)
-		if !ok {
-			return nil, fmt.Errorf("expected string or File argument")
+		switch v := value.(type) {
+		case starlark.String:
+			values = append(values, string(v))
+		case labelValue:
+			text, err := thread.Local("analyzer").(*analyzer).argumentLabel(v)
+			if err != nil {
+				return nil, err
+			}
+			values = append(values, text)
+		case starlark.Bool:
+			values = append(values, strings.ToLower(v.String()))
+		case starlark.Int, starlark.NoneType:
+			values = append(values, v.String())
+		default:
+			return nil, fmt.Errorf("unsupported %s argument", v.Type())
 		}
-		values = append(values, text)
 	}
 	if len(trees) == 0 {
 		start := len(a.Values)

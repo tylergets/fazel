@@ -109,7 +109,7 @@ func (p project) usesPython() bool {
 }
 
 func (p project) compareExec() bool {
-	return p.usesPython() || p.src == flatbuffersProject.src || p.src == variablesProject.src || p.src == filtersProject.src || p.src == "EXEC_FIXTURE" || p.name == javaToolProject.name || p.src == starlarkProject.src
+	return p.usesPython() || p.src == flatbuffersProject.src || p.src == variablesProject.src || p.src == filtersProject.src || p.src == "EXEC_FIXTURE" || p.src == "SHELLCHECK_SRC" || p.name == javaToolProject.name || p.src == starlarkProject.src
 }
 
 func (p project) usesJava() bool {
@@ -117,6 +117,9 @@ func (p project) usesJava() bool {
 }
 
 func (p project) actions() int {
+	if p.src == "SHELLCHECK_SRC" {
+		return 4 // tool, two ShellCheck invocations (each with exit code), SARIF
+	}
 	if p.src == vitestProject.src || p.src == vitestSDKProject.src {
 		return 149 // 52 package trees, 79 relative links, ten copies and eight launchers
 	}
@@ -245,20 +248,29 @@ type fingerprint struct {
 
 func (p project) products(t testing.TB, root string) map[string]fingerprint {
 	t.Helper()
+	return p.productsWithCache(t, root, "")
+}
+
+func (p project) productsWithCache(t testing.TB, root, local string) map[string]fingerprint {
+	t.Helper()
 	workspace := filepath.Dir(root)
 	files := p.scan(t, root, workspace)
 	if p.compareExec() || p.src == transitionsProject.src {
 		// Keep complete configuration names, including option fingerprints.
 		// Bazel's bin symlink points into bazel-out/<target config>/bin.
 		out := filepath.Join(filepath.Dir(root), "fazel-out")
+		var repos string
 		if filepath.Base(root) != "fazel-bin" {
 			real, err := filepath.EvalSymlinks(root)
 			if err != nil {
 				t.Fatal(err)
 			}
 			out = filepath.Dir(filepath.Dir(real))
+			repos = filepath.Join(out, "../../..", "external")
+		} else if local != "" {
+			repos = filepath.Join(local, "repositories")
 		}
-		pattern, count := "*-exec-*", 1
+		pattern, count := "*-exec*", 1 // Bazel 9 omits the default host suffix.
 		if p.src == transitionsProject.src {
 			pattern, count = "*-ST-*", 3
 		}
@@ -268,7 +280,7 @@ func (p project) products(t testing.TB, root string) map[string]fingerprint {
 		}
 		for _, dir := range dirs {
 			config := filepath.Base(filepath.Dir(dir))
-			for name, product := range p.scan(t, dir, workspace) {
+			for name, product := range p.scanWithRepositories(t, dir, workspace, repos) {
 				files[filepath.Join("bazel-out", config, "bin", name)] = product
 			}
 		}
@@ -1057,7 +1069,7 @@ func (s suite) checkProjectCaches(t *testing.T, p project, want map[string]finge
 		if st.Hit != warm || st.Restored+st.Executed != p.actions() || st.Restored != p.expectedHits(warm) {
 			t.Fatalf("warm=%t: %+v", warm, st)
 		}
-		compareProducts(t, want, p.products(t, filepath.Join(dir, "fazel-bin")))
+		compareProducts(t, want, p.productsWithCache(t, filepath.Join(dir, "fazel-bin"), local))
 		t.Logf("%d artifacts match Bazel; executed=%d restored=%d", len(want), st.Executed, st.Restored)
 	}
 	// An empty worker must reconstruct the patched archives and generated
@@ -1070,7 +1082,7 @@ func (s suite) checkProjectCaches(t *testing.T, p project, want map[string]finge
 	if !st.Hit || st.Evaluations != 0 || st.Executed != 0 || st.Restored != p.actions() {
 		t.Fatalf("fresh HTTP worker: %+v", st)
 	}
-	compareProducts(t, want, p.products(t, filepath.Join(dir, "fazel-bin")))
+	compareProducts(t, want, p.productsWithCache(t, filepath.Join(dir, "fazel-bin"), local))
 	t.Logf("fresh HTTP worker restored %d actions with zero BUILD evaluations", st.Restored)
 	return dir, local, primed
 }

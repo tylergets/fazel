@@ -284,7 +284,7 @@ func (a *analyzer) newLoader(pkg string) *loader {
 		}
 		return starlarkstruct.FromKeywords(starlark.String("exec_group"), kwargs), nil
 	})
-	env["aspect"] = starlark.NewBuiltin("aspect", defineAspect)
+	env["aspect"] = starlark.NewBuiltin("aspect", p.defineAspect)
 	env["testing"] = record("testing", starlark.StringDict{"ExecutionInfo": &provider{key: "ExecutionInfo"}})
 	env["coverage_common"] = coverageCommon
 	env["InstrumentedFilesInfo"] = instrumentedFilesInfo

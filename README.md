@@ -285,8 +285,13 @@ the source checksums but excludes it from linting. Editing the shared
 measured 214 ms cold, 6 ms in the same checkout, 16 ms in a fresh checkout
 with disk cache, 19 ms on a fresh HTTP worker and 11 ms after the edit.
 
-Together with the Bazel 7 suite and `TestModernCC`, that covers **38 workloads
-and 3,646 products per cache state**.
+`TestShellCheckAspect` applies `aspect_rules_lint` 2.9.1's ShellCheck
+aspect to a `rules_shell` library. It compares the ShellCheck 0.11.0 tool
+link, human and machine diagnostics, exit codes and SARIF report. Disabling
+SC2086 in `.shellcheckrc` clears the warning and reuses the cached tool.
+
+Together with the Bazel 7 suite and `TestModernCC`, that covers **39 workloads
+and 3,652 products per cache state**.
 
 `TestBuildifier` runs `//:format` with upstream `buildifier_prebuilt`
 10.3.0.1 and Buildifier 10.3.0, registered after Protobuf and `rules_python`
@@ -873,11 +878,11 @@ With this file in `docs/BUILD`, `fazel build //docs:manual` writes
 | Computed private label and label-list defaults, `values` constraints for strings and integers, forward references in `select` | Configurable attributes as inputs to rule transitions |
 | Starlark rule and attribute transitions, named splits, `ctx.split_attr`, `ctx.build_setting_value`, `flag_values`, native `cpu`, `compilation_mode`, `platform_suffix`, `platforms` and `test_arg`, host settings and local host execution priority | Arbitrary execution platforms, command-line overrides for Starlark settings and transitions inside exec configurations |
 | Custom `rule` implementations with label, label-keyed dictionary, output, string, string list, boolean and integer attributes, `allow_files` extension lists, `provider` fields and initializers, `DefaultInfo`, named output groups and transitive file, string or provider depsets (default, preorder and postorder) | Arbitrary depset elements and topological order |
-| Aspects with `attr_aspects`, configured `ctx.rule.attr` and `ctx.rule.files`, actions, Make and location expansion, `required_providers`, `provides` and dynamic `toolchains_aspects` on genrules; `config_common.FeatureFlagInfo` in `flag_values` | Aspect parameters, aspect dependencies and complete native rule attribute inspection |
+| Aspects with `attr_aspects`, configured `ctx.rule.attr` and `ctx.rule.files`, private attributes, toolchains, actions, Make and location expansion, `required_providers`, `provides` and dynamic `toolchains_aspects` on genrules; `config_common.FeatureFlagInfo` in `flag_values` | Public aspect parameters, aspect dependencies and complete native rule attribute inspection |
 | Starlark `executable` and `test` rules, `ctx.outputs.executable`, `args`, `DefaultInfo`, `ctx.runfiles`, `merge`, `merge_all` and `ctx.expand_location` with explicit targets | Runfiles symlink maps and full test attributes |
 | `ctx.bin_dir.path`, `ctx.configuration.default_shell_env`, `ctx.actions.write`, `expand_template`, `declare_file`, `run_shell`, `run`, `FilesToRunProvider` tools and target `_validation` outputs | Resource-aware scheduling and full action APIs |
 | `Args.use_param_file`, `set_param_file_format` and `ctx.actions.write` with `Args`, including generated directory inputs | Custom `--min_param_file_size` and persistent workers |
-| `Args.add`, `add_all` and `add_joined` with formatting, deduplication, automatic tree expansion, top-level `map_each` callbacks and `DirectoryExpander.expand` | Closures and complex captured globals in tree callbacks |
+| `Args.add`, `add_all` and `add_joined` with labels, scalar values, formatting, deduplication, automatic tree expansion, top-level `map_each` callbacks and `DirectoryExpander.expand` | Closures and complex captured globals in tree callbacks |
 | `declare_directory` alongside files and other trees in one action, `declare_symlink` with a relative in-tree `target_path`, `symlink(target_file=…)` for files | Links inside tree artifacts and absolute unresolved links |
 | Native `py_binary`, `py_library` and `py_test` with local Python 3, Bazel 7's launcher and the `rules_python` 0.25.0 `py_binary` macro | Custom Python runtimes, zip launchers and full `rules_python` support |
 | Bzlmod `rules_java` 7.11.1 binaries, libraries and tests with `.java` sources, `deps`, `runtime_deps`, `exports`, `javacopts`, `jvm_flags`, JUnit or a test main, and Java binaries as genrule tools | Other Java toolchains, resources and deploy JARs |

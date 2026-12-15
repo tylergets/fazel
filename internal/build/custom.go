@@ -152,19 +152,24 @@ func (v labelValue) relative(thread *starlark.Thread, fn *starlark.Builtin, args
 	return labelValue{l}, err
 }
 
+// A macro or aspect factory can run in another module's loading thread.
+// Resolve its labels in the .bzl file containing the call.
+func (p *loader) definingPackage(thread *starlark.Thread) string {
+	if thread.CallStackDepth() > 1 {
+		if from, ok := p.modulePkgs[thread.CallFrame(1).Pos.Filename()]; ok {
+			return from
+		}
+	}
+	pkg, _ := thread.Local("package").(string)
+	return pkg
+}
+
 func (p *loader) labelValue(thread *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 	var text string
 	if err := starlark.UnpackArgs("Label", args, kwargs, "label_string", &text); err != nil {
 		return nil, err
 	}
-	pkg, _ := thread.Local("package").(string)
-	// In a macro, Label() uses the repository mapping of the .bzl file
-	// containing the call, even when invoked by another module's BUILD.
-	if thread.CallStackDepth() > 1 {
-		if from, ok := p.modulePkgs[thread.CallFrame(1).Pos.Filename()]; ok {
-			pkg = from
-		}
-	}
+	pkg := p.definingPackage(thread)
 	l, err := p.a.parseLabelMode(pkg, text, true)
 	if err == nil {
 		p.trackLabel(thread, pkg, text, l)
@@ -349,40 +354,7 @@ func checkAllowed(name string, val starlark.Value, allowed *starlark.List) error
 	return fmt.Errorf("%s: got %s, expected one of %s", name, val, allowed)
 }
 
-func (p *loader) defineRule(thread *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
-	var impl starlark.Callable
-	var attrs *starlark.Dict
-	var doc string
-	var genfiles, executable, test, analysisTest bool
-	var provides *starlark.List
-	var toolchains toolchainRequirements
-	var fragments stringList
-	var execConstraints labelList
-	var cfg *transition
-	var setting *settingType
-	var initializer starlark.Callable
-	var subrules *starlark.List
-	var groups *starlark.Dict
-	var outputs starlark.Value
-	if err := starlark.UnpackArgs("rule", args, kwargs, "implementation", &impl, "attrs?", &attrs, "doc?", &doc,
-		"initializer?", &initializer, "exec_groups?", &groups, "exec_compatible_with?", &execConstraints, "outputs?", &outputs, "subrules?", &subrules,
-		"cfg??", &cfg, "build_setting?", &setting,
-		"output_to_genfiles?", &genfiles, "toolchains?", &toolchains, "fragments?", &fragments,
-		"executable?", &executable, "test?", &test, "analysis_test?", &analysisTest, "provides?", &provides); err != nil {
-		return nil, err
-	}
-	if analysisTest {
-		return starlark.NewBuiltin("analysis_test", p.unsupportedRule), nil
-	}
-	// Language rule sets export toolchain helpers alongside rules with
-	// initializers, implicit outputs and extra execution groups.
-	if initializer != nil || groups != nil || outputs != nil || subrules != nil || cfg != nil && cfg.impl == nil {
-		return starlark.NewBuiltin(impl.Name(), p.unsupportedRule), nil
-	}
-	if attrs == nil {
-		attrs = starlark.NewDict(0)
-	}
-	defPkg, _ := thread.Local("package").(string)
+func (p *loader) ruleFields(impl starlark.Callable, attrs *starlark.Dict) ([]ruleField, error) {
 	fields := make([]ruleField, 0, attrs.Len())
 	var computed []ruleField
 	for _, pair := range attrs.Items() {
@@ -482,7 +454,47 @@ func (p *loader) defineRule(thread *starlark.Thread, _ *starlark.Builtin, args s
 	}
 	// Computed defaults see the configured attribute values, before labels
 	// turn into Targets. Declaration order must not affect the selected deps.
-	fields = append(fields, computed...)
+	return append(fields, computed...), nil
+}
+
+func (p *loader) defineRule(thread *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+	var impl starlark.Callable
+	var attrs *starlark.Dict
+	var doc string
+	var genfiles, executable, test, analysisTest bool
+	var provides *starlark.List
+	var toolchains toolchainRequirements
+	var fragments stringList
+	var execConstraints labelList
+	var cfg *transition
+	var setting *settingType
+	var initializer starlark.Callable
+	var subrules *starlark.List
+	var groups *starlark.Dict
+	var outputs starlark.Value
+	if err := starlark.UnpackArgs("rule", args, kwargs, "implementation", &impl, "attrs?", &attrs, "doc?", &doc,
+		"initializer?", &initializer, "exec_groups?", &groups, "exec_compatible_with?", &execConstraints, "outputs?", &outputs, "subrules?", &subrules,
+		"cfg??", &cfg, "build_setting?", &setting,
+		"output_to_genfiles?", &genfiles, "toolchains?", &toolchains, "fragments?", &fragments,
+		"executable?", &executable, "test?", &test, "analysis_test?", &analysisTest, "provides?", &provides); err != nil {
+		return nil, err
+	}
+	if analysisTest {
+		return starlark.NewBuiltin("analysis_test", p.unsupportedRule), nil
+	}
+	// Language rule sets export toolchain helpers alongside rules with
+	// initializers, implicit outputs and extra execution groups.
+	if initializer != nil || groups != nil || outputs != nil || subrules != nil || cfg != nil && cfg.impl == nil {
+		return starlark.NewBuiltin(impl.Name(), p.unsupportedRule), nil
+	}
+	if attrs == nil {
+		attrs = starlark.NewDict(0)
+	}
+	defPkg, _ := thread.Local("package").(string)
+	fields, err := p.ruleFields(impl, attrs)
+	if err != nil {
+		return nil, err
+	}
 	// The common toolchains attribute exposes configured provider targets
 	// on ctx.attr, separate from toolchain types declared by rule().
 	_, declaresTools, _ := attrs.Get(starlark.String("toolchains"))
@@ -826,37 +838,40 @@ func (a *analyzer) transitionLabels(pkg string, c *customRule, attrs starlark.St
 	return nil
 }
 
-func (a *analyzer) resolveCustom(l label, r *rule) (target, error) {
+// Rules and aspects resolve their own attribute edges in the same way.
+// Return the data labels used for location expansion in executable args.
+func (a *analyzer) configureContext(l label, r *rule, ctx *ruleContext) ([]label, error) {
 	c := r.custom
 	if len(c.deferred) != 0 {
 		pkg := a.files[l.pkg]
 		p := loader{a: a, pkg: l.pkg, conditions: pkg.conditions, rules: pkg.rules, configured: true}
 		for _, attr := range c.deferred {
 			if err := r.bindAttr(&p, attr.field, attr.value); err != nil {
-				return target{}, err
+				return nil, err
 			}
 		}
 		c.deferred = nil
 	}
 	inputs, outputs := starlark.StringDict{}, starlark.StringDict{}
 	filesByAttr, executables := fileAttributes{}, starlark.StringDict{}
-	actions := ruleActions{analyzer: a, owner: l}
+	actions := ctx.actions
 	if len(r.templateDeps) != 0 {
 		var err error
 		actions.templateVars, err = a.templateVariables(l.pkg, r.templateDeps)
 		if err != nil {
-			return target{}, err
+			return nil, err
 		}
 	}
-	var t target
 	var split, raw starlark.StringDict
 	var dataLabels []label
-	c.values["name"] = starlark.String(l.name)
+	if ctx.rule == nil {
+		c.values["name"] = starlark.String(l.name)
+	}
 	for _, in := range c.inputs {
 		if in.cfg != nil {
 			raw = maps.Clone(c.values)
 			if err := a.transitionLabels(l.pkg, c, raw); err != nil {
-				return target{}, err
+				return nil, err
 			}
 			split = starlark.StringDict{}
 			break
@@ -869,7 +884,7 @@ func (a *analyzer) resolveCustom(l label, r *rule) (target, error) {
 				var err error
 				cfg, err = a.execution()
 				if err != nil {
-					return target{}, err
+					return nil, err
 				}
 			}
 			deps := make([]starlark.Value, 0, len(in.labels))
@@ -886,7 +901,7 @@ func (a *analyzer) resolveCustom(l label, r *rule) (target, error) {
 				var err error
 				branches, err = a.transition(in.cfg, raw, false)
 				if err != nil {
-					return target{}, err
+					return nil, err
 				}
 				byKey = starlark.NewDict(len(branches))
 				split[key] = byKey
@@ -908,15 +923,15 @@ func (a *analyzer) resolveCustom(l label, r *rule) (target, error) {
 						var err error
 						dep, err = a.parseLabel(from, string(item.(starlark.String)))
 						if err != nil {
-							return target{}, err
+							return nil, err
 						}
 					}
 					child, err := cfg.resolve(dep, from)
 					if err != nil {
-						return target{}, err
+						return nil, err
 					}
 					if len(in.allowRules) != 0 && !slices.Contains(in.allowRules, child.class) {
-						return target{}, fmt.Errorf("%s: %s must be one of %v", key, dep, in.allowRules)
+						return nil, fmt.Errorf("%s: %s must be one of %v", key, dep, in.allowRules)
 					}
 					if key == "data" && len(r.args) > 0 {
 						dataLabels = append(dataLabels, dep)
@@ -924,16 +939,16 @@ func (a *analyzer) resolveCustom(l label, r *rule) (target, error) {
 					d := cfg.dependency(dep, child)
 					for _, p := range in.required {
 						if d.providers[p.key] == nil {
-							return target{}, fmt.Errorf("%s: %s lacks required provider %s", key, dep, p)
+							return nil, fmt.Errorf("%s: %s lacks required provider %s", key, dep, p)
 						}
 					}
 					set := d.files
 					if !in.acceptsFiles(d) {
-						return target{}, fmt.Errorf("%s: %s requires a file matching %v", key, dep, in.extensions)
+						return nil, fmt.Errorf("%s: %s requires a file matching %v", key, dep, in.extensions)
 					}
 					if in.aspects != nil {
 						if err := d.applyAspects(in.aspects); err != nil {
-							return target{}, fmt.Errorf("%s: %s: %w", key, dep, err)
+							return nil, fmt.Errorf("%s: %s: %w", key, dep, err)
 						}
 					}
 					deps = append(deps, d)
@@ -945,14 +960,14 @@ func (a *analyzer) resolveCustom(l label, r *rule) (target, error) {
 						} else {
 							files := set.flatten()
 							if len(files) != 1 {
-								return target{}, fmt.Errorf("%s requires a single input", key)
+								return nil, fmt.Errorf("%s requires a single input", key)
 							}
 							f = files[0].(*ruleFile)
 						}
 						inputs[key] = f
 						if in.kind == "executable" {
 							if d.fileTool == nil && (len(child.programs) != 1 || child.programs[0] != f.name) {
-								return target{}, fmt.Errorf("%s requires an executable: %s", key, dep)
+								return nil, fmt.Errorf("%s requires an executable: %s", key, dep)
 							}
 							executables[key] = f
 							if actions.toolFiles == nil {
@@ -968,7 +983,7 @@ func (a *analyzer) resolveCustom(l label, r *rule) (target, error) {
 						v = starlark.NewList(deps[start:])
 					}
 					if err := byKey.SetKey(branch.key, v); err != nil {
-						return target{}, err
+						return nil, err
 					}
 				}
 			}
@@ -980,11 +995,11 @@ func (a *analyzer) resolveCustom(l label, r *rule) (target, error) {
 				for i, value := range deps {
 					dep := value.(*dependency)
 					if seen[dep.label] {
-						return target{}, fmt.Errorf("%s: duplicate label %s", key, dep)
+						return nil, fmt.Errorf("%s: duplicate label %s", key, dep)
 					}
 					seen[dep.label] = true
 					if err := dict.SetKey(dep, in.aliases[i]); err != nil {
-						return target{}, err
+						return nil, err
 					}
 				}
 				c.values[key] = dict
@@ -992,7 +1007,7 @@ func (a *analyzer) resolveCustom(l label, r *rule) (target, error) {
 				dict := starlark.NewDict(len(deps))
 				for i, dep := range deps {
 					if err := dict.SetKey(in.aliases[i], dep); err != nil {
-						return target{}, err
+						return nil, err
 					}
 				}
 				c.values[key] = dict
@@ -1010,7 +1025,7 @@ func (a *analyzer) resolveCustom(l label, r *rule) (target, error) {
 			for _, out := range names {
 				f, err := actions.declare(out, "declare_file")
 				if err != nil {
-					return target{}, err
+					return nil, err
 				}
 				files = append(files, f)
 			}
@@ -1021,23 +1036,19 @@ func (a *analyzer) resolveCustom(l label, r *rule) (target, error) {
 			}
 		}
 	}
-	for _, name := range r.outs {
-		t.files = append(t.files, a.binPrefix()+path.Join(l.pkg, name))
-	}
 	c.values.Freeze()
-	outputs.Freeze()
-	toolchains, err := a.resolveToolchains(c.defPkg, c.toolchains, &actions)
+	toolchains, err := a.resolveToolchains(c.defPkg, c.toolchains, actions)
 	if err != nil {
-		return target{}, err
+		return nil, err
 	}
-	out := &ruleOutputs{Struct: record("outputs", outputs)}
-	if r.executable {
-		out.actions = &actions
-	}
-	ctx := &ruleContext{
-		cpp: c.cpp, platform: c.platform, features: a.featureRequests(l.pkg, c.features),
-		actions: &actions, outputs: out, files: filesByAttr, toolchains: toolchains,
-		attr: record("attr", c.values), file: record("file", inputs), executable: record("executable", executables),
+	ctx.files, ctx.toolchains = filesByAttr, toolchains
+	ctx.attr, ctx.file, ctx.executable = record("attr", c.values), record("file", inputs), record("executable", executables)
+	if ctx.rule == nil {
+		outputs.Freeze()
+		ctx.outputs = &ruleOutputs{Struct: record("outputs", outputs)}
+		if r.executable {
+			ctx.outputs.actions = actions
+		}
 	}
 	if split != nil {
 		split.Freeze()
@@ -1049,11 +1060,28 @@ func (a *analyzer) resolveCustom(l label, r *rule) (target, error) {
 			ctx.setting = c.setting
 		}
 	}
+	return dataLabels, nil
+}
+
+func (a *analyzer) resolveCustom(l label, r *rule) (target, error) {
+	c := r.custom
+	ctx := &ruleContext{
+		cpp: c.cpp, platform: c.platform, features: a.featureRequests(l.pkg, c.features),
+		actions: &ruleActions{analyzer: a, owner: l},
+	}
+	dataLabels, err := a.configureContext(l, r, ctx)
+	if err != nil {
+		return target{}, err
+	}
+	var t target
+	for _, name := range r.outs {
+		t.files = append(t.files, a.binPrefix()+path.Join(l.pkg, name))
+	}
 	result, err := starlark.Call(a.thread(l.String()), c.impl, starlark.Tuple{ctx}, nil)
 	if err != nil {
 		return target{}, err
 	}
-	if err := actions.finish(); err != nil {
+	if err := ctx.actions.finish(); err != nil {
 		return target{}, err
 	}
 	if err := t.acceptProviders(result, false); err != nil {
@@ -1079,7 +1107,7 @@ func (a *analyzer) resolveCustom(l label, r *rule) (target, error) {
 			}
 		}
 	}
-	if err := out.checkExecutable(&t); err != nil {
+	if err := ctx.outputs.checkExecutable(&t); err != nil {
 		return target{}, err
 	}
 	if r.executable && t.defaultSet != nil {
@@ -1089,7 +1117,7 @@ func (a *analyzer) resolveCustom(l label, r *rule) (target, error) {
 	if len(r.args) > 0 {
 		locations := make(map[label][]string)
 		for i, dep := range dataLabels {
-			locations[dep] = filesByAttr["data"][i].appendNames(nil)
+			locations[dep] = ctx.files["data"][i].appendNames(nil)
 		}
 		if err := a.programArgs(l.pkg, t.programs[0], r.args, locations); err != nil {
 			return target{}, err
@@ -1097,7 +1125,7 @@ func (a *analyzer) resolveCustom(l label, r *rule) (target, error) {
 	}
 	// Later aspects need the selected, transitioned edges, not the original
 	// labels. Share the frozen attributes and lazy file sets with them.
-	*c = customRule{class: c.class, cfg: c.cfg, incoming: c.incoming, setting: c.setting, values: c.values, files: filesByAttr}
+	*c = customRule{class: c.class, cfg: c.cfg, incoming: c.incoming, setting: c.setting, values: c.values, files: ctx.files}
 	return t, nil
 }
 
