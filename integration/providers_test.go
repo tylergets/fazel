@@ -225,6 +225,75 @@ report = rule(implementation = _report, attrs = {
 	compareProducts(t, p.products(t, filepath.Join(ref, "bazel-bin")), p.products(t, filepath.Join(dir, "fazel-bin")))
 }
 
+func TestGeneratingRuleAspects(t *testing.T) {
+	s := setup(t)
+	module, err := os.ReadFile("cc9/MODULE.bazel")
+	if err != nil {
+		t.Fatal(err)
+	}
+	files := map[string]string{
+		"MODULE.bazel": string(module) + `
+bazel_dep(name="rules_img", version="0.3.28")
+bazel_dep(name="bazel_features", version="1.55.0")`,
+		"tools/oci/runfiles_group_test/BUILD": `load(":inspect.bzl", "report")
+genrule(name="prepare", srcs=["input"], outs=["prepared"], cmd="exit 1")
+genrule(name="gen", srcs=[":prepared"], outs=["a", "b"], cmd="exit 1")
+alias(name="also_a", actual=":a")
+filegroup(name="group", srcs=[":a"])
+report(name="report", deps=[":a", ":b", ":also_a", ":gen", ":group", "input"], metadata=[":b", ":group"])`,
+		"tools/oci/runfiles_group_test/input": "metadata only\n",
+		"tools/oci/runfiles_group_test/inspect.bzl": `load("@rules_img//img/private/automatic_referrers:aspects.bzl", "metadata_aspect")
+load("@rules_img//img/private/supply_chain_tools/gather_metadata:providers.bzl", "TransitiveMetadataInfo")
+Visited = provider()
+Plain = provider()
+Summary = provider()
+def _select(ctx):
+    if ctx.rule.qualified_kind.rule_name == "filegroup" and ctx.rule.attr.srcs.value[0].name == "a":
+        return ["srcs"]
+    return []
+def _visit(target, ctx):
+    edges = [d[Visited].owner for d in ctx.rule.attr.srcs if Visited in d]
+    return [Visited(owner=target.label.name, edges=edges, files=sorted([f.basename for f in target.files.to_list()]))]
+visit = aspect(implementation=_visit, attr_aspects=_select, apply_to_generating_rules=True)
+def _summarize(target, ctx):
+    return [Summary(owner=target[Visited].owner, edges=[d[Visited].owner for d in ctx.rule.attr.srcs if Visited in d])]
+summarize = aspect(implementation=_summarize, requires=[visit], apply_to_generating_rules=True)
+def _plain(target, ctx):
+    return [Plain()]
+plain = aspect(implementation=_plain, apply_to_generating_rules=False)
+def _impl(ctx):
+    lines = []
+    for d in ctx.attr.deps:
+        info = d[Visited] if Visited in d else None
+        summary = d[Summary] if Summary in d else None
+        lines.append(str((d.label.name, sorted([f.basename for f in d.files.to_list()]),
+                          Plain in d, info.owner if info else None, info.edges if info else [], info.files if info else [],
+                          summary.owner if summary else None, summary.edges if summary else [])))
+    lines.append(str([(d.label.name, TransitiveMetadataInfo in d, Visited in d) for d in ctx.attr.metadata]))
+    out = ctx.actions.declare_file("report.txt")
+    ctx.actions.write(out, "\n".join(lines))
+    return [DefaultInfo(files=depset([out]))]
+report = rule(implementation=_impl, attrs={
+    "deps": attr.label_list(allow_files=True, aspects=[summarize, plain]),
+    "metadata": attr.label_list(allow_files=True, aspects=[metadata_aspect]),
+})`,
+	}
+	const target = "//tools/oci/runfiles_group_test:report"
+	ref := t.TempDir()
+	writeWorkspace(t, ref, files)
+	t.Setenv("USE_BAZEL_VERSION", "9.3.3")
+	run(t, ref, os.Getenv("BAZEL_9"), bazel9Args(t.TempDir(), "build", target)...)
+	p := project{name: "rules_img metadata aspects", count: 1}
+	want := p.products(t, filepath.Join(ref, "bazel-bin"))
+	for _, version := range []string{"9.3.3", ""} {
+		t.Setenv("USE_BAZEL_VERSION", version)
+		dir := t.TempDir()
+		writeWorkspace(t, dir, files)
+		s.build(t, dir, t.TempDir(), "--repository_disable_download", target)
+		compareProducts(t, want, p.products(t, filepath.Join(dir, "fazel-bin")))
+	}
+}
+
 var venvProject = project{"rules_venv 0.40.0", "VENV_SRC", []string{"//python/mypy/index"}, 3}
 
 func editVenv(t testing.TB, dir string) {

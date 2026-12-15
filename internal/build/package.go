@@ -277,6 +277,10 @@ func (a *analyzer) newLoader(pkg string) *loader {
 		delete(env, "sh_binary")
 		delete(env, "sh_library")
 		delete(env, "sh_test")
+	} else {
+		for _, kind := range []string{"java_package_configuration", "java_runtime", "java_toolchain"} {
+			env[kind] = starlark.NewBuiltin(kind, p.unsupportedRule)
+		}
 	}
 	env["native"] = starlarkstruct.FromStringDict(starlark.String("native"), env)
 	env["sh_binary"], env["sh_library"], env["sh_test"] = shBinary, shLibrary, shTest
@@ -296,6 +300,10 @@ func (a *analyzer) newLoader(pkg string) *loader {
 		env[name] = &provider{key: name}
 	}
 	env["py_internal"] = pythonInternal(env["PackageSpecificationInfo"])
+	if !strings.HasPrefix(a.bazelVersion, "9.") {
+		// rules_java's legacy proxy probes optional Android compatibility APIs.
+		env["android_common"] = record("android_common", nil)
+	}
 	env["cc_proto_aspect"] = record("aspect", nil)
 	env["subrule"] = starlark.NewBuiltin("subrule", func(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 		var impl starlark.Callable

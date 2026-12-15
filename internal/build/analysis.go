@@ -130,6 +130,7 @@ type packageFile struct {
 
 type target struct {
 	cfg                 *analyzer // after incoming transitions; nil for file targets
+	generator           *analyzer // configured owner of a generated file
 	actual              *label    // final label behind an alias, in the selected configuration
 	class               string
 	providers           starlark.StringDict
@@ -552,7 +553,7 @@ func analyze(targets []string, store cache.Store, stats *Stats, opts Options) (g
 	if err != nil {
 		return graph{}, err
 	}
-	keyParts := []string{"graph-v101", runtime.GOOS, runtime.GOARCH, version, opts.Mode, opts.Command, os.Getenv("FAZEL_SCRIPT_SHELL"), ignoreDigest}
+	keyParts := []string{"graph-v102", runtime.GOOS, runtime.GOARCH, version, opts.Mode, opts.Command, os.Getenv("FAZEL_SCRIPT_SHELL"), ignoreDigest}
 	// Worktrees often build identical labels with different SDK versions.
 	// Keep their analysis records side by side rather than overwriting the
 	// last graph whenever a checkout changes the root module.
@@ -837,7 +838,7 @@ func (a *analyzer) resolve(l label, from string) (target, error) {
 		if err != nil {
 			return target{}, err
 		}
-		return target{class: "generated file", files: []string{a.binPrefix() + path.Join(l.pkg, l.name)}}, nil
+		return target{class: "generated file", generator: a, files: []string{a.binPrefix() + path.Join(l.pkg, l.name)}}, nil
 	}
 	return a.resolveConfigured(l, r)
 }
@@ -969,7 +970,15 @@ func (a *analyzer) resolveRule(l label, r *rule) (target, error) {
 				}
 				t = target{defaults: group}
 			}
-			t.files = a.materialize(t)
+			// Follow producer inputs only when an output is requested. An
+			// aspect can inspect a whole chain of genrules and filegroups.
+			if !runtime && (r.kind == "filegroup" || r.kind == "genrule") {
+				if t.defaults != nil {
+					t.files = t.defaults.appendNames(nil)
+				}
+			} else {
+				t.files = a.materialize(t)
+			}
 			locations[dep] = t.files
 			files = append(files, t.files...)
 			if runtime {
@@ -1171,27 +1180,19 @@ func (a *analyzer) resolveRule(l label, r *rule) (target, error) {
 			Outputs: []string{act.Script},
 			Text:    &textAction{Content: "#!" + shell + "\n" + setup + cmd},
 		}
-		if err := a.genruleAction(script, len(r.templateDeps) != 0); err != nil {
+		if err := a.deferAction(script); err != nil {
 			return target{}, err
 		}
 	}
-	if err := a.genruleAction(act, len(r.templateDeps) != 0); err != nil {
+	// An aspect can consume the generating rule's metadata without
+	// requesting any of the command's outputs.
+	if err := a.deferAction(act); err != nil {
 		return target{}, err
 	}
 	if r.executable {
 		t.programs = t.files
 	}
 	return t, nil
-}
-
-func (a *analyzer) genruleAction(act action, deferred bool) error {
-	// A rule may inspect a genrule's resolved toolchains through an
-	// aspect without consuming the command's outputs.
-	if !deferred {
-		a.graph.Actions = append(a.graph.Actions, act)
-		return nil
-	}
-	return a.deferAction(act)
 }
 
 func (a *analyzer) deferAction(act action) error {

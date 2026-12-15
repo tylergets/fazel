@@ -1246,8 +1246,8 @@ func (a *analyzer) configureContext(l label, r *rule, ctx *ruleContext) ([]label
 						if err := d.applyAspects(in.aspects); err != nil {
 							return nil, fmt.Errorf("%s: %s: %w", key, dep, err)
 						}
-						if ctx.rule == nil && d.cfg != nil {
-							d.cfg.materializeValidations(d.providers)
+						if owner := d.aspectConfig(); ctx.rule == nil && owner != nil {
+							owner.materializeValidations(d.providers)
 						}
 					}
 					deps = append(deps, d)

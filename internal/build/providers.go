@@ -128,6 +128,8 @@ type aspect struct {
 	key, defPkg        string
 	impl               starlark.Callable
 	attrs              stringList
+	propagation        starlark.Callable
+	generatingRules    bool
 	fragments          ruleFragments
 	defaults           []pendingAttr
 	toolchains         toolchainRequirements
@@ -145,6 +147,9 @@ func (*aspect) Truth() starlark.Bool  { return true }
 func (*aspect) Hash() (uint32, error) { return 0, fmt.Errorf("unhashable: aspect") }
 func (d *aspect) Freeze() {
 	d.impl.Freeze()
+	if d.propagation != nil {
+		d.propagation.Freeze()
+	}
 	for _, attr := range d.defaults {
 		f := attr.field
 		if f.def != nil {
@@ -171,15 +176,23 @@ func (d *aspect) Freeze() {
 func (p *loader) defineAspect(thread *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 	def := &aspect{defPkg: p.definingPackage(thread)}
 	var fragments stringList
-	var propagated starlark.Value
+	var attrs, propagated starlark.Value
 	var fields *starlark.Dict
 	var requires *starlark.List
 	var doc string
-	if err := starlark.UnpackArgs("aspect", args, kwargs, "implementation", &def.impl, "attr_aspects?", &def.attrs, "doc?", &doc,
+	if err := starlark.UnpackArgs("aspect", args, kwargs, "implementation", &def.impl, "attr_aspects?", &attrs, "doc?", &doc,
+		"apply_to_generating_rules?", &def.generatingRules,
 		"fragments?", &fragments, "toolchains_aspects?", &propagated, "exec_groups?", &def.groups,
 		"required_aspect_providers?", &def.aspectProviders, "requires?", &requires,
 		"attrs?", &fields, "required_providers?", &def.required, "provides?", &def.provides, "toolchains?", &def.toolchains); err != nil {
 		return nil, err
+	}
+	if attrs != nil {
+		if fn, ok := attrs.(starlark.Callable); ok {
+			def.propagation = fn
+		} else if err := def.attrs.Unpack(attrs); err != nil {
+			return nil, fmt.Errorf("attr_aspects: %w", err)
+		}
 	}
 	if fields != nil {
 		schema, err := p.ruleFields(def.impl, fields, def.groups)
@@ -220,7 +233,7 @@ func (p *loader) defineAspect(thread *starlark.Thread, _ *starlark.Builtin, args
 }
 
 func (a *analyzer) dependency(dep label, child target) *dependency {
-	d := &dependency{labelValue: labelValue{dep}, actual: child.actual, cfg: child.cfg, files: child.defaults, providers: child.providers}
+	d := &dependency{labelValue: labelValue{dep}, actual: child.actual, cfg: child.cfg, generator: child.generator, files: child.defaults, providers: child.providers}
 	// A Starlark dependency may forward only CcInfo. Leave the library's
 	// default archives and shared objects deferred until a file is used.
 	if child.cc != nil && d.providers[ccInfoProvider.key] == nil {
@@ -281,7 +294,7 @@ func (r *rule) tagList() *starlark.List {
 	return r.tags.list()
 }
 
-func (a *analyzer) aspectRule(l label, r *rule, scope aspectScope, kind string) (*starlarkstruct.Struct, error) {
+func (a *analyzer) aspectRule(l label, r *rule, scope aspectScope, kind string, result *aspectResult) (*starlarkstruct.Struct, error) {
 	attrs := starlark.StringDict{"name": starlark.String(l.name)}
 	files := fileAttributes{}
 	if r.executable || len(r.args) > 0 {
@@ -346,7 +359,31 @@ func (a *analyzer) aspectRule(l label, r *rule, scope aspectScope, kind string) 
 	}
 	path := scope.path
 	def := path[len(path)-1]
-	keys := def.attrs
+	result.propagate = def.attrs
+	if def.propagation != nil {
+		// The callback sees Labels rather than configured Targets. Save its
+		// selection for consumers of this aspect on the same base path.
+		fields := make(starlark.StringDict, len(attrs))
+		for name, v := range attrs {
+			if _, ok := files[name]; ok {
+				var err error
+				v, err = aspectPath(nil).propagate(v)
+				if err != nil {
+					return nil, err
+				}
+			}
+			fields[name] = record("attribute", starlark.StringDict{"value": v})
+		}
+		ctx := propagationContext(l, kind, fields)
+		selected, err := starlark.Call(a.thread(l.String()), def.propagation, starlark.Tuple{ctx}, nil)
+		if err != nil {
+			return nil, err
+		}
+		if err := result.propagate.Unpack(selected); err != nil {
+			return nil, fmt.Errorf("attr_aspects: %w", err)
+		}
+	}
+	keys := result.propagate
 	if len(path) > 1 || slices.Contains(keys, "*") {
 		keys = files.AttrNames()
 	}
@@ -357,8 +394,12 @@ func (a *analyzer) aspectRule(l label, r *rule, scope aspectScope, kind string) 
 		edge := path
 		if len(path) > 1 {
 			edge = nil
-			for _, layer := range path {
-				if slices.Contains(layer.attrs, name) || slices.Contains(layer.attrs, "*") {
+			for i, layer := range path {
+				selection := result.propagate
+				if i < len(scope.bases) {
+					selection = scope.bases[i].propagate
+				}
+				if slices.Contains(selection, name) || slices.Contains(selection, "*") {
 					edge = edge.add(layer)
 				}
 			}
@@ -382,6 +423,17 @@ func (a *analyzer) aspectRule(l label, r *rule, scope aspectScope, kind string) 
 	}), nil
 }
 
+func propagationContext(l label, kind string, attrs starlark.StringDict) starlark.Value {
+	ctx := record("propagation_ctx", starlark.StringDict{
+		"rule": record("rule", starlark.StringDict{
+			"attr": record("attr", attrs), "kind": starlark.String(kind), "label": labelValue{l},
+			"qualified_kind": record("qualified_kind", starlark.StringDict{"rule_name": starlark.String(kind)}),
+		}),
+	})
+	ctx.Freeze()
+	return ctx
+}
+
 // A propagation callback sees attribute values before Labels become
 // configured Targets. Only visit types the genrule actually requested.
 func (a *analyzer) aspectToolchains(l label, r *rule, def *aspect) (*starlark.Dict, error) {
@@ -397,14 +449,10 @@ func (a *analyzer) aspectToolchains(l label, r *rule, def *aspect) (*starlark.Di
 		}
 		labels = append(labels, labelValue{dep})
 	}
-	attr := record("attr", starlark.StringDict{
+	ctx := propagationContext(l, r.kind, starlark.StringDict{
 		"tags":       record("attribute", starlark.StringDict{"value": r.tagList()}),
 		"toolchains": record("attribute", starlark.StringDict{"value": starlark.NewList(labels)}),
 	})
-	ctx := record("propagation_ctx", starlark.StringDict{
-		"rule": record("rule", starlark.StringDict{"attr": attr, "kind": starlark.String(r.kind)}),
-	})
-	ctx.Freeze()
 	requested, err := starlark.Call(a.thread(l.String()), fn, starlark.Tuple{ctx}, nil)
 	if err != nil {
 		return nil, err
@@ -456,7 +504,10 @@ func (a *analyzer) aspectToolchains(l label, r *rule, def *aspect) (*starlark.Di
 func (path aspectPath) propagate(value starlark.Value) (starlark.Value, error) {
 	switch v := value.(type) {
 	case *dependency:
-		if v.cfg == nil {
+		if path == nil {
+			return v.labelValue, nil
+		}
+		if v.cfg == nil && v.generator == nil {
 			return v, nil
 		}
 		edge := *v
@@ -523,6 +574,7 @@ func (def *aspect) dependsOn(base *aspect) (bool, error) {
 type aspectResult struct {
 	providers, attrs starlark.StringDict
 	files            fileAttributes
+	propagate        stringList
 }
 
 type aspectScope struct {
@@ -570,13 +622,28 @@ func (path aspectPath) scope(results []*aspectResult) (aspectScope, error) {
 }
 
 func (d *dependency) applyAspects(path aspectPath) error {
-	a := d.cfg
-	if a == nil { // source and generated files
+	a := d.aspectConfig()
+	if a == nil { // source file
 		return nil
 	}
-	l, err := a.followAliases(d.label)
-	if err != nil {
-		return err
+	l := d.label
+	if d.actual != nil {
+		l = *d.actual
+	}
+	if d.generator != nil {
+		// Visit the configured producer once across all of its outputs.
+		// Only the aspect results cross back to the single-file edge.
+		var selected aspectPath
+		for _, def := range path {
+			if def.generatingRules {
+				selected = append(selected, def)
+			}
+		}
+		if len(selected) == 0 {
+			return nil
+		}
+		path = selected
+		l.name = a.files[l.pkg].rules[l.name].name
 	}
 	child, ok := a.done[l]
 	if !ok {
@@ -587,6 +654,7 @@ func (d *dependency) applyAspects(path aspectPath) error {
 	for i, def := range path {
 		if def.required != nil && def.required.Len() != 0 {
 			var match bool
+			var err error
 			if r.custom != nil {
 				match, err = (target{}).satisfies(def.required, r.custom.provides)
 			} else {
@@ -598,7 +666,7 @@ func (d *dependency) applyAspects(path aspectPath) error {
 			if !match {
 				// A skipped aspect still declares attributes, but must not
 				// resolve tools or register actions on an ineligible target.
-				empty := &aspectResult{}
+				empty := &aspectResult{propagate: def.attrs}
 				for _, attr := range def.defaults {
 					if attr.field.def != nil {
 						if empty.attrs == nil {
@@ -685,7 +753,8 @@ func (a *analyzer) aspectProviders(l label, child target, scope aspectScope) (*a
 	if err := dep.mergeAspects(scope.direct); err != nil {
 		return nil, err
 	}
-	underlying, err := a.aspectRule(l, r, scope, child.class)
+	value := &aspectResult{}
+	underlying, err := a.aspectRule(l, r, scope, child.class, value)
 	if err != nil {
 		return nil, err
 	}
@@ -696,7 +765,6 @@ func (a *analyzer) aspectProviders(l label, child target, scope aspectScope) (*a
 	}
 	// ctx.rule holds the visited target; ctx.attr and ctx.toolchains belong
 	// to the aspect and resolve relative to the aspect's defining package.
-	value := &aspectResult{}
 	if len(def.defaults) == 0 && len(def.toolchains) == 0 && def.groups.declared == nil {
 		ctx.attr, ctx.file = record("attr", nil), record("file", nil)
 		ctx.executable, ctx.toolchains = record("executable", nil), emptyDict
@@ -928,10 +996,18 @@ type dependency struct {
 	labelValue
 	actual    *label
 	cfg       *analyzer
+	generator *analyzer
 	files     *fileSet
 	fileTool  *ruleFile
 	providers starlark.StringDict
 	runtime   *dependencyRuntime
+}
+
+func (d *dependency) aspectConfig() *analyzer {
+	if d.generator != nil {
+		return d.generator
+	}
+	return d.cfg
 }
 
 type dependencyRuntime struct {
@@ -1010,6 +1086,9 @@ func (d *dependency) Attr(name string) (starlark.Value, error) {
 	case "files":
 		return d.files, nil
 	case "label":
+		if d.generator != nil && d.actual != nil {
+			return labelValue{*d.actual}, nil
+		}
 		return d.labelValue, nil
 	case "default_runfiles":
 		return d.defaultRunfiles(), nil
