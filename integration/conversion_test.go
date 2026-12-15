@@ -14,6 +14,7 @@ import (
 
 var conversionProject = project{"double-conversion 3.3.0", "DOUBLE_CONVERSION_SRC", []string{"//:cctest"}, 24}
 var modernConversionProject = project{"double-conversion 3.3.0 + rules_cc 0.2.30", "DOUBLE_CONVERSION_9_SRC", []string{"//:cctest"}, 24}
+var ccVariantsProject = project{name: "native C++ variants", targets: []string{"//:bundle"}, count: 6}
 
 func TestModernConversion(t *testing.T) {
 	s := setup(t)
@@ -391,6 +392,42 @@ report = rule(implementation=_report, attrs={"deps":attr.label_list()})`,
 	})
 }
 
+// Inspect every variant but consume only the PIC archive and dynamic link.
+// The non-PIC objects and archive must stay deferred in optimized builds.
+func TestCCLibraryVariants(t *testing.T) {
+	s := setup(t)
+	files := map[string]string{
+		"WORKSPACE": "",
+		"BUILD": `load(":pack.bzl", "pack")
+pack(name="bundle", dep="//math_lib:sum")`,
+		"math_lib/BUILD":  `cc_library(name="sum", srcs=["sum.cc"], visibility=["//visibility:public"])`,
+		"math_lib/sum.cc": `int sum(int a, int b) { return a+b; }`,
+		"pack.bzl": `def _pack(ctx):
+    (item,) = ctx.attr.dep[CcInfo].linking_context.linker_inputs.to_list()
+    (lib,) = item.libraries
+    variants = [lib.static_library, lib.pic_static_library, lib.dynamic_library, lib.resolved_symlink_dynamic_library]
+    report = ctx.actions.declare_file("variants.json")
+    ctx.actions.write(report, json.encode([type(lib), [f.short_path if f else None for f in variants],
+                                           [f.short_path for f in lib.objects], [f.short_path for f in lib.pic_objects]]))
+    out = ctx.actions.declare_file("bundle.bin")
+    selected = [lib.pic_static_library, lib.dynamic_library]
+    ctx.actions.run_shell(inputs=selected, outputs=[out], use_default_shell_env=True,
+                          command="cat %s %s > %s" % (selected[0].path, selected[1].path, out.path))
+    return [DefaultInfo(files=depset([report, out]))]
+pack = rule(implementation=_pack, attrs={"dep":attr.label(providers=[CcInfo])})`,
+	}
+	p := ccVariantsProject
+	for _, mode := range []string{"fastbuild", "opt"} {
+		oracle, dir := t.TempDir(), t.TempDir()
+		writeWorkspace(t, oracle, files)
+		writeWorkspace(t, dir, files)
+		args := append([]string{"-c", mode}, p.targets...)
+		want := p.products(t, s.bazel(t, oracle, args...))
+		s.build(t, dir, t.TempDir(), args...)
+		compareProducts(t, want, p.products(t, filepath.Join(dir, "fazel-bin")))
+	}
+}
+
 func TestCCFeatures(t *testing.T) {
 	s := setup(t)
 	files := map[string]string{
@@ -401,8 +438,9 @@ flags(name="flags", features=["default_compile_flags", "treat_warnings_as_errors
 cc_library(name="init", srcs=["init.cc"], alwayslink=True, features=["default_compile_flags"],
            defines=["INIT_INTERNAL"], linkopts=["-lm"])
 link_only(name="forward", dep=":init")
+link_only(name="repacked", dep=":init", repack=True)
 cc_binary(name="archive", srcs=["main.cc"], deps=[":forward"])
-cc_binary(name="group", srcs=["main.cc"], deps=[":forward"], features=["supports_start_end_lib"])`,
+cc_binary(name="group", srcs=["main.cc"], deps=[":repacked"], features=["supports_start_end_lib"])`,
 		"flags.bzl": `CPP = Label("@bazel_tools//tools/cpp:toolchain_type")
 def _forward(ctx):
     link = ctx.attr.dep[CcInfo].linking_context
@@ -418,8 +456,10 @@ def _forward(ctx):
     if type(a) != "LinkerInput" or a == b or len(extra.to_list()) != 2:
         fail("incorrect linker flag identity")
     own = CcInfo(linking_context=cc_common.create_linking_context(linker_inputs=extra))
+    if ctx.attr.repack:
+        link = cc_common.create_linking_context(linker_inputs=link.linker_inputs)
     return [cc_common.merge_cc_infos(direct_cc_infos=[own], cc_infos=[CcInfo(linking_context=link)])]
-link_only = rule(implementation=_forward, attrs={"dep": attr.label(providers=[CcInfo])})
+link_only = rule(implementation=_forward, attrs={"dep": attr.label(providers=[CcInfo]), "repack": attr.bool()})
 def _impl(ctx):
     tc = ctx.toolchains[CPP]
     cc = getattr(tc, "cc", tc)

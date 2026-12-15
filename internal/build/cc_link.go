@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"path"
+	"strings"
 
 	"go.starlark.net/starlark"
 )
@@ -25,10 +26,27 @@ func ccSolibName(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, 
 	if err := starlark.UnpackPositionalArgs(fn.Name(), args, kwargs, 1, &name); err != nil {
 		return nil, err
 	}
+	return starlark.String(shortSolibName(name)), nil
+}
+
+func shortSolibName(name string) string {
 	if len(name) > 255 {
-		name = fmt.Sprintf("%x%s", sha256.Sum256([]byte(name)), path.Ext(name))
+		return fmt.Sprintf("%x%s", sha256.Sum256([]byte(name)), path.Ext(name))
 	}
-	return starlark.String(name), nil
+	return name
+}
+
+var solibEscaper = strings.NewReplacer("_", "_U", "/", "_S", "\\", "_B", ":", "_C", "@", "_A")
+
+// Bazel's SolibSymlinkAction embeds the library's root-relative path
+// and, for transitioned builds, the configuration suffix.
+func solibPath(binPrefix, library string) string {
+	prefix := "lib"
+	if _, transition, ok := strings.Cut(strings.TrimSuffix(binPrefix, "/bin/"), "ST-"); ok {
+		prefix += "ST-" + transition + "_"
+	}
+	name := prefix + solibEscaper.Replace(strings.TrimPrefix(library, binPrefix))
+	return binPrefix + "_solib_k8/" + shortSolibName(name)
 }
 
 func ccLinkSequence(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {

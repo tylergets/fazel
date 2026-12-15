@@ -227,10 +227,18 @@ type ccInfo struct {
 	alwayslink                        bool
 	features                          ccFeatures
 	archive                           string
+	variants                          *ccVariants
 	virtual                           map[string]string
 	headers, flags, objects, linkopts []string
 	srcHeaders, exportFlags           []string
 	deps                              []*ccInfo
+}
+
+// Native links use the primary archive and objects on ccInfo. Starlark
+// consumers can also select a PIC archive or a shared library explicitly.
+type ccVariants struct {
+	picArchive, shared, solib string
+	picObjects                []string
 }
 
 // Keep direct inputs on each library, even if it compiles its own sources.
@@ -417,9 +425,10 @@ func (a *analyzer) compile(l label, r *rule, srcs, hdrs, runtimeFiles []string, 
 			if err := archive(info.archive, info.objects); err != nil {
 				return target{}, err
 			}
-			// Optimized executables use non-PIC objects. Only compile a
-			// second variant if the standalone library is requested.
+			// Optimized executables use non-PIC objects. Compile the second
+			// variant only when an output that needs it is requested.
 			pic := *info
+			info.variants = &ccVariants{picArchive: info.archive, picObjects: info.objects}
 			if a.opts.Mode == "opt" {
 				pic.objects = nil
 				for i, src := range sources {
@@ -429,7 +438,9 @@ func (a *analyzer) compile(l label, r *rule, srcs, hdrs, runtimeFiles []string, 
 					}
 					pic.objects = append(pic.objects, build.Outputs[0])
 				}
-				if err := archive(base+".pic"+suffix, pic.objects); err != nil {
+				info.variants.picArchive = base + ".pic" + suffix
+				info.variants.picObjects = pic.objects
+				if err := archive(info.variants.picArchive, pic.objects); err != nil {
 					return target{}, err
 				}
 			}
@@ -437,6 +448,11 @@ func (a *analyzer) compile(l label, r *rule, srcs, hdrs, runtimeFiles []string, 
 				shared := base + ".so"
 				t.files = append(t.files, shared)
 				if err := a.deferAction(a.link(shared, &pic, true)); err != nil {
+					return target{}, err
+				}
+				info.variants.shared = shared
+				info.variants.solib = solibPath(binPrefix, shared)
+				if err := a.deferAction(action{Link: fileLink, Inputs: []string{shared}, Outputs: []string{info.variants.solib}}); err != nil {
 					return target{}, err
 				}
 			}

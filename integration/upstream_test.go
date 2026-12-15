@@ -375,7 +375,7 @@ func (p project) scanWithRepositories(t testing.TB, root, workspace, repositorie
 				// Compare the complete JAR containing those classes instead.
 				return fs.SkipDir
 			}
-			if entry.Name() == "_solib_k8" || entry.Name() == "_virtual_includes" {
+			if entry.Name() == "_solib_k8" && p.name != ccVariantsProject.name || entry.Name() == "_virtual_includes" {
 				return fs.SkipDir
 			}
 			if strings.HasSuffix(name, ".runfiles") {

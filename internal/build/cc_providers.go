@@ -2,7 +2,6 @@ package build
 
 import (
 	"fmt"
-	"strings"
 
 	"go.starlark.net/starlark"
 	"go.starlark.net/starlarkstruct"
@@ -13,6 +12,55 @@ var ccInfoProvider = &provider{key: "CcInfo"}
 var libraryToLink = &provider{key: "LibraryToLink"}
 var linkerInput = &provider{key: "LinkerInput"}
 var emptyCompilationContext = record("CompilationContext", nil)
+
+// Keep the selected objects with a LibraryToLink so a rule can rebuild a
+// linking context from its inputs without forcing static archive creation.
+type ccLibraryValue struct {
+	*starlarkstruct.Struct
+	selected *ccInfo
+}
+
+func (*ccLibraryValue) Type() string { return "LibraryToLink" }
+func (l *ccLibraryValue) CompareSameType(op syntax.Token, other starlark.Value, depth int) (bool, error) {
+	return l.Struct.CompareSameType(op, other.(*ccLibraryValue).Struct, depth)
+}
+
+func libraryValue(info *ccInfo, archive *ruleFile) *ccLibraryValue {
+	fields := starlark.StringDict{
+		"alwayslink": starlark.Bool(info.alwayslink), "static_library": starlark.None,
+		"pic_static_library": starlark.None, "objects": emptyTags, "pic_objects": emptyTags,
+		"dynamic_library": starlark.None, "resolved_symlink_dynamic_library": starlark.None,
+		"interface_library": starlark.None, "resolved_symlink_interface_library": starlark.None,
+	}
+	if archive != nil {
+		fields["static_library"] = archive
+	} else if v := info.variants; v != nil {
+		file := func(name string) *ruleFile {
+			rel, _ := relativeFile(name, "")
+			return &ruleFile{name: name, short: shortPath(rel), owner: info.owner}
+		}
+		objects := func(names []string) *starlark.List {
+			files := make(starlark.Tuple, len(names))
+			for i, name := range names {
+				files[i] = file(name)
+			}
+			return starlark.NewList(files)
+		}
+		if info.archive != v.picArchive {
+			fields["static_library"] = file(info.archive)
+			fields["objects"] = objects(info.objects)
+		}
+		fields["pic_static_library"] = file(v.picArchive)
+		fields["pic_objects"] = objects(v.picObjects)
+		if v.shared != "" {
+			fields["dynamic_library"] = file(v.solib)
+			fields["resolved_symlink_dynamic_library"] = file(v.shared)
+		}
+	}
+	value := starlarkstruct.FromStringDict(libraryToLink, fields)
+	value.Freeze()
+	return &ccLibraryValue{value, &ccInfo{archive: info.archive, objects: info.objects, alwayslink: info.alwayslink}}
+}
 
 func createLibraryToLink(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 	var actions *actionMethods
@@ -27,9 +75,7 @@ func createLibraryToLink(_ *starlark.Thread, fn *starlark.Builtin, args starlark
 	if config.toolchain != cc || archive.directory {
 		return nil, fmt.Errorf("expected a static library file and matching toolchain")
 	}
-	return starlarkstruct.FromStringDict(libraryToLink, starlark.StringDict{
-		"static_library": archive, "alwayslink": starlark.Bool(alwayslink),
-	}), nil
+	return libraryValue(&ccInfo{archive: archive.name, alwayslink: alwayslink}, archive), nil
 }
 
 // An owner can contribute multiple distinct inputs. Bazel gives each
@@ -145,25 +191,7 @@ func (c *ccInfo) linkerInputs() *fileSet {
 	if c.owner.name != "" {
 		libs := starlark.NewList(nil)
 		if c.archive != "" {
-			file := func(name string) *ruleFile {
-				rel, _ := relativeFile(name, "")
-				return &ruleFile{name: name, short: shortPath(rel), owner: c.owner}
-			}
-			fields := starlark.StringDict{
-				"alwayslink": starlark.Bool(c.alwayslink), "static_library": starlark.None,
-				"pic_static_library": starlark.None, "objects": emptyTags, "pic_objects": emptyTags,
-			}
-			prefix := ""
-			if len(c.objects) > 0 && strings.HasSuffix(c.objects[0], ".pic.o") {
-				prefix = "pic_"
-			}
-			objects := starlark.NewList(nil)
-			for _, obj := range c.objects {
-				objects.Append(file(obj))
-			}
-			fields[prefix+"objects"] = objects
-			fields[prefix+"static_library"] = file(c.archive)
-			libs.Append(starlarkstruct.FromStringDict(libraryToLink, fields))
+			libs.Append(libraryValue(c, nil))
 		}
 		inputs.direct = starlark.Tuple{newLinkerInput(labelValue{c.owner}, libs, c.linkopts)}
 	}
@@ -212,15 +240,11 @@ func newCcInfo(args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, er
 		result.linkopts = append(result.linkopts, item.flags...)
 		libraries, _ := item.Attr("libraries")
 		for lib := range libraries.(*starlark.List).Elements() {
-			fields := lib.(providerInstance)
-			file, _ := fields.Attr("static_library")
-			if file == starlark.None {
-				file, _ = fields.Attr("pic_static_library")
+			library, ok := lib.(*ccLibraryValue)
+			if !ok {
+				return nil, fmt.Errorf("expected LibraryToLink, got %s", lib.Type())
 			}
-			alwayslink, _ := fields.Attr("alwayslink")
-			result.deps = append(result.deps, &ccInfo{
-				archive: file.(*ruleFile).name, alwayslink: bool(alwayslink.Truth()),
-			})
+			result.deps = append(result.deps, library.selected)
 		}
 	}
 	return nativeCcInfo(result), nil

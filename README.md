@@ -122,6 +122,11 @@ action keys. Replacing just `ar` reuses the objects. In `dbg` mode the
 example's custom compile embeds the absolute execution directory in DWARF,
 so its object, archive and binary differ between Bazel and Fazel.
 
+`TestCCLibraryVariants` reads native `CcInfo` from Starlark and packages
+the PIC archive and shared library. In both `fastbuild` and `opt`, six
+products match Bazel 7, including the `_solib_k8` symlink. Inspecting the
+non-PIC objects and archive in `opt` doesn't cause them to be built.
+
 With `rules_cc` 0.2.30, Fazel runs the upstream Starlark feature selection
 and variable construction for `//examples/my_c_compile:foo`. `TestModernCC`
 compares the object, C++17 command line, platform labels and Make variables
