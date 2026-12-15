@@ -147,8 +147,8 @@ func TestModernCC(t *testing.T) {
 	s := setup(t)
 	t.Setenv("USE_BAZEL_VERSION", "9.3.3")
 	p := project{"rules_cc 0.2.30", "CC_API_9_SRC", []string{
-		"--repository_disable_download", "//examples/my_c_compile:foo", "//:compiler", "//:plain",
-	}, 3}
+		"--repository_disable_download", "//examples/my_c_compile:foo", "//:compiler", "//:plain", "//cc/private/rules_impl:catalog",
+	}, 4}
 	oracle := p.checkout(t)
 	args := bazel9Args(t.TempDir(), "build")
 	build := func(flags ...string) map[string]fingerprint {
@@ -163,6 +163,18 @@ func TestModernCC(t *testing.T) {
 		t.Fatalf("changed configuration: %+v", st)
 	}
 	compareProducts(t, want, p.products(t, filepath.Join(dir, "fazel-bin")))
+	for _, root := range []string{oracle, dir} {
+		editArchiveSource(t, filepath.Join(root, "cc/action_names.bzl"), `C_COMPILE_ACTION_NAME = "c-compile"`, `C_COMPILE_ACTION_NAME = "custom-compile"`)
+	}
+	changed := build(flags...)
+	const catalog = "cc/private/rules_impl/catalog.txt"
+	if changed[catalog] == want[catalog] {
+		t.Fatal("upstream action name edit did not change the catalog")
+	}
+	if st := s.build(t, dir, local, append(flags, p.targets...)...); st.Hit || st.Executed != 1 || st.Restored != 3 {
+		t.Fatalf("action name edit: %+v", st)
+	}
+	compareProducts(t, changed, p.products(t, filepath.Join(dir, "fazel-bin")))
 }
 
 func TestCCFeatures(t *testing.T) {

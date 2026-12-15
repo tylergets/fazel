@@ -26,6 +26,17 @@ const (
 
 var noneTransition = &transition{Struct: record("none_transition", nil)}
 
+// config.none() drops command-line settings, including the execution
+// configuration. All callers share one configured instance of each label.
+func (a *analyzer) noConfig() *analyzer {
+	if a.none == nil {
+		a.none = newAnalyzer(a.analysisState, Options{Mode: "fastbuild", Command: "build"})
+		a.none.prefix = "bazel-out/fastbuild-noconfig/bin/"
+		a.none.platform = map[label]label{}
+	}
+	return a.none
+}
+
 // Skylib defines analysis tests alongside ordinary toolchains. These
 // transitions belong to analysis tests only, never to a build action.
 func analysisTestTransition(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
@@ -133,6 +144,9 @@ func (a *analyzer) transitionKey(t *transition, key string) (string, error) {
 }
 
 func (a *analyzer) cpu() string {
+	if a == a.none {
+		return ""
+	}
 	if v, ok := starlark.AsString(a.settings[cpuOption]); ok {
 		return v
 	}
@@ -142,7 +156,7 @@ func (a *analyzer) cpu() string {
 // On Bazel 9 the Make variable reports the platform CPU, while --cpu
 // and the output directory still use the legacy k8 spelling.
 func (a *analyzer) targetCPU() string {
-	if strings.HasPrefix(a.bazelVersion, "9.") {
+	if a != a.none && strings.HasPrefix(a.bazelVersion, "9.") {
 		if a.platform != nil {
 			if value, ok := a.platform[cpuConstraint]; ok {
 				return value.name

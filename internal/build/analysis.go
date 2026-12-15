@@ -199,6 +199,7 @@ type analysisState struct {
 	treeFiles         map[string]*ruleFile // preserve the declaring owner through native filegroups
 	graph             graph
 	base              *analyzer
+	none              *analyzer
 	exec              *analyzer
 	hostExec          *analyzer
 	configs           map[string]*analyzer
@@ -614,7 +615,7 @@ func analyze(targets []string, store cache.Store, stats *Stats, opts Options) (g
 	if opts.Command == "run" && len(a.graph.Programs) != 1 {
 		return graph{}, fmt.Errorf("run requires one executable")
 	}
-	if a.exec != nil || len(a.configs) > 1 {
+	if a.exec != nil || a.none != nil || len(a.configs) > 1 {
 		a.graph.Sources = unique(a.graph.Sources)
 	}
 	a.graph.trimSDKInputs(requested)
@@ -761,14 +762,20 @@ func (a *analyzer) resolve(l label, from string) (target, error) {
 	// Apply a rule transition exactly once on the incoming edge. Its own
 	// implementation and all outgoing attributes see the resulting settings.
 	if r != nil && r.custom != nil && r.custom.cfg != nil {
-		if err := a.transitionLabels(l.pkg, r.custom, r.custom.incoming); err != nil {
-			return target{}, fmt.Errorf("%s: %w", l, err)
+		var cfg *analyzer
+		if r.custom.cfg == noneTransition {
+			cfg = a.noConfig()
+		} else {
+			if err := a.transitionLabels(l.pkg, r.custom, r.custom.incoming); err != nil {
+				return target{}, fmt.Errorf("%s: %w", l, err)
+			}
+			branches, err := a.transition(r.custom.cfg, r.custom.incoming, true)
+			if err != nil {
+				return target{}, fmt.Errorf("%s: %w", l, err)
+			}
+			cfg = branches[0].cfg
 		}
-		branches, err := a.transition(r.custom.cfg, r.custom.incoming, true)
-		if err != nil {
-			return target{}, fmt.Errorf("%s: %w", l, err)
-		}
-		if cfg := branches[0].cfg; cfg != a {
+		if cfg != a {
 			a = cfg
 			f, err = a.load(l.pkg)
 			if err != nil {

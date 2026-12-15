@@ -121,6 +121,10 @@ and variable construction for `//examples/my_c_compile:foo`. `TestModernCC`
 compares the object, C++17 command line, platform labels and Make variables
 with Bazel 9.3.3 in `fastbuild` and `opt`. The optimized build disables
 `random_seed`, enables `treat_warnings_as_errors` and adds a `--cxxopt`.
+The [action catalog](integration/cc9/cc/private/rules_impl) uses the
+upstream delegated implementation and `config.none()` rules to enumerate
+the full and filtered toolchain action sets. Changing one action name
+regenerates only the catalog.
 The newer `cc_binary` and `cc_library` implementations aren't supported yet.
 
 The [rules_cc benchmark](benchmarks/CCAPI_BENCHMARKS.md) runs the archive
@@ -297,7 +301,7 @@ link, human and machine diagnostics, exit codes and SARIF report. Disabling
 SC2086 in `.shellcheckrc` clears the warning and reuses the cached tool.
 
 Together with the Bazel 7 suite and `TestModernCC`, that covers **40 workloads
-and 3,656 products per cache state**.
+and 3,657 products per cache state**.
 
 `TestBuildifier` runs `//:format` with upstream `buildifier_prebuilt`
 10.3.0.1 and Buildifier 10.3.0, registered after Protobuf and `rules_python`
@@ -889,7 +893,7 @@ With this file in `docs/BUILD`, `fazel build //docs:manual` writes
 | Root and dependency `register_toolchains` labels, `:all` and recursive `...` patterns, toolchain type aliases, Linux x86-64 constraints, `ToolchainInfo` and `ctx.toolchains` | Cross-compilation |
 | `toolchains` with `TemplateVariableInfo` in genrules and C++ `copts`, `ctx.var` for `COMPILATION_MODE`, `TARGET_CPU`, `BINDIR` and `GENDIR` | Full Make variable expansion |
 | Computed private label and label-list defaults, `values` constraints for strings and integers, forward references in `select` | Configurable attributes as inputs to rule transitions |
-| Starlark rule and attribute transitions, named splits, `ctx.split_attr`, `ctx.build_setting_value`, `flag_values`, native `cpu`, `compilation_mode`, `platform_suffix`, `platforms` and `test_arg`, host settings and local host execution priority | Arbitrary execution platforms, command-line overrides for Starlark settings and transitions inside exec configurations |
+| Starlark rule and attribute transitions, `config.none()`, named splits, `ctx.split_attr`, `ctx.build_setting_value`, `flag_values`, native `cpu`, `compilation_mode`, `platform_suffix`, `platforms` and `test_arg`, host settings and local host execution priority | Arbitrary execution platforms, command-line overrides for Starlark settings and user-defined transitions inside exec configurations |
 | Custom `rule` implementations with label, label-keyed dictionary, output, string, string list, boolean and integer attributes, `allow_files` extension lists, `provider` fields and initializers, `DefaultInfo`, named output groups and transitive file, string or provider depsets (default, preorder and postorder) | Arbitrary depset elements and topological order |
 | Aspects with `attr_aspects`, configured `ctx.rule.attr` and `ctx.rule.files`, private attributes, toolchains, actions, Make and location expansion, `required_providers`, `provides`, `requires`, `required_aspect_providers` and dynamic `toolchains_aspects` on genrules; `config_common.FeatureFlagInfo` in `flag_values` | Public aspect parameters, `apply_to_generating_rules` and complete native rule attribute inspection |
 | Starlark `executable` and `test` rules, `ctx.outputs.executable`, `args`, `DefaultInfo`, `ctx.runfiles`, `merge`, `merge_all` and `ctx.expand_location` with explicit targets | Runfiles symlink maps and full test attributes |

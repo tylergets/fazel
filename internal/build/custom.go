@@ -375,12 +375,10 @@ func (p *loader) ruleFields(impl starlark.Callable, attrs *starlark.Dict) ([]rul
 			}
 		}
 		if tr, _ := attr.Attr("transition"); tr != nil {
-			if tr == noneTransition {
-				f.unsupported = "config.none() transition"
-			} else if tr.(*transition).impl == nil {
+			if tr != noneTransition && tr.(*transition).impl == nil {
 				f.unsupported = "analysis_test_transition outside an analysis test"
 			}
-			if f.kind == "label_keyed_string_dict" || f.kind == "string_keyed_label_dict" {
+			if tr != noneTransition && (f.kind == "label_keyed_string_dict" || f.kind == "string_keyed_label_dict") {
 				f.unsupported = "transition on " + f.kind
 			}
 			f.cfg = tr.(*transition)
@@ -490,7 +488,7 @@ func (p *loader) defineRule(thread *starlark.Thread, _ *starlark.Builtin, args s
 	}
 	// Language rule sets export toolchain helpers alongside rules with
 	// initializers, implicit outputs and extra execution groups.
-	if initializer != nil || groups != nil || outputs != nil || subrules != nil || cfg != nil && cfg.impl == nil {
+	if initializer != nil || groups != nil || outputs != nil || subrules != nil || cfg != nil && cfg != noneTransition && cfg.impl == nil {
 		return starlark.NewBuiltin(impl.Name(), p.unsupportedRule), nil
 	}
 	if attrs == nil {
@@ -614,7 +612,7 @@ func (p *loader) defineRule(thread *starlark.Thread, _ *starlark.Builtin, args s
 		if setting != nil && settingKind(c.setting) != setting.kind {
 			return nil, fmt.Errorf("build_setting_default must be a %s", setting.kind)
 		}
-		if cfg != nil {
+		if cfg != nil && cfg != noneTransition {
 			c.incoming = starlark.StringDict{"name": starlark.String(r.name)}
 			for i, f := range fields {
 				val := cmp.Or(values[i], f.def)
@@ -874,7 +872,7 @@ func (a *analyzer) configureContext(l label, r *rule, ctx *ruleContext) ([]label
 		c.values["name"] = starlark.String(l.name)
 	}
 	for _, in := range c.inputs {
-		if in.cfg != nil {
+		if in.cfg != nil && in.cfg != noneTransition {
 			raw = maps.Clone(c.values)
 			if err := a.transitionLabels(l.pkg, c, raw); err != nil {
 				return nil, err
@@ -903,7 +901,9 @@ func (a *analyzer) configureContext(l label, r *rule, ctx *ruleContext) ([]label
 			}
 			branches := []branch{{starlark.None, cfg}}
 			var byKey *starlark.Dict
-			if in.cfg != nil {
+			if in.cfg == noneTransition {
+				branches[0].cfg = a.noConfig()
+			} else if in.cfg != nil {
 				var err error
 				branches, err = a.transition(in.cfg, raw, false)
 				if err != nil {
@@ -1020,7 +1020,7 @@ func (a *analyzer) configureContext(l label, r *rule, ctx *ruleContext) ([]label
 					}
 				}
 				c.values[key] = dict
-			} else if in.kind == "label_list" || in.cfg != nil {
+			} else if in.kind == "label_list" || byKey != nil {
 				c.values[key] = starlark.NewList(deps)
 			} else if len(deps) == 1 {
 				c.values[key] = deps[0]
