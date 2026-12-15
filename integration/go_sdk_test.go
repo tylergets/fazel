@@ -191,7 +191,15 @@ func TestVitestGoGenerator(t *testing.T) {
 			}
 			return string(data)
 		}
-		module := read("MODULE.bazel") + "\n" + goGeneratorModule(t, dir) + gazelleModule + `
+		// Swift's extension declares swift-protobuf with a trailing slash
+		// in strip_prefix. Register its tools without fetching the unused SDKs.
+		module := read("MODULE.bazel") + `
+bazel_dep(name="rules_swift", version="3.1.2")
+swift = use_extension("@rules_swift//swift:extensions.bzl", "non_module_deps")
+use_repo(swift, "build_bazel_rules_swift_local_config")
+register_toolchains("@build_bazel_rules_swift_local_config//:all")
+register_toolchains("@rules_python//python/runtime_env_toolchains:all")
+` + goGeneratorModule(t, dir) + gazelleModule + `
 bazel_dep(name="llvm", version="0.8.27")
 glibc = use_extension("@llvm//runtimes/glibc/extension:glibc.bzl", "glibc")
 use_repo(glibc, "glibc")
@@ -202,9 +210,34 @@ register_toolchains("@glibc//:all")
 		}
 		writeWorkspace(t, dir, map[string]string{
 			"MODULE.bazel": module,
-			"BUILD":        strings.ReplaceAll(read("BUILD"), `data = [":lib",`, `data = [":schema", ":lib",`) + "\n" + schemaRule,
+			"BUILD":        strings.ReplaceAll(read("BUILD"), `data = [":lib",`, `data = [":schema", "//architect/processors/step_scene:data", ":lib",`) + "\n" + schemaRule,
 			"go.mod":       uuidMod,
 			"go.sum":       uuidSum,
+			// The first py_library forwards an empty linking context. The
+			// second merges that context with two CcInfo dependencies.
+			"architect/processors/step_scene/BUILD": `load("@rules_python//python:py_library.bzl", "py_library")
+load(":scene.bzl", "link", "scene")
+link(name="geometry")
+link(name="mesh")
+py_library(name="core", srcs=["core.py"])
+py_library(name="compile_step_scene", srcs=["compiler.py"], deps=[":core", ":geometry", ":mesh"])
+scene(name="data", dep=":compile_step_scene", visibility=["//:__pkg__"])`,
+			"architect/processors/step_scene/core.py":     "def load(): pass\n",
+			"architect/processors/step_scene/compiler.py": "import core\n",
+			"architect/processors/step_scene/scene.bzl": `load("@rules_cc//cc/common:cc_info.bzl", "CcInfo")
+load("@rules_cc//cc/common:cc_common.bzl", "cc_common")
+load("@rules_python//python:py_cc_link_params_info.bzl", "PyCcLinkParamsInfo")
+def _link(ctx):
+    item = cc_common.create_linker_input(owner=ctx.label)
+    linking = cc_common.create_linking_context(linker_inputs=depset([item], order="topological"))
+    return [CcInfo(linking_context=linking)]
+link = rule(implementation=_link)
+def _scene(ctx):
+    info = ctx.attr.dep[PyCcLinkParamsInfo].cc_info
+    out = ctx.actions.declare_file("scene.json")
+    ctx.actions.write(out, json.encode([x.owner.name for x in info.linking_context.linker_inputs.to_list()]))
+    return [DefaultInfo(files=depset([out]))]
+scene = rule(implementation=_scene, attrs={"dep":attr.label()})`,
 			"lib/goidc/BUILD.bazel": `load("@rules_go//go:def.bzl", "go_library")
 go_library(name="goidc", srcs=select({"@rules_go//go/platform:linux_amd64": ["goidc.go"]}), importpath="example.org/demo/lib/goidc",
     deps=["@com_github_google_uuid//:uuid"], visibility=["//visibility:public"])`,
@@ -234,7 +267,10 @@ go_test(name="api_test", srcs=["api_test.go"], embed=[":api"], shard_count=4)`,
 import "example.org/demo/lib/goidc"
 var Version = "3.1.0-" + goidc.ID + "-" + platform
 `,
-			"case0.test.js": `test("generated OpenAPI schema", () => expect(require("./schema.json")).toEqual({openapi:"3.1.0-00000000-0000-0000-0000-000000000000-linux/amd64"}));`,
+			"case0.test.js": `test("generated inputs", () => {
+    expect(require("./schema.json")).toEqual({openapi:"3.1.0-00000000-0000-0000-0000-000000000000-linux/amd64"});
+    expect(require("./architect/processors/step_scene/scene.json")).toEqual(["geometry", "mesh"]);
+});`,
 		})
 		return dir
 	}
@@ -246,7 +282,7 @@ var Version = "3.1.0-" + goidc.ID + "-" + platform
 	flags = append(flags, gazelleRepoFlags...)
 	run(t, ref, os.Getenv("BAZEL_9"), bazel9Args(t.TempDir(), "build", append(flags, p.targets...)...)...)
 	p.src = goGenerator.src
-	p.count += 402 // generated SDK source, pure-Go generator, schema and two additional libraries
+	p.count += 403 // scene metadata, generated SDK source, pure-Go generator, schema and two additional libraries
 	products := func(dir, tool string) map[string]fingerprint {
 		t.Helper()
 		files := p.products(t, filepath.Join(dir, tool+"-bin"))
@@ -281,7 +317,7 @@ var Version = "3.1.0-" + goidc.ID + "-" + platform
 		if version != "" {
 			compareProducts(t, want, products(dir, "fazel"))
 			// Prime the separate build graph with the test's action results.
-			if st := s.build(t, dir, local, targets...); st.Executed != 0 || st.Restored != 162 {
+			if st := s.build(t, dir, local, targets...); st.Executed != 0 || st.Restored != 163 {
 				t.Fatalf("build after test: %+v", st)
 			}
 			t.Run("fresh worker without Go SDK", func(t *testing.T) {
@@ -290,7 +326,7 @@ var Version = "3.1.0-" + goidc.ID + "-" + platform
 				omitDistFiles(t, "go1.27.4.linux-amd64.tar.gz", "")
 				fresh := checkout(true)
 				st := s.build(t, fresh, t.TempDir(), append([]string{"--remote-cache=" + remote.URL}, targets...)...)
-				if !st.Hit || st.Evaluations != 0 || st.Executed != 0 || st.Restored != 162 {
+				if !st.Hit || st.Evaluations != 0 || st.Executed != 0 || st.Restored != 163 {
 					t.Fatalf("fresh worker: %+v", st)
 				}
 				compareProducts(t, want, products(fresh, "fazel"))
@@ -329,7 +365,7 @@ require = rule(implementation=_probe, attrs={"dep":attr.label()}, toolchains=[cc
 			t.Fatalf("expected mandatory LLVM diagnostic: %v %s", err, log)
 		}
 	}
-	t.Logf("eight Vitest cases passed in both modes; %d pure-Go and JS products matched Bazel 9", len(want))
+	t.Logf("eight Vitest cases passed in both modes; %d products matched Bazel 9", len(want))
 }
 
 func editGoAPI(t testing.TB, dir string) {

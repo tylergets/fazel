@@ -306,8 +306,11 @@ a Nix-pinned Go module proxy, checks `go.sum` and generates the BUILD file
 used by `//lib/goidc:goidc`. Its `REPO.bazel` metadata puts the module
 version in the linked generator. `//ionic/api/ionclient:ion_sdk_gen` uses
 upstream `go_context` to put the target OS and architecture in the schema.
-All 1,222 products matched Bazel 9, including the executable.
-A fresh HTTP worker restored all 162 actions
+The same build registers `rules_swift` 3.1.2 toolchains. Vitest also checks
+the ordered C++ linker inputs forwarded by two `rules_python` 2.5.2
+libraries through `PyCcLinkParamsInfo`.
+All 1,223 products matched Bazel 9, including the executable.
+A fresh HTTP worker restored all 163 actions
 without the Go SDK archive or any BUILD evaluations.
 
 With private Go caches, a BUILD edit used to rebuild Gazelle and fetch
