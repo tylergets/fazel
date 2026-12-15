@@ -3,6 +3,7 @@ package build
 import (
 	"fmt"
 	"maps"
+	"path"
 	"regexp"
 	"slices"
 	"strings"
@@ -154,7 +155,7 @@ func (c *ruleContext) Attr(name string) (starlark.Value, error) {
 	case "runfiles":
 		return starlark.NewBuiltin(name, c.makeRunfiles), nil
 	case "expand_location":
-		return starlark.NewBuiltin(name, c.actions.expandLocation), nil
+		return starlark.NewBuiltin(name, c.expandLocation), nil
 	case "workspace_name":
 		ws, err := c.actions.analyzer.graph.workspace()
 		return starlark.String(ws), err
@@ -166,6 +167,7 @@ func (c *ruleContext) Attr(name string) (starlark.Value, error) {
 // accesses ctx.outputs.executable. Other rules can choose their own name.
 type ruleOutputs struct {
 	*starlarkstruct.Struct
+	names   stringList
 	actions *ruleActions
 	legacy  *ruleFile
 }
@@ -359,34 +361,37 @@ func (s *ruleActions) expandMakeVariables(_ *starlark.Thread, fn *starlark.Built
 	return starlark.String(result), err
 }
 
-func (s *ruleActions) expandLocation(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+func (c *ruleContext) expandLocation(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 	var input string
 	var targets *starlark.List
 	if err := starlark.UnpackArgs("expand_location", args, kwargs, "input", &input, "targets?", &targets); err != nil {
 		return nil, err
 	}
+	match := locationPattern.FindStringIndex(input)
+	if match == nil {
+		return starlark.String(input), nil
+	}
+	s := c.actions
 	locations := make(map[label][]string)
+	// Output labels belong to the rule, even when the caller supplies
+	// targets. Dynamic declarations and aspect outputs have no BUILD label.
+	if c.outputs != nil {
+		for _, name := range c.outputs.names {
+			locations[label{s.owner.pkg, name}] = []string{s.analyzer.binPrefix() + path.Join(s.owner.pkg, name)}
+		}
+	}
 	if targets != nil {
 		for item := range targets.Elements() {
 			dep, ok := item.(*dependency)
 			if !ok {
 				return nil, fmt.Errorf("expected Target in expand_location")
 			}
-			var files []string
-			for _, file := range dep.files.flatten() {
-				files = append(files, file.(*ruleFile).name)
-			}
-			locations[dep.label] = files
+			locations[dep.label] = dep.files.appendNames(nil)
 		}
 	}
 	// Only expand location expressions; ordinary shell dollars stay literal.
 	var result strings.Builder
-	for {
-		match := locationPattern.FindStringIndex(input)
-		if match == nil {
-			result.WriteString(input)
-			return starlark.String(result.String()), nil
-		}
+	for ; match != nil; match = locationPattern.FindStringIndex(input) {
 		result.WriteString(input[:match[0]])
 		value, err := s.analyzer.expand(input[match[0]:match[1]], s.owner.pkg, nil, nil, locations, nil)
 		if err != nil {
@@ -395,4 +400,6 @@ func (s *ruleActions) expandLocation(_ *starlark.Thread, _ *starlark.Builtin, ar
 		result.WriteString(value)
 		input = input[match[1]:]
 	}
+	result.WriteString(input)
+	return starlark.String(result.String()), nil
 }

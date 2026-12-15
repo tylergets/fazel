@@ -197,9 +197,11 @@ for the output directory and passes a JavaScript launcher with its runfiles
 to `spawn_binary`. `bazel_lib`'s `output_files` selects the generated
 declaration from a `js_library` by checking and indexing its `types`
 output group. Its `platform_transition_filegroup` also selects the worker
-runtime for `//architect/composer/concept_sdk:file_runtime_build`. The test
-compares 826 products with Bazel 9, including the transitioned directory.
-A fresh HTTP worker restores 156 actions. Editing the generator input
+runtime for `//architect/composer/concept_sdk:file_runtime_build`. A second
+`js_run_binary` expands `$(execpath :file_runtime_script_dist/file_runtime.js)`
+from its own `outs` and Vitest loads the generated module. The test compares
+829 products with Bazel 9, including the transitioned directory.
+A fresh HTTP worker restores 159 actions. Editing the generator input
 reruns only its copy and the generator.
 
 `TestPatchedVite` also loads `@npm//:vite/package_json.bzl` and patches
@@ -896,7 +898,7 @@ With this file in `docs/BUILD`, `fazel build //docs:manual` writes
 | Starlark rule and attribute transitions, `config.none()`, named splits, `ctx.split_attr`, `ctx.build_setting_value`, `flag_values`, native `cpu`, `compilation_mode`, `platform_suffix`, `platforms` and `test_arg`, host settings and local host execution priority | Arbitrary execution platforms, command-line overrides for Starlark settings and user-defined transitions inside exec configurations |
 | Custom `rule` implementations with label, label-keyed dictionary, output, string, string list, boolean and integer attributes, `allow_files` extension lists, `provider` fields and initializers, `DefaultInfo`, named output groups and transitive file, string or provider depsets (default, preorder and postorder) | Arbitrary depset elements and topological order |
 | Aspects with `attr_aspects`, configured `ctx.rule.attr` and `ctx.rule.files`, private attributes, toolchains, actions, Make and location expansion, `required_providers`, `provides`, `requires`, `required_aspect_providers` and dynamic `toolchains_aspects` on genrules; `config_common.FeatureFlagInfo` in `flag_values` | Public aspect parameters, `apply_to_generating_rules` and complete native rule attribute inspection |
-| Starlark `executable` and `test` rules, `ctx.outputs.executable`, `args`, `DefaultInfo`, `ctx.runfiles`, `merge`, `merge_all` and `ctx.expand_location` with explicit targets | Runfiles symlink maps and full test attributes |
+| Starlark `executable` and `test` rules, `ctx.outputs.executable`, `args`, `DefaultInfo`, `ctx.runfiles`, `merge`, `merge_all` and `ctx.expand_location` with explicit targets and predeclared outputs | Runfiles symlink maps and full test attributes |
 | `ctx.bin_dir.path`, `ctx.configuration.default_shell_env`, `ctx.actions.write`, `expand_template`, `declare_file`, `run_shell`, `run`, `FilesToRunProvider` tools and rule or aspect `_validation` outputs | Resource-aware scheduling and full action APIs |
 | `Args.use_param_file`, `set_param_file_format` and `ctx.actions.write` with `Args`, including generated directory inputs | Custom `--min_param_file_size` and persistent workers |
 | `Args.add`, `add_all` and `add_joined` with labels, scalar values, formatting, deduplication, automatic tree expansion, `map_each` with analysis-time closures and `DirectoryExpander.expand` | Closures and complex captured globals in tree callbacks |

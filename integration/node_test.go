@@ -32,6 +32,7 @@ func TestJSRunBinary(t *testing.T) {
 			"MODULE.bazel": string(module) + "\nbazel_dep(name = \"platforms\", version = \"1.1.0\")\n",
 			"BUILD":        strings.ReplaceAll(string(build), `data = [":lib",`, `data = ["//architect/datum:main_types", "//architect/composer/concept_sdk:file_runtime", ":lib",`),
 			"architect/composer/concept_sdk/BUILD": `load("@libtools//lib:transitions.bzl", "platform_transition_filegroup")
+load("@aspect_rules_js//js:defs.bzl", "js_binary", "js_run_binary")
 constraint_setting(name = "environment")
 constraint_value(name = "worker", constraint_setting = ":environment")
 platform(name = "runtime", constraint_values = ["@platforms//os:linux", "@platforms//cpu:x86_64", ":worker"])
@@ -44,8 +45,18 @@ genrule(
     }),
 )
 platform_transition_filegroup(name = "file_runtime_build", target_platform = ":runtime", srcs = [":generate"])
-genrule(name = "file_runtime", srcs = [":file_runtime_build"], outs = ["runtime.txt"],
-        cmd = "cat $< > $@", visibility = ["//visibility:public"])`,
+js_binary(name = "bundle", entry_point = "bundle.mjs")
+js_run_binary(
+    name = "file_runtime",
+    tool = ":bundle",
+    srcs = [":file_runtime_build"],
+    outs = ["file_runtime_script_dist/file_runtime.js"],
+    args = ["$(execpath :file_runtime_build)", "$(execpath :file_runtime_script_dist/file_runtime.js)"],
+    visibility = ["//visibility:public"],
+)`,
+			"architect/composer/concept_sdk/bundle.mjs": `import {readFileSync, writeFileSync} from "node:fs";
+const [src, out] = process.argv.slice(2).map(p => process.env.JS_BINARY__EXECROOT + "/" + p);
+writeFileSync(out, "module.exports = " + JSON.stringify(readFileSync(src, "utf8").trim()) + ";\n");`,
 			"architect/datum/BUILD": `load("@aspect_rules_js//js:defs.bzl", "js_binary", "js_library", "js_run_binary")
 load("@libtools//lib:output_files.bzl", "output_files")
 js_binary(name = "generator", entry_point = "generate.mjs")
@@ -71,8 +82,8 @@ writeFileSync(process.env.JS_BINARY__EXECROOT + "/" + out,
     "export type " + readFileSync(src, "utf8").trim() + " = string;\n");`,
 			"case0.test.js": `test("declaration", () => expect(require("node:fs").readFileSync(
     "architect/datum/main.d.ts", "utf8")).toBe("export type Datum = string;\n"));
-test("runtime", () => expect(require("node:fs").readFileSync(
-    "architect/composer/concept_sdk/runtime.txt", "utf8")).toMatch(/^worker bazel-out\/k8-fastbuild-ST-/));`,
+test("runtime", () => expect(require("./architect/composer/concept_sdk/file_runtime_script_dist/file_runtime.js"))
+    .toMatch(/^worker bazel-out\/k8-fastbuild-ST-/));`,
 		})
 		return dir
 	}

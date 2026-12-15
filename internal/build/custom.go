@@ -1054,7 +1054,7 @@ func (a *analyzer) configureContext(l label, r *rule, ctx *ruleContext) ([]label
 	ctx.attr, ctx.file, ctx.executable = record("attr", c.values), record("file", inputs), record("executable", executables)
 	if ctx.rule == nil {
 		outputs.Freeze()
-		ctx.outputs = &ruleOutputs{Struct: record("outputs", outputs)}
+		ctx.outputs = &ruleOutputs{Struct: record("outputs", outputs), names: r.outs}
 		if r.executable {
 			ctx.outputs.actions = actions
 		}
