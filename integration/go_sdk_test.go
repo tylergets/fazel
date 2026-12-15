@@ -198,7 +198,7 @@ register_toolchains("@glibc//:all")
 			"go.mod":       uuidMod,
 			"go.sum":       uuidSum,
 			"lib/goidc/BUILD.bazel": `load("@rules_go//go:def.bzl", "go_library")
-go_library(name="goidc", srcs=["goidc.go"], importpath="example.org/demo/lib/goidc",
+go_library(name="goidc", srcs=select({"@rules_go//go/platform:linux_amd64": ["goidc.go"]}), importpath="example.org/demo/lib/goidc",
     deps=["@com_github_google_uuid//:uuid"], visibility=["//visibility:public"])`,
 			"lib/goidc/goidc.go": `package goidc
 import "github.com/google/uuid"

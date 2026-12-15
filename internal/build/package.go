@@ -186,6 +186,7 @@ type configCondition struct {
 	match, resolved bool
 	err             error
 	flags           []flagMatch
+	constraints     labelList
 	options         []string
 }
 
@@ -1040,6 +1041,25 @@ func (p *loader) condition(l label) (bool, error) {
 	return p.matchCondition(l, false)
 }
 
+// The labels in config_setting and target_compatible_with can point to
+// aliases (rules_go's //go/toolchain:amd64 forwards to @platforms//cpu:x86_64).
+// Resolve them in the declaring package, only when the condition is used.
+func (p *loader) matchConstraints(values []string) (bool, error) {
+	for _, text := range values {
+		if p.a.targetMatches(p.pkg, text) {
+			continue
+		}
+		l, err := p.a.parseLabelMode(p.pkg, text, true)
+		if err != nil {
+			return false, err
+		}
+		if match, err := p.matchCondition(l, true); err != nil || !match {
+			return false, err
+		}
+	}
+	return true, nil
+}
+
 func (p *loader) matchCondition(l label, constraintOnly bool) (bool, error) {
 	var seen map[label]bool
 	for {
@@ -1089,8 +1109,17 @@ func (p *loader) matchCondition(l label, constraintOnly bool) (bool, error) {
 			// A toolchain package may load conditions that in turn refer
 			// to its flags. Look up defaults only for consumed conditions,
 			// in the package that declared the config_setting.
-			if len(condition.flags) != 0 && condition.match && !condition.resolved {
-				owner := loader{a: p.a, pkg: l.pkg, rules: rules, configured: p.configured}
+			if (len(condition.flags) != 0 || len(condition.constraints) != 0) && condition.match && !condition.resolved {
+				owner := loader{a: p.a, pkg: l.pkg, rules: rules, conditions: conditions, configured: p.configured}
+				match, err := owner.matchConstraints(condition.constraints)
+				if err != nil {
+					return false, fmt.Errorf("%s: %w", l, err)
+				}
+				if !match {
+					condition.match = false
+					conditions[l.name] = condition
+					return false, nil
+				}
 				for _, flag := range condition.flags {
 					v, err := owner.flagValue(flag)
 					if err != nil {
@@ -1269,7 +1298,8 @@ func (p *loader) builtin(thread *starlark.Thread, fn *starlark.Builtin, args sta
 	case "config_setting":
 		var name, deprecation string
 		var values, flags, defines *starlark.Dict
-		var constraints, visibility, tags stringList
+		var constraints, visibility labelList
+		var tags stringList
 		if err := unpack("name", &name, "values?", &values, "constraint_values?", &constraints, "flag_values?", &flags, "define_values?", &defines, "visibility?", &visibility, "tags?", &tags, "deprecation?", &deprecation); err != nil {
 			return nil, err
 		}
@@ -1328,8 +1358,7 @@ func (p *loader) builtin(thread *starlark.Thread, fn *starlark.Builtin, args sta
 				}
 			}
 		}
-		match = match && p.a.targetCompatible(p.pkg, constraints)
-		p.conditions[name] = configCondition{match: match, flags: tests, options: options}
+		p.conditions[name] = configCondition{match: match, flags: tests, constraints: constraints, options: options}
 	case "select":
 		var choices *starlark.Dict
 		var msg string

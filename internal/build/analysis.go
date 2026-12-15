@@ -567,7 +567,7 @@ func analyze(targets []string, store cache.Store, stats *Stats, opts Options) (g
 	if err != nil {
 		return graph{}, err
 	}
-	keyParts := []string{"graph-v114", runtime.GOOS, runtime.GOARCH, version, opts.Mode, opts.Command, os.Getenv("FAZEL_SCRIPT_SHELL"), ignoreDigest}
+	keyParts := []string{"graph-v115", runtime.GOOS, runtime.GOARCH, version, opts.Mode, opts.Command, os.Getenv("FAZEL_SCRIPT_SHELL"), ignoreDigest}
 	// Worktrees often build identical labels with different SDK versions.
 	// Keep their analysis records side by side rather than overwriting the
 	// last graph whenever a checkout changes the root module.
@@ -954,21 +954,12 @@ func (a *analyzer) resolveRule(l label, r *rule) (target, error) {
 	if r.kind != "toolchain" && len(r.targetConstraints) != 0 {
 		f := a.files[l.pkg]
 		p := loader{a: a, pkg: l.pkg, conditions: f.conditions, rules: f.rules, configured: true}
-		for _, text := range r.targetConstraints {
-			if a.targetMatches(l.pkg, text) {
-				continue
-			}
-			value, err := a.parseLabelMode(l.pkg, text, true)
-			if err != nil {
-				return target{}, err
-			}
-			match, err := p.matchCondition(value, true)
-			if err != nil {
-				return target{}, err
-			}
-			if !match {
-				return target{}, fmt.Errorf("incompatible target constraints %v", r.targetConstraints)
-			}
+		match, err := p.matchConstraints(r.targetConstraints)
+		if err != nil {
+			return target{}, err
+		}
+		if !match {
+			return target{}, fmt.Errorf("incompatible target constraints %v", r.targetConstraints)
 		}
 	}
 	if r.custom != nil {
