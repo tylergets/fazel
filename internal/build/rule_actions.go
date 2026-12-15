@@ -250,13 +250,22 @@ func (s *ruleActions) declareFile(_ *starlark.Thread, fn *starlark.Builtin, args
 }
 
 func (s *ruleActions) register(act *action, outputs starlark.Iterable, progress string) error {
+	var previous *action
 	for value := range starlark.Elements(outputs) {
 		f, ok := value.(*ruleFile)
 		if !ok {
 			return fmt.Errorf("expected File output")
 		}
-		if out := s.outputs[f.name]; out.file != f || out.producer != nil {
-			return fmt.Errorf("undeclared or duplicate output %s", f)
+		out := s.outputs[f.name]
+		if out.file != f {
+			return fmt.Errorf("undeclared output %s", f)
+		}
+		if len(act.Outputs) == 0 {
+			previous = out.producer
+		} else if out.producer == act {
+			continue // repeated entry in this action's output list
+		} else if out.producer != previous {
+			return fmt.Errorf("conflicting output %s", f)
 		}
 		if f.symlink != (act.LinkTarget != "") {
 			return fmt.Errorf("expected a symlink action for %s", f)
@@ -268,14 +277,27 @@ func (s *ruleActions) register(act *action, outputs starlark.Iterable, progress 
 			act.Trees = append(act.Trees, f.name)
 		}
 		act.Outputs = append(act.Outputs, f.name)
-		s.outputs[f.name] = declaredOutput{f, act}
+		if previous == nil {
+			s.outputs[f.name] = declaredOutput{f, act}
+		}
 	}
 	if len(act.Outputs) == 0 {
 		return fmt.Errorf("action requires at least one output")
 	}
+	if previous != nil {
+		act.Outputs, act.Trees = unique(act.Outputs), unique(act.Trees)
+	}
 	if len(act.Outputs) == 1 && len(act.Trees) == 1 {
 		// Preserve existing single-tree action keys and direct cache reads.
 		act.Directory, act.Trees = true, nil
+	}
+	// A single rule can copy the same source both as an asset and as data.
+	// Compare only after collecting all outputs, including tree types.
+	if previous != nil {
+		if !previous.shareableWith(act) {
+			return fmt.Errorf("conflicting output %s", act.Outputs[0])
+		}
+		return nil
 	}
 	if progress != "" {
 		s.analyzer.graph.actionMessage(s.owner, act, progress)
@@ -334,7 +356,8 @@ func sequence(value starlark.Value) (starlark.Iterable, error) {
 func (s *ruleActions) runShell(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 	var outputs, arguments *starlark.List
 	var inputs, tools starlark.Value = starlark.Tuple{}, starlark.Tuple{}
-	var command, progress, mnemonic, group string
+	var command, progress, group string
+	mnemonic := "Action"
 	var toolchain labelText
 	var useEnv bool
 	var requirements *starlark.Dict
@@ -356,7 +379,7 @@ func (s *ruleActions) runShell(_ *starlark.Thread, _ *starlark.Builtin, args sta
 	}
 	// Unlike genrule, run_shell uses plain bash -c. When passing arguments
 	// the empty $0 keeps the first argument at $1.
-	act := action{Inputs: names, Args: []string{"bash", "-c", command}}
+	act := action{Inputs: names, Args: []string{"bash", "-c", command}, mnemonic: mnemonic, shellEnv: useEnv}
 	if err := act.requirements(requirements); err != nil {
 		return nil, err
 	}
@@ -434,13 +457,13 @@ func (s *ruleActions) run(_ *starlark.Thread, _ *starlark.Builtin, args starlark
 	var inputs, tools starlark.Value = starlark.Tuple{}, starlark.Tuple{}
 	var outputs, arguments *starlark.List
 	var env, requirements *starlark.Dict
-	var progress, mnemonic, group string
+	var progress, group string
 	var toolchain labelText
 	var unusedInputs *ruleFile
 	var resourceSet starlark.Callable
-	act := action{Run: new(runAction)}
+	act := action{Run: new(runAction), mnemonic: "Action"}
 	if err := starlark.UnpackArgs("run", args, kwargs, "outputs", &outputs, "executable", &executable,
-		"inputs?", &inputs, "tools?", &tools, "arguments?", &arguments, "mnemonic??", &mnemonic,
+		"inputs?", &inputs, "tools?", &tools, "arguments?", &arguments, "mnemonic??", &act.mnemonic,
 		"progress_message??", &progress, "use_default_shell_env?", &act.Run.DefaultEnv, "env??", &env,
 		"execution_requirements??", &requirements, "toolchain??", &toolchain, "resource_set??", &resourceSet,
 		"unused_inputs_list??", &unusedInputs, "exec_group??", &group); err != nil {
@@ -512,7 +535,7 @@ func (s *ruleActions) addTool(act *action, item starlark.Value) (string, error) 
 		executable, _ := tool.Attr("executable")
 		f, _ = executable.(*ruleFile)
 		if r := tool.runtime; r != nil {
-			files = runfileManifest{Files: r.native, Roots: r.roots}
+			files = r.manifest
 		}
 	}
 	if f == nil || !s.available(f) {

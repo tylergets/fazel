@@ -885,6 +885,7 @@ func (r *rule) bindAttr(p *loader, f *ruleField, supplied starlark.Value) error 
 }
 
 type textAction struct {
+	executable    bool        // requested mode distinguishes producers during analysis
 	Content       string      `json:",omitempty"`
 	Substitutions [][2]string `json:",omitempty"`
 	Args          *argChunk   `json:",omitempty"`
@@ -1196,7 +1197,7 @@ func (a *analyzer) resolveCustom(l label, r *rule) (target, error) {
 		return target{}, err
 	}
 	if r.executable && t.defaultSet != nil {
-		t.runfiles = runfilePaths(t.defaultSet.files.appendNames(nil), a.binPrefix())
+		t.runfiles, t.shadowed = runfilePaths(t.defaultSet.files.appendNames(nil), a.binPrefix())
 		t.roots = t.defaultSet.roots
 	}
 	if len(r.args) > 0 {
@@ -1214,6 +1215,14 @@ func (a *analyzer) resolveCustom(l label, r *rule) (target, error) {
 	return t, nil
 }
 
+// Action sharing requires the same mnemonic, inputs, complete output list
+// and execution details. Materializing the first producer doesn't change it.
+func (prev *action) shareableWith(next *action) bool {
+	other := *prev
+	other.emitted = next.emitted
+	return reflect.DeepEqual(&other, next)
+}
+
 // Rule and aspect outputs are both deferred until a consumer requests them.
 func (s *ruleActions) finish() error {
 	a := s.analyzer
@@ -1226,11 +1235,7 @@ func (s *ruleActions) finish() error {
 			a.producers = make(map[string]*action)
 		}
 		if prev := a.producers[name]; prev != nil {
-			// Multiple rules may copy the same source into the output tree.
-			// Share only identical actions, including all inputs and outputs.
-			other := *prev
-			other.emitted = false
-			if !reflect.DeepEqual(&other, producer) {
+			if !prev.shareableWith(producer) {
 				return fmt.Errorf("conflicting output %s", name)
 			}
 			continue
@@ -1248,7 +1253,6 @@ func (s *ruleActions) finish() error {
 
 func (s *ruleActions) text(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 	var output, template *ruleFile
-	var executable bool
 	var substitutions *starlark.Dict
 	act := action{Text: new(textAction)}
 	var content starlark.Value
@@ -1258,7 +1262,7 @@ func (s *ruleActions) text(_ *starlark.Thread, fn *starlark.Builtin, args starla
 	} else {
 		params = append(params, "template", &template, "output", &output, "substitutions", &substitutions)
 	}
-	params = append(params, "is_executable?", &executable)
+	params = append(params, "is_executable?", &act.Text.executable)
 	if err := starlark.UnpackArgs(fn.Name(), args, kwargs, params...); err != nil {
 		return nil, err
 	}

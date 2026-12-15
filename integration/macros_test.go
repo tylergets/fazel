@@ -183,6 +183,57 @@ Path(out).write_text(repr([os.getenv("PATH"), os.environ["NOTE"], mapped, litera
 	}
 }
 
+// Overlapping producers are shareable only when the entire action matches.
+func TestSharedActions(t *testing.T) {
+	s := setup(t)
+	dir, cache := t.TempDir(), t.TempDir()
+	writeWorkspace(t, dir, map[string]string{
+		"WORKSPACE": "",
+		"BUILD": `load(":outputs.bzl", "outputs")
+outputs(name = "shared")
+outputs(name = "partial")
+outputs(name = "inputs")
+outputs(name = "command")
+outputs(name = "environment")
+outputs(name = "mode")
+outputs(name = "mnemonic")`,
+		"input": "extra",
+		"outputs.bzl": `def _outputs(ctx):
+    case = ctx.label.name
+    a = ctx.actions.declare_file(case + ".out")
+    if case == "mode":
+        ctx.actions.write(a, "script")
+        ctx.actions.write(a, "script", is_executable = True)
+        return [DefaultInfo(files = depset([a]))]
+    b = ctx.actions.declare_file(case + ".extra")
+    command = ": > " + a.path + "; : > " + b.path
+    ctx.actions.run_shell(outputs = [a, b], command = command, mnemonic = "Create")
+    ctx.actions.run_shell(
+        outputs = [a] if case == "partial" else [a, b, b],
+        inputs = [ctx.file.src] if case == "inputs" else [],
+        use_default_shell_env = case == "environment",
+        command = command + " && true" if case == "command" else command,
+        mnemonic = "Other" if case == "mnemonic" else "Create",
+        progress_message = "Second registration",
+    )
+    return [DefaultInfo(files = depset([a, b]))]
+
+outputs = rule(implementation = _outputs, attrs = {
+    "src": attr.label(default = "input", allow_single_file = True),
+})`,
+	})
+	if st := s.build(t, dir, cache, "//:shared"); st.Executed != 1 || st.Restored != 0 {
+		t.Fatalf("expected a single producer: %+v", st)
+	}
+	for _, name := range []string{"partial", "inputs", "command", "mnemonic", "environment", "mode"} {
+		cmd := exec.CommandContext(t.Context(), s.binary, "build", "--cache-dir="+cache, "//:"+name)
+		cmd.Dir = dir
+		if log, err := cmd.CombinedOutput(); err == nil || !strings.Contains(string(log), "conflicting output bazel-out/k8-fastbuild/bin/"+name+".out") {
+			t.Fatalf("%s: expected conflicting output: %v %s", name, err, log)
+		}
+	}
+}
+
 // Record the command line as well as the bytes read from each response
 // file. Bazel can leave the private .params files in its output directory.
 func TestParamFiles(t *testing.T) {

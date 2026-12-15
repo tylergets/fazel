@@ -152,9 +152,28 @@ func TestTypeScriptDeclarations(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		first, err := os.ReadFile(filepath.Join(dir, "case0.test.js"))
+		if err != nil {
+			t.Fatal(err)
+		}
 		const config = `{"compilerOptions":{"target":"ES2022","module":"CommonJS","strict":true,"declaration":true,"emitDeclarationOnly":true,"isolatedDeclarations":true}}`
 		writeWorkspace(t, dir, map[string]string{
-			"BUILD": strings.ReplaceAll(string(root), `data = [":compile",`, `data = ["//architect/datum:main_types", "//architect/composer/concept_sdk:prepare", ":compile",`),
+			"BUILD": strings.ReplaceAll(string(root), `data = [":compile",`, `data = ["//architect/server/composer:main_types", "//architect/server/composer:main", "//architect/datum:main_types", "//architect/composer/concept_sdk:prepare", ":compile",`),
+			// rules_ts copies assets for bundlers and rules_js copies runtime
+			// data. Both register the same action for the worker entry point.
+			"architect/server/composer/BUILD": `load("@aspect_rules_ts//ts:defs.bzl", "ts_project")
+ts_project(name = "main", srcs = ["main.ts"], tsconfig = "tsconfig.json",
+    declaration = True, emit_declaration_only = True, isolated_typecheck = True,
+    assets = ["clash_worker_entry.mjs"], data = ["clash_worker_entry.mjs"],
+    visibility = ["//visibility:public"])`,
+			"architect/server/composer/tsconfig.json":          config,
+			"architect/server/composer/main.ts":                "export const worker: string = 'clash_worker_entry.mjs';\n",
+			"architect/server/composer/clash_worker_entry.mjs": "export const ready = true;\n",
+			"case0.test.js": string(first) + `
+test("worker entry", async () => {
+    const worker = await import("./architect/server/composer/clash_worker_entry.mjs");
+    expect(worker.ready).toBe(true);
+});`,
 			// Collect the configured source closure across real js_library and
 			// ts_project rules. The same schema is reached directly and via datum.
 			"architect/composer/concept_sdk/file_runtime_script/BUILD": `load("@aspect_rules_js//js:defs.bzl", "js_library")
@@ -203,6 +222,7 @@ ts_project(name = "main", srcs = ["main.ts"], tsconfig = "tsconfig.json",
 	run(t, oracle, os.Getenv("BAZEL_9"), bazel9Args(t.TempDir(), "test", append([]string{"--jobs=8"}, targets...)...)...)
 	want := viteProducts(t, oracle, "bazel")
 	for _, name := range []string{"architect/schema/base.typecheck", "architect/datum/main.typecheck", "architect/datum/main.d.ts",
+		"architect/server/composer/main.d.ts", "architect/server/composer/clash_worker_entry.mjs",
 		"architect/schema/base.sources", "architect/datum/main.sources", "architect/composer/concept_sdk/file_runtime_script/main.sources"} {
 		if _, ok := want[name]; !ok {
 			t.Fatalf("missing Bazel output %s", name)

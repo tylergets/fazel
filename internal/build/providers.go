@@ -200,7 +200,7 @@ func (a *analyzer) dependency(dep label, child target) *dependency {
 		}
 	}
 	if len(child.programs) == 1 || len(child.runfiles)+len(child.roots) != 0 || child.defaultSet != nil || child.dataSet != nil {
-		d.runtime = &dependencyRuntime{bin: a.binPrefix(), native: child.runfiles, roots: child.roots, defaults: child.defaultSet, data: child.dataSet}
+		d.runtime = &dependencyRuntime{bin: a.binPrefix(), manifest: child.manifest(), defaults: child.defaultSet, data: child.dataSet}
 		if len(child.programs) == 1 {
 			d.runtime.program = child.programs[0]
 		}
@@ -882,9 +882,8 @@ type dependency struct {
 
 type dependencyRuntime struct {
 	bin, program   string
-	native         []string
+	manifest       runfileManifest
 	defaults, data *ruleRunfiles
-	roots          rootLinks
 }
 
 func (r *dependencyRuntime) file(name string) *ruleFile {
@@ -902,9 +901,9 @@ func (d *dependency) defaultRunfiles() *ruleRunfiles {
 			files.transitive = []*fileSet{r.defaults.files}
 			result.roots = r.defaults.roots
 		} else {
-			result.roots = r.roots
+			result.roots = r.manifest.Roots
 			files.transitive = []*fileSet{d.files}
-			for _, name := range r.native {
+			for _, name := range r.manifest.Files {
 				files.direct = append(files.direct, r.file(name))
 			}
 		}

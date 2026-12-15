@@ -35,13 +35,16 @@ func (links *rootLinks) merge(other rootLinks) error {
 type runfileManifest struct {
 	Files []string
 	Roots rootLinks `json:",omitempty"`
+	// Analysis needs every producer, including files shadowed at the same
+	// runfiles path. Execution only needs the final symlink destinations.
+	shadowed []string
 }
 
 func (m runfileManifest) inputs() []string {
-	if len(m.Roots) == 0 {
+	if len(m.Roots) == 0 && len(m.shadowed) == 0 {
 		return m.Files
 	}
-	return slices.Concat(m.Files, slices.Sorted(maps.Values(m.Roots)))
+	return slices.Concat(m.Files, m.shadowed, slices.Sorted(maps.Values(m.Roots)))
 }
 
 // Bzlmod uses the canonical main repository name. For legacy projects
@@ -315,19 +318,20 @@ func (g *graph) runProgram(e *executor, name, program string, opts Options, stdo
 
 // Bazel builds the runfiles manifest in depset order. A direct file can
 // replace a transitive source at the same short path, e.g. a copy to bin.
-func runfilePaths(files []string, binPrefix string) []string {
+func runfilePaths(files []string, binPrefix string) (visible, shadowed []string) {
 	positions := make(map[string]int, len(files))
 	out := files[:0]
 	for _, file := range files {
 		rel, _ := relativeFile(file, binPrefix)
 		if i, ok := positions[rel]; ok {
+			shadowed = append(shadowed, out[i])
 			out[i] = file
 		} else {
 			positions[rel] = len(out)
 			out = append(out, file)
 		}
 	}
-	return out
+	return out, shadowed
 }
 
 func (e *executor) linkRunfiles(root, name string, manifest runfileManifest, source func(string, bool) string) error {
