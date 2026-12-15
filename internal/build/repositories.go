@@ -217,17 +217,12 @@ func (g *graph) finishRepositories(c repositoryCache, requested []string) error 
 	}
 	ephemeral := make(map[string]bool)
 	for name, r := range g.Repositories {
-		if r.Archive.pinned() {
+		// Generated repositories are captured outputs of analysis, not
+		// independent inputs. A worker restoring the graph doesn't need
+		// Gazelle's bootstrap binaries or the original worker's go.env.
+		// Retain physical consumers and unpinned tools below.
+		if r.Archive.pinned() || r.Generated != nil {
 			ephemeral[name] = true
-		}
-	}
-	// Pinned tools used only by repository_ctx.execute are analysis inputs.
-	// Their declarations and pins are already tracked. Source and directory
-	// consumers below can still require the physical repository.
-	for name := range g.RepoTools {
-		repo, rel := splitRepository(name)
-		if r := g.Repositories[repo]; r != nil && r.Generated[rel].Download != nil {
-			ephemeral[repo] = true
 		}
 	}
 	// Large SDKs use a packed table of 36 bytes per member before base64.
@@ -243,7 +238,7 @@ func (g *graph) finishRepositories(c repositoryCache, requested []string) error 
 				} else if members != nil {
 					candidates[repo] = append(members, name)
 				}
-			} else if ephemeral[repo] || r.Generated != nil {
+			} else if ephemeral[repo] {
 				candidates[repo] = []string{name}
 			}
 			delete(ephemeral, repo)
@@ -275,10 +270,6 @@ func (g *graph) finishRepositories(c repositoryCache, requested []string) error 
 		}
 	}
 	for name, r := range g.Repositories {
-		if r.Generated != nil && r.localRoot == "" {
-			// In-memory repository: no consumer requested a physical file.
-			ephemeral[name] = true
-		}
 		if !ephemeral[name] && r.Archive != nil && r.Archive.isXZ() {
 			r.TarZstd = r.Archive.snapshotDigest(c)
 		}
