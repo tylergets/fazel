@@ -495,6 +495,9 @@ func (a *analyzer) registeredToolchain(parent, text string, want label) (*resolv
 func (a *analyzer) toolchainPackages(pkg string) ([]string, error) {
 	repo, rel := splitRepository(pkg)
 	if r := a.graph.Repositories[repo]; r != nil && r.Generated != nil {
+		if err := a.loadRepoDefaults(pkg); err != nil {
+			return nil, err
+		}
 		var packages []string
 		for file := range r.Generated {
 			if path.Base(file) != "BUILD" && path.Base(file) != "BUILD.bazel" {
@@ -502,7 +505,10 @@ func (a *analyzer) toolchainPackages(pkg string) ([]string, error) {
 			}
 			dir := path.Dir(file)
 			if rel == "" || dir == rel || strings.HasPrefix(dir, rel+"/") {
-				packages = append(packages, path.Join("external", repo, dir))
+				child := path.Join("external", repo, dir)
+				if !a.ignoredPackage(child) {
+					packages = append(packages, child)
+				}
 			}
 		}
 		slices.Sort(packages)

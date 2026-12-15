@@ -30,15 +30,44 @@ func (a *analyzer) readIgnore() (string, error) {
 	return cache.Digest(data), nil
 }
 
-func (a *analyzer) ignoredPackage(pkg string) bool {
-	if len(a.ignored) == 0 || strings.HasPrefix(pkg, "external/") {
-		return false
+func (g *graph) ignoreDirectories(repo string, dirs stringList) {
+	// Bazel wildcards are * and ?, with ** as a complete path segment.
+	// Brackets are literal rather than path.Match character classes.
+	for i, pattern := range dirs {
+		pattern = strings.ReplaceAll(pattern, `\`, `\\`)
+		dirs[i] = strings.ReplaceAll(pattern, `[`, `\[`)
 	}
-	for pkg != "" && pkg != "." {
-		if a.ignored[pkg] {
+	if g.IgnoredDirs == nil {
+		g.IgnoredDirs = make(map[string][]string)
+	}
+	g.IgnoredDirs[repo] = dirs
+}
+
+func (a *analyzer) ignoredDir(repo, rel string) bool {
+	if repo == "" && a.ignored[rel] {
+		return true
+	}
+	for _, pattern := range a.graph.IgnoredDirs[repo] {
+		if match(pattern, rel, true) {
 			return true
 		}
-		pkg = path.Dir(pkg)
+	}
+	return false
+}
+
+func (a *analyzer) ignoredPackage(pkg string) bool {
+	repo, rel := splitRepository(pkg)
+	if len(a.graph.IgnoredDirs[repo]) == 0 && (repo != "" || len(a.ignored) == 0) {
+		return false
+	}
+	if rel == "" || rel == "." {
+		return slices.Contains(a.graph.IgnoredDirs[repo], "**")
+	}
+	for rel != "" && rel != "." {
+		if a.ignoredDir(repo, rel) {
+			return true
+		}
+		rel = path.Dir(rel)
 	}
 	return false
 }
@@ -49,6 +78,9 @@ func (a *analyzer) ignoredPackage(pkg string) bool {
 func (a *analyzer) discover(base string) ([]string, error) {
 	if a.progress != nil {
 		defer a.progress.Activity("Finding packages in " + base)()
+	}
+	if err := a.loadRepoDefaults(base); err != nil {
+		return nil, err
 	}
 	if a.ignoredPackage(base) || workspaceOutput(path.Base(base)) {
 		return nil, nil
@@ -81,7 +113,7 @@ func (a *analyzer) discover(base string) ([]string, error) {
 				}
 				if entry.IsDir() && !workspaceOutput(name) {
 					child := path.Join(dir, name)
-					if !a.ignored[child] {
+					if !a.ignoredDir(splitRepository(child)) {
 						r.children = append(r.children, child)
 					}
 				}

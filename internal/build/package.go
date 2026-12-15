@@ -362,12 +362,16 @@ func (a *analyzer) newLoader(pkg string) *loader {
 	return p
 }
 
-// REPO.bazel defaults are shared by all packages and configurations of
-// one repository. Gazelle emits these separately from its generated BUILD.
-func (a *analyzer) defaultMetadata(pkg string) (labelList, error) {
+// Read REPO.bazel before looking for BUILD files, including recursive
+// discovery. A graph validator already has the recorded patterns and
+// checks the REPO.bazel digest independently like other Starlark inputs.
+func (a *analyzer) loadRepoDefaults(pkg string) error {
+	if a.repoMetadata == nil {
+		return nil
+	}
 	repo, _ := splitRepository(pkg)
-	if labels, ok := a.repoMetadata[repo]; ok {
-		return labels, nil
+	if _, ok := a.repoMetadata[repo]; ok {
+		return nil
 	}
 	name := "REPO.bazel"
 	if repo != "" {
@@ -384,9 +388,10 @@ func (a *analyzer) defaultMetadata(pkg string) (labelList, error) {
 			a.graph.MissingFiles[name] = true
 		}
 	case err != nil:
-		return nil, err
+		return err
 	default:
 		a.graph.Modules[name] = cache.Digest(data)
+		var dirs stringList
 		env := starlark.StringDict{
 			"repo": starlark.NewBuiltin("repo", func(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 				for _, pair := range kwargs {
@@ -399,12 +404,21 @@ func (a *analyzer) defaultMetadata(pkg string) (labelList, error) {
 				}
 				return starlark.None, nil
 			}),
-			"ignore_directories": starlark.NewBuiltin("ignore_directories", func(*starlark.Thread, *starlark.Builtin, starlark.Tuple, []starlark.Tuple) (starlark.Value, error) {
+			"ignore_directories": starlark.NewBuiltin("ignore_directories", func(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+				if dirs != nil {
+					return nil, fmt.Errorf("ignore_directories() can only be called once")
+				}
+				if err := starlark.UnpackPositionalArgs(fn.Name(), args, kwargs, 1, &dirs); err != nil {
+					return nil, err
+				}
 				return starlark.None, nil
 			}),
 		}
 		if _, err := starlark.ExecFile(&starlark.Thread{Name: name}, name, data, env); err != nil {
-			return nil, fmt.Errorf("%s: %w", name, err)
+			return fmt.Errorf("%s: %w", name, err)
+		}
+		if len(dirs) != 0 {
+			a.graph.ignoreDirectories(repo, dirs)
 		}
 		for i, text := range labels {
 			if !strings.HasPrefix(text, "@") && !strings.HasPrefix(text, "//") {
@@ -412,21 +426,16 @@ func (a *analyzer) defaultMetadata(pkg string) (labelList, error) {
 			}
 		}
 	}
-	if a.repoMetadata == nil {
-		a.repoMetadata = make(map[string]labelList)
-	}
 	a.repoMetadata[repo] = labels
-	return labels, nil
+	return nil
 }
 
 func (a *analyzer) evaluate(pkg, filename string, data []byte) (map[string]*rule, map[string]configCondition, error) {
 	p := a.newLoader(pkg)
-	metadata, err := a.defaultMetadata(pkg)
-	if err != nil {
-		return nil, nil, err
-	}
-	p.metadata = metadata
+	repo, _ := splitRepository(pkg)
+	p.metadata = a.repoMetadata[repo]
 	thread := p.thread(filename, pkg)
+	var err error
 	// Most packages are evaluated once. Only retain compiled BUILD programs
 	// when a transition starts evaluating other variants in this request.
 	if a.prefix == "" && !bytes.Contains(data, []byte(".pop")) {

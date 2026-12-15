@@ -102,6 +102,7 @@ type graph struct {
 	RepoWhich         map[string]string   `json:",omitempty"`
 	CCTools           map[string]string   `json:",omitempty"` // action tool name -> selected absolute path
 	RepoExists        map[string]bool     `json:",omitempty"`
+	IgnoredDirs       map[string][]string `json:",omitempty"` // REPO.bazel patterns by canonical repository
 	MissingFiles      map[string]bool     `json:",omitempty"`
 	Registry          map[string]string   `json:",omitempty"`
 	ToolchainPackages map[string][]string `json:",omitempty"`
@@ -317,6 +318,9 @@ func (a *analyzer) lookup(pkg string) (*packageFile, error) {
 		f := &packageFile{name: base.name, data: base.data, digest: base.digest}
 		a.files[pkg] = f
 		return f, nil
+	}
+	if err := a.loadRepoDefaults(pkg); err != nil {
+		return nil, err
 	}
 	if a.ignoredPackage(pkg) {
 		return &packageFile{}, nil
@@ -545,6 +549,7 @@ func analyze(targets []string, store cache.Store, stats *Stats, opts Options) (g
 	}
 	a := newAnalyzer(&analysisState{
 		bazelVersion:    version,
+		repoMetadata:    make(map[string]labelList),
 		repositoryCache: repositoryCache{store: store, jobs: opts.Jobs, offline: opts.DisableDownloads, progress: opts.Progress},
 		graph:           graph{Packages: make(map[string]string), Modules: make(map[string]string), RepoEnv: make(map[string]string)},
 	}, opts)
@@ -561,7 +566,7 @@ func analyze(targets []string, store cache.Store, stats *Stats, opts Options) (g
 	if err != nil {
 		return graph{}, err
 	}
-	keyParts := []string{"graph-v110", runtime.GOOS, runtime.GOARCH, version, opts.Mode, opts.Command, os.Getenv("FAZEL_SCRIPT_SHELL"), ignoreDigest}
+	keyParts := []string{"graph-v111", runtime.GOOS, runtime.GOARCH, version, opts.Mode, opts.Command, os.Getenv("FAZEL_SCRIPT_SHELL"), ignoreDigest}
 	// Worktrees often build identical labels with different SDK versions.
 	// Keep their analysis records side by side rather than overwriting the
 	// last graph whenever a checkout changes the root module.

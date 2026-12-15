@@ -79,14 +79,25 @@ func (a *analyzer) prefetchGlobDirs(g graph) {
 }
 
 // Match ** as whole path segments, including zero directories.
-func match(pattern, name string) bool {
+func match(pattern, name string, directory bool) bool {
 	part, rest, more := strings.Cut(pattern, "/")
 	first, tail, deep := strings.Cut(name, "/")
 	if part == "**" {
-		return !more || match(rest, name) || (deep && match(pattern, tail))
+		return !more || match(rest, name, directory) || (deep && match(pattern, tail, directory))
 	}
 	ok, _ := path.Match(part, first)
-	return ok && more == deep && (!more || match(rest, tail))
+	if !ok || !more {
+		return ok && !deep
+	}
+	if deep {
+		return match(rest, tail, directory)
+	}
+	// "apps/**" matches the directory apps itself, but "file/**" cannot
+	// match a regular file. Multiple trailing ** also consume zero levels.
+	for directory && strings.HasPrefix(rest, "**/") {
+		rest = rest[3:]
+	}
+	return directory && rest == "**"
 }
 
 // A prefix can only contribute files if at least one pattern has a
@@ -144,7 +155,6 @@ func (a *analyzer) glob(g globRecord) ([]string, error) {
 		}
 		for _, entry := range entries {
 			name := path.Join(dir, entry.Name())
-			matches := func(p string) bool { return match(p, name) }
 			directory := entry.IsDir()
 			// Tar extraction checks directory aliases for cycles and escapes.
 			if entry.Type()&fs.ModeSymlink != 0 && source != nil && source.Archive != nil {
@@ -157,6 +167,7 @@ func (a *analyzer) glob(g globRecord) ([]string, error) {
 				}
 				directory = info.IsDir()
 			}
+			matches := func(p string) bool { return match(p, name, directory) }
 			if directory {
 				descend := slices.ContainsFunc(g.Include, func(p string) bool { return canDescend(p, name) })
 				if workspaceOutput(entry.Name()) || (!descend && (!(g.Directories || g.Subpackages) || !slices.ContainsFunc(g.Include, matches))) {
@@ -164,14 +175,27 @@ func (a *analyzer) glob(g globRecord) ([]string, error) {
 				}
 				// Use the same package boundary check as label resolution.
 				child := path.Join(g.Pkg, name)
-				if a.ignored[child] {
-					continue
+				var isPackage bool
+				if a.ignoredDir(splitRepository(child)) {
+					// Bazel still reports the boundary itself to subpackages
+					// or a directory glob. Never load or descend into it.
+					if !g.Subpackages && !g.Directories {
+						continue
+					}
+					descend = false
+					var err error
+					isPackage, err = a.hasBuildFile(child)
+					if err != nil {
+						return err
+					}
+				} else {
+					f, err := a.lookup(child)
+					if err != nil {
+						return err
+					}
+					isPackage = f.name != ""
 				}
-				f, err := a.lookup(child)
-				if err != nil {
-					return err
-				}
-				if f.name != "" {
+				if isPackage {
 					// subpackages returns only the nearest package on each
 					// branch, even when the include pattern is recursive.
 					if g.Subpackages && slices.ContainsFunc(g.Include, matches) && !slices.ContainsFunc(g.Exclude, matches) {
@@ -197,4 +221,17 @@ func (a *analyzer) glob(g globRecord) ([]string, error) {
 	err := walk(".")
 	slices.Sort(found)
 	return found, err
+}
+
+func (a *analyzer) hasBuildFile(dir string) (bool, error) {
+	for _, name := range []string{"BUILD.bazel", "BUILD"} {
+		info, err := os.Stat(a.graph.Repositories.sourcePath(path.Join(dir, name)))
+		if err == nil && info.Mode().IsRegular() {
+			return true, nil
+		}
+		if err != nil && !os.IsNotExist(err) {
+			return false, err
+		}
+	}
+	return false, nil
 }
