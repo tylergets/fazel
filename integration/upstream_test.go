@@ -1114,7 +1114,16 @@ func TestNpmImport(t *testing.T) {
 }
 
 func TestPnpmTranslateLock(t *testing.T) {
-	checkRulesJS(t, pnpmProject, "build")
+	// Request a hub file as a top-level product. A worker restoring only
+	// genrules can stage the consumed inputs directly from the graph.
+	p := pnpmProject
+	src := p.checkout(t)
+	writeWorkspace(t, src, map[string]string{
+		"hub/BUILD": `filegroup(name="defs", srcs=["@npm//:defs.bzl"])`,
+	})
+	t.Setenv(p.src, src)
+	p.targets = []string{"//:all", "//hub:defs"}
+	checkRulesJS(t, p, "build")
 }
 
 func TestPnpmLinkTargets(t *testing.T) {
@@ -1212,7 +1221,7 @@ func checkRulesJS(t *testing.T, p project, command string) {
 			s.build(t, dir, local, append([]string{"--spawn_strategy=isolated"}, p.targets...)...)
 			compareProducts(t, want, p.products(t, filepath.Join(dir, "fazel-bin")))
 			dir = p.checkout(t)
-		} else {
+		} else if p.src == pnpmProject.src {
 			checkPnpmHub(t, oracle, local)
 		}
 		edited, rerun := p.editedLock()
