@@ -147,8 +147,12 @@ func (p project) actions() int {
 	return p.count
 }
 
+func (p project) usesVenv() bool {
+	return p.src == venvProject.src || p.src == ruffProject.src
+}
+
 func (p project) buildArgs() []string {
-	if p.src == ccAPIProject.src || p.src == venvProject.src {
+	if p.src == ccAPIProject.src || p.usesVenv() {
 		return append([]string{"--jobs=8", "--repository_disable_download"}, p.targets...)
 	}
 	if p.src == conversionProject.src {
@@ -1515,7 +1519,7 @@ func BenchmarkExec(b *testing.B) {
 func benchmarkProjects(b *testing.B, projects []project, scope string) {
 	s := setup(b)
 	bazel, version := "bazel", "7.6.0"
-	modern := projects[0].src == vitestProject.src || projects[0].src == npmProject.src || projects[0].name == tarProject.name || projects[0].src == venvProject.src
+	modern := projects[0].src == vitestProject.src || projects[0].src == npmProject.src || projects[0].name == tarProject.name || projects[0].usesVenv()
 	if modern {
 		bazel, version = os.Getenv("BAZEL_9"), "9.3.3"
 	}
@@ -1551,6 +1555,8 @@ func benchmarkProjects(b *testing.B, projects []project, scope string) {
 		case venvProject.src:
 			editSource, changedProduct = editVenv, "python/mypy/index/sources.sha256"
 			cacheableActions, rerun = 2, 1 // Bazel's FileWrite is internal.
+		case ruffProject.src:
+			editSource, cacheableActions, rerun = editRuff, 1, 1
 		}
 	}
 	var bazelRemote, fazelRemote *httptest.Server
@@ -1660,7 +1666,7 @@ func benchmarkProjects(b *testing.B, projects []project, scope string) {
 						} else if modern {
 							args = append(bazel9Args(install, "build", "--remote_download_outputs=all", "--disk_cache="+bazelCache+"/actions",
 								"--repository_cache="+bazelCache+"/repos", "--profile="+profile), p.targets...)
-							if p.src == venvProject.src {
+							if p.usesVenv() {
 								args = append(args, "--jobs=8", "--repo_contents_cache="+bazelCache+"/contents")
 							}
 						} else {
@@ -1748,6 +1754,8 @@ func benchmarkProjects(b *testing.B, projects []project, scope string) {
 			title, inputs = "Brotli source packaging with Bazel 9", "Both tools use the upstream tar.bzl macro and toolchains."
 		} else if projects[0].src == venvProject.src {
 			title, inputs = "Python source indexing with rules_venv", "Both tools run the upstream library rule and lint aspect."
+		} else if projects[0].src == ruffProject.src {
+			title, inputs = "Ruff linting with rules_venv", "Both tools run the upstream Python library rule and Ruff aspect."
 		}
 	}
 	if len(projects) == 1 && projects[0].src == "MODULE_FANOUT_SRC" {
@@ -1765,6 +1773,8 @@ func benchmarkProjects(b *testing.B, projects []project, scope string) {
 			title = "Starlark compilation and archive linking with rules_cc 0.0.14"
 		}
 		workspace = "builds the upstream " + projects[0].targets[0] + " target"
+	} else if projects[0].src == ruffProject.src {
+		workspace = "checks the same Python library"
 	} else if editSource != nil {
 		workspace = "builds the same Python source index"
 	}
@@ -1787,7 +1797,7 @@ executable bits and any symlink targets after every build.
 			row := results[i][tier]
 			faz, baz := medianSeconds(row.faz), medianSeconds(row.baz)
 			precision := 3
-			if p.src == ccAPIProject.src || p.src == venvProject.src {
+			if p.src == ccAPIProject.src || p.usesVenv() {
 				precision = 6 // A warm build takes only a few milliseconds.
 			}
 			fmt.Fprintf(&report, "| %s | %d | %s | %.*f | %.*f | %.2f× |\n", p.name, p.count, cacheName.name, precision, faz, precision, baz, baz/faz)

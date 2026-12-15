@@ -322,6 +322,22 @@
           tar -xzf ${(moduleArchive "rules_venv/0.40.0").path} ./python
           cp -R ${./integration/venv}/. .
         '';
+        VENV_RUFF_SRC = pkgs.runCommand "rules-venv-ruff-0.40.0" {} ''
+          mkdir -p "$out/tools"
+          cd "$out"
+          cp -R ${env.VENV_SRC}/. .
+          chmod -R u+w .
+          cp ${./integration/venv_ruff}/{BUILD,tools.bzl} .
+          cat ${./integration/venv_ruff/MODULE.extra} >> MODULE.bazel
+          # Keep the upstream venv wrapper and runfiles implementation.
+          # Bind them to Nix Python instead of fetching a second interpreter.
+          tar -xzf ${(moduleArchive "rules_python/2.5.2").path} --strip-components=1 \
+            rules_python-2.5.2/python/runfiles/{__init__.py,runfiles.py,py.typed}
+          cp ${./integration/venv_ruff/runfiles.BUILD} python/runfiles/BUILD.bazel
+          cp python/venv/private/venv_process_wrapper.py tools/
+          sed '1s|/bin/sh|${pkgs.bash}/bin/bash|' python/venv/private/entrypoint.sh > tools/entrypoint.sh
+          cp ${pkgs.writeShellScript "python" ''exec ${pkgs.python3}/bin/python3 "$@"''} tools/python.sh
+        '';
         FLATBUFFERS_SRC = packageTree "flatbuffers-generator" flatbuffers [ "BUILD" "build_defs.bzl" "include" "src" "tests" "grpc" ];
         SKYLIB_SRC = packageTree "skylib-rules" skylib [ "lib" "rules" "tests" ];
         BAZEL_SRC = packageTree "bazel-runfiles" bazelSrc [ "tools/cpp/runfiles" ];

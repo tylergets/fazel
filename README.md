@@ -285,13 +285,19 @@ the source checksums but excludes it from linting. Editing the shared
 measured 214 ms cold, 6 ms in the same checkout, 16 ms in a fresh checkout
 with disk cache, 19 ms on a fresh HTTP worker and 11 ms after the edit.
 
+`TestVenvRuff` runs the same library through `rules_venv`'s `py_ruff_aspect`
+and its required source aspect. The [Ruff benchmark](benchmarks/RUFF_BENCHMARKS.md)
+compares the generated launcher, environment configuration, runfiles manifest
+and check marker. Editing the Python source reruns only Ruff. Both tools
+report `F821` for an undefined name.
+
 `TestShellCheckAspect` applies `aspect_rules_lint` 2.9.1's ShellCheck
 aspect to a `rules_shell` library. It compares the ShellCheck 0.11.0 tool
 link, human and machine diagnostics, exit codes and SARIF report. Disabling
 SC2086 in `.shellcheckrc` clears the warning and reuses the cached tool.
 
-Together with the Bazel 7 suite and `TestModernCC`, that covers **39 workloads
-and 3,652 products per cache state**.
+Together with the Bazel 7 suite and `TestModernCC`, that covers **40 workloads
+and 3,656 products per cache state**.
 
 `TestBuildifier` runs `//:format` with upstream `buildifier_prebuilt`
 10.3.0.1 and Buildifier 10.3.0, registered after Protobuf and `rules_python`
@@ -889,7 +895,7 @@ With this file in `docs/BUILD`, `fazel build //docs:manual` writes
 | Starlark `executable` and `test` rules, `ctx.outputs.executable`, `args`, `DefaultInfo`, `ctx.runfiles`, `merge`, `merge_all` and `ctx.expand_location` with explicit targets | Runfiles symlink maps and full test attributes |
 | `ctx.bin_dir.path`, `ctx.configuration.default_shell_env`, `ctx.actions.write`, `expand_template`, `declare_file`, `run_shell`, `run`, `FilesToRunProvider` tools and rule or aspect `_validation` outputs | Resource-aware scheduling and full action APIs |
 | `Args.use_param_file`, `set_param_file_format` and `ctx.actions.write` with `Args`, including generated directory inputs | Custom `--min_param_file_size` and persistent workers |
-| `Args.add`, `add_all` and `add_joined` with labels, scalar values, formatting, deduplication, automatic tree expansion, top-level `map_each` callbacks and `DirectoryExpander.expand` | Closures and complex captured globals in tree callbacks |
+| `Args.add`, `add_all` and `add_joined` with labels, scalar values, formatting, deduplication, automatic tree expansion, `map_each` with analysis-time closures and `DirectoryExpander.expand` | Closures and complex captured globals in tree callbacks |
 | `declare_directory` alongside files and other trees in one action, `declare_symlink` with a relative in-tree `target_path`, `symlink(target_file=…)` for files | Links inside tree artifacts and absolute unresolved links |
 | Native `py_binary`, `py_library` and `py_test` with local Python 3, Bazel 7's launcher and the `rules_python` 0.25.0 `py_binary` macro | Custom Python runtimes, zip launchers and full `rules_python` support |
 | Bzlmod `rules_java` 7.11.1 binaries, libraries and tests with `.java` sources, `deps`, `runtime_deps`, `exports`, `javacopts`, `jvm_flags`, JUnit or a test main, and Java binaries as genrule tools | Other Java toolchains, resources and deploy JARs |
@@ -1215,6 +1221,7 @@ nix develop -c go test -count=1 -v ./...          # Run tests with verbose outpu
 ./scripts/benchmark.sh --exec 3                   # Target and exec generators
 ./scripts/benchmark.sh --providers 3              # Provider examples and 2,048 libraries
 ./scripts/benchmark.sh --venv 3                   # rules_venv Python source indexing and lint aspect
+./scripts/benchmark.sh --ruff 3                   # rules_venv Ruff aspect and Python source edits
 ./scripts/benchmark.sh --runtime 3                # Executables, tests, generators and Skylib wrappers
 ./scripts/benchmark.sh --extensions 3             # Tagged module extensions and Python tools
 nix develop -c go test -run '^$' -bench '^BenchmarkMemory$' -benchtime=5x ./integration

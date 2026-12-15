@@ -218,6 +218,7 @@ func (a *commandArgs) add(thread *starlark.Thread, fn *starlark.Builtin, args st
 	}
 	var first, second starlark.Value
 	var mapper starlark.Callable
+	var allowClosure bool
 	g := argGroup{OmitEmpty: true}
 	expand := true
 	params := []any{"arg_name_or_value", &first, "value?", &second}
@@ -225,7 +226,7 @@ func (a *commandArgs) add(thread *starlark.Thread, fn *starlark.Builtin, args st
 		params = append(params, "format??", &g.Each)
 	} else {
 		params[0], params[2] = "arg_name_or_values", "values?"
-		params = append(params, "expand_directories?", &expand, "map_each??", &mapper, "format_each??", &g.Each,
+		params = append(params, "expand_directories?", &expand, "map_each??", &mapper, "allow_closure?", &allowClosure, "format_each??", &g.Each,
 			"omit_if_empty?", &g.OmitEmpty, "uniquify?", &g.Uniquify)
 		if fn.Name() == "add_joined" {
 			params = append(params, "join_with?", &g.Join, "format_joined??", &g.Joined)
@@ -257,6 +258,12 @@ func (a *commandArgs) add(thread *starlark.Thread, fn *starlark.Builtin, args st
 	var trees []int
 	var deferred *treeMapper
 	callback, _ := mapper.(*starlark.Function)
+	// Ordinary map_each values are evaluated now, so captures don't need
+	// to survive graph serialization. Tree expansion still needs a
+	// reconstructible top-level callback.
+	if callback != nil && !allowClosure && callback.Position().Col != 1 {
+		return nil, fmt.Errorf("map_each requires a top-level function or allow_closure=True")
+	}
 	for value := range starlark.Elements(items) {
 		f, file := value.(*ruleFile)
 		if file && f.directory && (expand || callback != nil && callback.NumParams() >= 2) {
