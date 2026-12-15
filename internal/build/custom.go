@@ -1427,7 +1427,7 @@ func (a *analyzer) resolveCustom(l label, r *rule) (target, error) {
 	}
 	if len(t.programs) != 0 && t.defaultSet != nil {
 		t.runfiles, t.shadowed = runfilePaths(t.defaultSet.files.appendNames(nil), a.binPrefix())
-		t.roots = t.defaultSet.roots
+		t.links = t.defaultSet.links
 	}
 	if len(r.args) > 0 {
 		locations := make(map[label][]string)

@@ -291,7 +291,7 @@ func (a *analyzer) compile(l label, r *rule, srcs, hdrs, runtimeFiles []string, 
 	}
 	info := &ccInfo{headers: hdrs, linkopts: opts.linkopts, features: features, deps: deps}
 	info.alwayslink = opts.alwayslink != nil && bool(opts.alwayslink.Truth())
-	var roots rootLinks
+	var links runfileLinks
 	repo, _ := splitRepository(l.pkg)
 	if repo != "" {
 		root := "external/" + repo
@@ -316,7 +316,7 @@ func (a *analyzer) compile(l label, r *rule, srcs, hdrs, runtimeFiles []string, 
 		}
 		info.deps = append(info.deps, t.cc)
 		runtimeFiles = append(runtimeFiles, t.runfiles...)
-		if err := roots.merge(t.roots); err != nil {
+		if err := links.merge(t.links); err != nil {
 			return target{}, err
 		}
 	}
@@ -397,7 +397,7 @@ func (a *analyzer) compile(l label, r *rule, srcs, hdrs, runtimeFiles []string, 
 		info.objects = append(info.objects, build.Outputs[0])
 	}
 	if r.kind == "cc_library" || r.kind == "cc_proto_library" {
-		t := target{cc: info, runfiles: unique(runtimeFiles), roots: roots}
+		t := target{cc: info, runfiles: unique(runtimeFiles), links: links}
 		if len(info.objects) > 0 {
 			base := binPrefix + path.Join(l.pkg, "lib"+l.name)
 			archive := func(name string, objects []string) error {
@@ -445,7 +445,7 @@ func (a *analyzer) compile(l label, r *rule, srcs, hdrs, runtimeFiles []string, 
 		a.materializeFiles(link.Inputs)
 	}
 	a.graph.Actions = append(a.graph.Actions, link)
-	return target{files: []string{bin}, programs: []string{bin}, runfiles: unique(runtimeFiles), roots: roots}, nil
+	return target{files: []string{bin}, programs: []string{bin}, runfiles: unique(runtimeFiles), links: links}, nil
 }
 
 func (a *analyzer) link(bin string, info *ccInfo, shared bool) action {

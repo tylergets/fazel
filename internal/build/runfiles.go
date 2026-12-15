@@ -15,28 +15,11 @@ import (
 	"go.starlark.net/syntax"
 )
 
-// Root symlinks have their own destination names. Keep them separate from
-// ordinary files: the same artifact can be installed at several locations.
-type rootLinks map[string]string
-
-func (links *rootLinks) merge(other rootLinks) error {
-	if len(other) != 0 && *links == nil {
-		*links = make(rootLinks, len(other))
-	}
-	for dest, file := range other {
-		if prev := (*links)[dest]; prev != "" && prev != file {
-			return fmt.Errorf("conflicting root symlink %s: %s and %s", dest, prev, file)
-		}
-		(*links)[dest] = file
-	}
-	return nil
-}
-
 type runfileManifest struct {
 	Files       []string
-	Roots       rootLinks `json:",omitempty"`
-	PythonInits bool      `json:",omitempty"`
-	NoLegacy    bool      `json:",omitempty"`
+	Roots       map[string]string `json:",omitempty"`
+	PythonInits bool              `json:",omitempty"`
+	NoLegacy    bool              `json:",omitempty"`
 	// Analysis needs every producer, including files shadowed at the same
 	// runfiles path. Execution only needs the final symlink destinations.
 	shadowed []string

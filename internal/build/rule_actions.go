@@ -566,7 +566,7 @@ func (s *ruleActions) addTool(act *action, item starlark.Value) (string, error) 
 	case *filesToRun:
 		executable, _ := tool.Attr("executable")
 		f, _ = executable.(*ruleFile)
-		if r := tool.runtime; r != nil {
+		if r := tool.dep.runtime; r != nil {
 			files = r.manifest
 		}
 	}

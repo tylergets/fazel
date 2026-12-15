@@ -128,17 +128,26 @@ func pythonRepoMapping(_ *starlark.Thread, fn *starlark.Builtin, args starlark.T
 		return nil, err
 	}
 	s := ctx.actions
-	r, err := s.analyzer.resolver()
+	text, err := s.analyzer.repoMapping(s.owner, files)
 	if err != nil {
 		return nil, err
 	}
-	// Only emit mappings to repositories represented in the zip's runfiles.
+	act := &action{Text: &textAction{Content: text}}
+	return starlark.None, s.register(act, starlark.Tuple{output}, "")
+}
+
+func (a *analyzer) repoMapping(l label, files *ruleRunfiles) (string, error) {
+	r, err := a.resolver()
+	if err != nil {
+		return "", err
+	}
+	// Only emit mappings to repositories represented in the runfiles.
 	// Don't force unrelated module extensions to run to enumerate aliases.
-	owner, _ := splitRepository(s.owner.pkg)
+	owner, _ := splitRepository(l.pkg)
 	repos := map[string]bool{owner: true}
 	for _, item := range files.files.flatten() {
 		file := item.(*ruleFile)
-		rel, _ := relativeFile(file.name, s.analyzer.binPrefix())
+		rel, _ := relativeFile(file.name, a.binPrefix())
 		repo, _ := splitRepository(rel)
 		repos[repo] = true
 	}
@@ -156,8 +165,7 @@ func pythonRepoMapping(_ *starlark.Thread, fn *starlark.Builtin, args starlark.T
 		}
 	}
 	slices.Sort(rows)
-	act := &action{Text: &textAction{Content: strings.Join(rows, "")}}
-	return starlark.None, s.register(act, starlark.Tuple{output}, "")
+	return strings.Join(rows, ""), nil
 }
 
 // Use Bazel 7's non-zip launcher with a local Python 3 interpreter. The

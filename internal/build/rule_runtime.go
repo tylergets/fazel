@@ -302,12 +302,99 @@ func (c *ruleContext) checkExecutable(t *target) error {
 	return nil
 }
 
+// Keep the original Files and declaration order for Starlark consumers
+// (notably rules_img). Only the resolved destination map enters the graph.
+type runfileLinks struct {
+	paths   map[string]string
+	entries []*symlinkEntry
+}
+
+type symlinkEntry struct {
+	name, dest string
+	file       *ruleFile
+	root       bool
+}
+
+func (*symlinkEntry) Type() string            { return "SymlinkEntry" }
+func (*symlinkEntry) Truth() starlark.Bool    { return true }
+func (*symlinkEntry) Freeze()                 {}
+func (*symlinkEntry) AttrNames() []string     { return []string{"path", "target_file"} }
+func (e *symlinkEntry) Hash() (uint32, error) { return starlark.String(e.name).Hash() }
+func (e *symlinkEntry) String() string {
+	return fmt.Sprintf("SymlinkEntry(path = %q, target_file = %s)", e.name, e.file)
+}
+func (e *symlinkEntry) Attr(name string) (starlark.Value, error) {
+	switch name {
+	case "path":
+		return starlark.String(e.name), nil
+	case "target_file":
+		return e.file, nil
+	}
+	return nil, nil
+}
+
+func (links *runfileLinks) add(entry *symlinkEntry) error {
+	if links.paths == nil {
+		links.paths = make(map[string]string)
+	}
+	if prev := links.paths[entry.dest]; prev != "" {
+		if prev != entry.file.name {
+			return fmt.Errorf("conflicting runfiles symlink %s: %s and %s", entry.dest, prev, entry.file.name)
+		}
+		return nil
+	}
+	links.paths[entry.dest] = entry.file.name
+	links.entries = append(links.entries, entry)
+	return nil
+}
+
+func (links *runfileLinks) merge(other runfileLinks) error {
+	for _, entry := range other.entries {
+		if err := links.add(entry); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (links *runfileLinks) unpack(value starlark.Value, prefix string) error {
+	add := func(name string, file *ruleFile) error {
+		return links.add(&symlinkEntry{name: name, dest: prefix + name, file: file, root: prefix == ""})
+	}
+	switch v := value.(type) {
+	case *starlark.Dict:
+		for key, item := range v.Entries() {
+			name, ok := starlark.AsString(key)
+			file, valid := item.(*ruleFile)
+			if !ok || !validTargetName(name) || !valid {
+				return fmt.Errorf("invalid runfiles symlink %s -> %s", key, item)
+			}
+			if err := add(name, file); err != nil {
+				return err
+			}
+		}
+	case *fileSet:
+		for _, item := range v.flatten() {
+			entry, ok := item.(*symlinkEntry)
+			if !ok {
+				return fmt.Errorf("expected SymlinkEntry, got %s", item.Type())
+			}
+			if err := add(entry.name, entry.file); err != nil {
+				return err
+			}
+		}
+	default:
+		return fmt.Errorf("expected dict or depset of runfiles symlinks, got %s", v.Type())
+	}
+	return nil
+}
+
 type ruleRunfiles struct {
 	// Don't inherit Struct.CompareSameType: a runfiles value is an opaque
 	// object, not a *Struct, even when nested in a provider in a depset.
 	starlark.HasAttrs
 	files                 *fileSet
-	roots                 rootLinks
+	links                 runfileLinks
 	pythonInits, noLegacy bool
 }
 
@@ -321,7 +408,7 @@ func (r *ruleRunfiles) merge(other *ruleRunfiles) error {
 	r.files.transitive = append(r.files.transitive, other.files)
 	r.pythonInits = r.pythonInits || other.pythonInits
 	r.noLegacy = r.noLegacy || other.noLegacy
-	return r.roots.merge(other.roots)
+	return r.links.merge(other.links)
 }
 
 func (*ruleRunfiles) AttrNames() []string {
@@ -339,13 +426,15 @@ func (r *ruleRunfiles) Attr(name string) (starlark.Value, error) {
 			}
 		}
 		return empty, nil
-	case "symlinks":
-		return new(fileSet), nil
-	case "root_symlinks":
-		if len(r.roots) != 0 {
-			return nil, fmt.Errorf("reading non-empty root_symlinks is unsupported")
+	case "symlinks", "root_symlinks":
+		set := new(fileSet)
+		for _, entry := range r.links.entries {
+			if entry.root == (name == "root_symlinks") {
+				set.elementType = entry.Type()
+				set.direct = append(set.direct, entry)
+			}
 		}
-		return new(fileSet), nil
+		return set, nil
 	}
 	if name != "merge" && name != "merge_all" {
 		return r.HasAttrs.Attr(name)
@@ -381,14 +470,11 @@ func (r *ruleRunfiles) Attr(name string) (starlark.Value, error) {
 func (c *ruleContext) makeRunfiles(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 	var files *starlark.List
 	var transitive *fileSet
-	var roots, symlinks *starlark.Dict
+	var roots, symlinks starlark.Value
 	var collect, skipConflicts bool
 	if err := starlark.UnpackArgs("runfiles", args, kwargs, "files?", &files, "transitive_files??", &transitive,
 		"root_symlinks?", &roots, "symlinks?", &symlinks, "skip_conflict_checking?", &skipConflicts, "collect_default?", &collect); err != nil {
 		return nil, err
-	}
-	if symlinks != nil && symlinks.Len() > 0 {
-		return nil, fmt.Errorf("non-empty runfiles symlinks are unsupported")
 	}
 	set := new(fileSet)
 	if files != nil {
@@ -406,15 +492,18 @@ func (c *ruleContext) makeRunfiles(_ *starlark.Thread, _ *starlark.Builtin, args
 		set.transitive = []*fileSet{transitive}
 	}
 	result := runfilesValue(set)
-	if roots != nil && roots.Len() != 0 {
-		result.roots = make(rootLinks, roots.Len())
-		for _, pair := range roots.Items() {
-			name, ok := starlark.AsString(pair[0])
-			file, valid := pair[1].(*ruleFile)
-			if !ok || !validPath(name) || !valid {
-				return nil, fmt.Errorf("invalid runfiles root symlink %s -> %s", pair[0], pair[1])
-			}
-			result.roots[name] = file.name
+	if symlinks != nil && symlinks.Truth() {
+		ws, err := c.actions.analyzer.graph.workspace()
+		if err != nil {
+			return nil, err
+		}
+		if err := result.links.unpack(symlinks, ws+"/"); err != nil {
+			return nil, err
+		}
+	}
+	if roots != nil {
+		if err := result.links.unpack(roots, ""); err != nil {
+			return nil, err
 		}
 	}
 	if collect {

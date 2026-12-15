@@ -65,9 +65,12 @@ func TestRunfiles(t *testing.T) {
     other = ctx.actions.declare_file("other.txt")
     for f in [default, data, other]:
         ctx.actions.write(f, f.basename)
+    extra = ctx.actions.declare_file("extra.txt")
+    ctx.actions.write(extra, "linked")
+    links = ctx.runfiles(symlinks={"resources/msg": extra}, root_symlinks={"alias": extra})
     return DefaultInfo(
         files=depset([default]),
-        data_runfiles=ctx.runfiles().merge(ctx.runfiles(files=[data])),
+        data_runfiles=ctx.runfiles(symlinks=links.symlinks, root_symlinks=links.root_symlinks).merge(ctx.runfiles(files=[data])),
         default_runfiles=ctx.runfiles(files=[other]),
     )
 split = rule(implementation=_split)
@@ -117,6 +120,9 @@ test "$3" = "$TEST_WORKSPACE/default.txt"
 test "$(cat "$1")" = default.txt
 test "$(cat data.txt)" = data.txt
 test ! -e other.txt
+test ! -e extra.txt
+test "$(cat resources/msg)" = linked
+test "$RUNFILES_DIR/alias" -ef resources/msg
 "$TEST_SRCDIR/$TEST_WORKSPACE/reader" > "$TEST_TMPDIR/result"
 test "$(cat "$TEST_TMPDIR/result")" = answer
 read -r relative canonical < paths

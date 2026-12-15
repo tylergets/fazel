@@ -123,6 +123,10 @@ func (p project) actions() int {
 		for _, target := range p.targets {
 			if strings.HasSuffix(target, ":layout") {
 				count++
+			} else if strings.HasSuffix(target, ":app_image") {
+				count += 4 // executable, repo mapping, layer and manifest
+			} else if strings.HasSuffix(target, ":server") {
+				count++ // second layer sharing the same executable
 			}
 		}
 		return count
@@ -362,7 +366,7 @@ func (p project) scanWithRepositories(t testing.TB, root, workspace, repositorie
 		if strings.HasSuffix(name, ".d") && strings.Contains("/"+name, "/_objs/") {
 			return nil // Bazel's compiler dependency manifests
 		}
-		if strings.HasSuffix(name, ".params") || strings.HasSuffix(name, ".repo_mapping") || strings.HasSuffix(name, ".runfiles_manifest") {
+		if strings.HasSuffix(name, ".params") || strings.HasSuffix(name, ".repo_mapping") && p.src != imageProject.src || strings.HasSuffix(name, ".runfiles_manifest") {
 			return nil
 		}
 		full := filepath.Join(root, name)

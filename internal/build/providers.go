@@ -264,8 +264,8 @@ func (a *analyzer) dependency(dep label, child target) *dependency {
 			}
 		}
 	}
-	if len(child.programs) == 1 || len(child.runfiles)+len(child.roots) != 0 || child.defaultSet != nil || child.dataSet != nil {
-		d.runtime = &dependencyRuntime{bin: a.binPrefix(), manifest: child.manifest(), defaults: child.defaultSet, data: child.dataSet}
+	if len(child.programs) == 1 || len(child.runfiles)+len(child.links.paths) != 0 || child.defaultSet != nil || child.dataSet != nil {
+		d.runtime = &dependencyRuntime{bin: a.binPrefix(), manifest: child.manifest(), links: child.links, defaults: child.defaultSet, data: child.dataSet}
 		if len(child.programs) == 1 {
 			d.runtime.program = child.programs[0]
 		}
@@ -1034,6 +1034,7 @@ func (d *dependency) aspectConfig() *analyzer {
 
 type dependencyRuntime struct {
 	bin, program   string
+	links          runfileLinks
 	manifest       runfileManifest
 	defaults, data *ruleRunfiles
 }
@@ -1054,10 +1055,10 @@ func (d *dependency) defaultRunfiles() *ruleRunfiles {
 			// Keep merged library runfiles as a DAG until an executable or
 			// native consumer needs the paths.
 			files.transitive = []*fileSet{r.defaults.files}
-			result.roots = r.defaults.roots
+			result.links = r.defaults.links
 			result.pythonInits, result.noLegacy = r.defaults.pythonInits, r.defaults.noLegacy
 		} else {
-			result.roots = r.manifest.Roots
+			result.links = r.links
 			files.transitive = []*fileSet{d.files}
 			for _, name := range r.manifest.Files {
 				files.direct = append(files.direct, r.file(name))
@@ -1073,8 +1074,37 @@ func (d *dependency) defaultRunfiles() *ruleRunfiles {
 // Unlike a bare File, the provider carries its runfiles even when passed
 // through another rule rather than obtained from ctx.executable.
 type filesToRun struct {
-	*starlarkstruct.Struct
-	runtime *dependencyRuntime
+	starlark.HasAttrs
+	dep *dependency
+}
+
+// Keep repository mapping generation off the hot path for tools which
+// only need the executable. Multiple consumers may request the same file.
+func (f *filesToRun) Attr(name string) (starlark.Value, error) {
+	d := f.dep
+	if name != "repo_mapping_manifest" || d.fileTool != nil || d.runtime == nil || d.runtime.program == "" || d.cfg == nil {
+		return f.HasAttrs.Attr(name)
+	}
+	a := d.cfg
+	workspace, err := a.graph.workspace()
+	if err != nil || workspace != "_main" {
+		return starlark.None, err
+	}
+	owner := d.label
+	if d.actual != nil {
+		owner = *d.actual
+	}
+	out := d.runtime.file(d.runtime.program + ".repo_mapping")
+	out.owner = owner
+	text, err := a.repoMapping(owner, d.defaultRunfiles())
+	if err != nil {
+		return nil, err
+	}
+	act := action{Outputs: []string{out.name}, Text: &textAction{Content: text}}
+	if prev := a.producers[out.name]; prev != nil && prev.shareableWith(&act) {
+		return out, nil
+	}
+	return out, a.deferAction(act)
 }
 
 func (d *dependency) defaultInfo() *starlarkstruct.Struct {
@@ -1092,14 +1122,13 @@ func (d *dependency) defaultInfo() *starlarkstruct.Struct {
 			data = r.data
 		}
 	}
-	tool := starlark.StringDict{"executable": executable}
-	if d.fileTool != nil || d.runtime == nil || d.runtime.program == "" {
-		tool["runfiles_manifest"] = starlark.None
-		tool["repo_mapping_manifest"] = starlark.None
+	tool := starlark.StringDict{
+		"executable": executable, "repo_mapping_manifest": starlark.None,
+		"runfiles_manifest": starlark.None, // runfiles are staged as a symlink tree
 	}
 	return record("DefaultInfo", starlark.StringDict{
 		"files": d.files, "default_runfiles": files, "data_runfiles": data,
-		"files_to_run": &filesToRun{record("FilesToRunProvider", tool), d.runtime},
+		"files_to_run": &filesToRun{record("FilesToRunProvider", tool), d},
 	})
 }
 

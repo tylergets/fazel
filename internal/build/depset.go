@@ -60,6 +60,8 @@ func newFileSet(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kw
 			var kind string
 			switch v := item.(type) {
 			case *ruleFile:
+			case *symlinkEntry:
+				kind = v.Type()
 			case starlark.String:
 				kind = "string"
 			case providerInstance:
@@ -156,6 +158,8 @@ func (s *fileSet) flatten() starlark.Tuple {
 			switch v := item.(type) {
 			case *ruleFile:
 				name = v.name
+			case *symlinkEntry:
+				name = v.dest + "\x00" + v.file.name
 			case starlark.String:
 				name = string(v)
 			default:

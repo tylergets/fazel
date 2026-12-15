@@ -294,9 +294,11 @@ The [OCI benchmark](benchmarks/OCI_BENCHMARKS.md) builds two small images
 with `rules_img` 0.3.28. All 17 products matched Bazel 9, including the
 compressed layers and OCI tarballs. Changing one configuration file reran
 only its layer, manifest and tarball in 82 ms. `TestOCIImages` also checks
-both unpacked layouts, including the relative links from blob digests to
-generated inputs. A fresh HTTP worker restored all 11 actions and matched
-all 27 products.
+both unpacked layouts, relative blob links and executable runfiles packaged
+by `image_from_binary` and `image_layer`. A fresh HTTP worker restored all
+16 actions and matched all 37 products, including the repository mapping.
+Editing a file reachable only through runfiles symlinks rebuilt two layers
+and one manifest.
 
 In the [TypeScript 7 benchmark](benchmarks/TYPESCRIPT_BENCHMARKS.md),
 streaming directory outputs cut cold peak RSS from **411 to 135 MiB**.
@@ -1022,7 +1024,7 @@ With this file in `docs/BUILD`, `fazel build //docs:manual` writes
 | Starlark rule and attribute transitions, single-branch transitions on label dictionaries, `config.none()`, named splits, `ctx.split_attr`, `ctx.build_setting_value`, `flag_values`, native `cpu`, `compilation_mode`, `platform_suffix`, `platforms` and `test_arg`, host settings and local host execution priority | Multi-branch dictionary transitions, arbitrary execution platforms, command-line overrides for Starlark settings and changing native options other than `compilation_mode` inside exec configurations |
 | Custom `rule` implementations with label, label-keyed dictionary, output, string, string list, boolean and integer attributes, `allow_files` extension lists, `provider` fields and initializers, `DefaultInfo`, named output groups and transitive file, string or provider depsets (default, preorder, postorder and topological) | Arbitrary depset elements |
 | Aspects with list or callable `attr_aspects`, `apply_to_generating_rules`, configured `ctx.rule.attr` and `ctx.rule.files`, private attributes, toolchains, actions, Make and location expansion, `required_providers`, `provides`, `requires`, `required_aspect_providers` and dynamic `toolchains_aspects` on genrules; `config_common.FeatureFlagInfo` in `flag_values` | Public aspect parameters and complete native rule attribute inspection |
-| Starlark `executable` and `test` rules, `ctx.outputs.executable`, `args`, `DefaultInfo`, `ctx.runfiles`, `merge`, `merge_all` and `ctx.expand_location` with predeclared outputs, `srcs`, `deps`, `implementation_deps`, `tools`, aliases and explicit targets | Runfiles symlink maps and full test attributes |
+| Starlark `executable` and `test` rules, `ctx.outputs.executable`, `args`, `DefaultInfo`, `ctx.runfiles`, workspace and root symlinks, `merge`, `merge_all` and `ctx.expand_location` with predeclared outputs, `srcs`, `deps`, `implementation_deps`, `tools`, aliases and explicit targets | Full test attributes and runfiles conflict policies |
 | `ctx.bin_dir.path`, `ctx.configuration.default_shell_env`, `ctx.actions.write`, `expand_template`, `declare_file`, `run_shell`, `run`, `FilesToRunProvider` tools and rule or aspect `_validation` outputs | Resource-aware scheduling and full action APIs |
 | `Args.use_param_file`, `set_param_file_format` and `ctx.actions.write` with `Args`, including generated directory inputs | Custom `--min_param_file_size` and persistent workers |
 | `Args.add`, `add_all` and `add_joined` with labels, scalar values, formatting, deduplication, automatic tree expansion, `map_each` with analysis-time closures and `DirectoryExpander.expand` | Closures and complex captured globals in tree callbacks |

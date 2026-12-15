@@ -74,8 +74,34 @@ func TestOCIImages(t *testing.T) {
 	s := setup(t)
 	imageWorkspace(t)
 	p := imageProject
+	const pkg = "maestro/otel_collector"
+	writeWorkspace(t, os.Getenv(p.src), map[string]string{
+		pkg + "/app.bzl": `def _app(ctx):
+    exe = ctx.actions.declare_file(ctx.label.name)
+    ctx.actions.write(exe, "#!/bin/sh\necho ready\n", is_executable=True)
+    files = ctx.runfiles(files=[ctx.file.data])
+    links = ctx.runfiles(
+        symlinks={"resources/config": ctx.file.data, "resources/banner": ctx.file.banner},
+        root_symlinks={"greeting": ctx.file.banner},
+    )
+    return [DefaultInfo(executable=exe, runfiles=files.merge(links))]
+app = rule(implementation=_app, executable=True, attrs={
+    "data": attr.label(allow_single_file=True),
+    "banner": attr.label(allow_single_file=True),
+})`,
+		pkg + "/banner.txt": "welcome\n",
+	})
+	editArchiveSource(t, filepath.Join(os.Getenv(p.src), pkg, "BUILD"), `load("//tools/oci:defs.bzl", "package_image")`, `load("//tools/oci:defs.bzl", "package_image")
+load("@rules_img//img:image.bzl", "image_from_binary")
+load("@rules_img//img:layer.bzl", "image_layer")
+load(":app.bzl", "app")
+app(name="app", data="config.yaml", banner="banner.txt")
+image_from_binary(name="app_image", binary=":app", path="/app/server")
+image_layer(name="server", srcs={"/bin/server":":app"})`)
 	p.targets = append(p.targets, "//maestro/otel_collector:layout", "//tools/oci/hermetic_python:layout")
 	p.count += 10 // two layouts, each with an index, marker and three blobs
+	p.targets = append(p.targets, "//maestro/otel_collector:app_image", "//maestro/otel_collector:server")
+	p.count += 10 // executable, repo mapping, two layers with metadata, four manifest products
 	ref, root := p.checkout(t), t.TempDir()
 	build := func() map[string]fingerprint {
 		t.Helper()
@@ -105,8 +131,20 @@ func TestOCIImages(t *testing.T) {
 	if want[tar] == edited[tar] {
 		t.Fatal("configuration change did not reach OCI tarball")
 	}
-	if st := s.build(t, dir, local, p.buildArgs()...); !st.Hit || st.Executed != 4 || st.Restored != 7 {
-		t.Fatalf("expected one layer, manifest, layout and tarball after editing the collector: %+v", st)
+	if st := s.build(t, dir, local, p.buildArgs()...); !st.Hit || st.Executed != 7 || st.Restored != 9 {
+		t.Fatalf("expected only collector layers, manifests, layout and tarball: %+v", st)
+	}
+	compareProducts(t, edited, p.products(t, filepath.Join(dir, "fazel-bin")))
+	for _, workspace := range []string{dir, ref} {
+		writeWorkspace(t, workspace, map[string]string{pkg + "/banner.txt": "new greeting\n"})
+	}
+	want = edited
+	edited = build()
+	if want[pkg+"/app_image_digest"] == edited[pkg+"/app_image_digest"] {
+		t.Fatal("symlink-only input did not reach the image")
+	}
+	if st := s.build(t, dir, local, p.buildArgs()...); !st.Hit || st.Executed != 3 || st.Restored != 13 {
+		t.Fatalf("expected only executable layers and their manifest: %+v", st)
 	}
 	compareProducts(t, edited, p.products(t, filepath.Join(dir, "fazel-bin")))
 }
