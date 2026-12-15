@@ -135,7 +135,7 @@ func (s *archiveSource) resetExtraction(dest string, c repositoryCache, prefetch
 	return os.Mkdir(dest, mode)
 }
 
-// Both encodings use the same confined tar reader. Wait for the decoder's
+// All decoders use the same confined tar reader. Wait for the decoder's
 // checksum and stdin copier before the caller resumes hashing source bytes.
 func (s *archiveSource) extractCommand(cmd *exec.Cmd, stream io.Reader, dir string, snapshot *tarSnapshot, prefetch *tarPrefetch) error {
 	var stderr bytes.Buffer

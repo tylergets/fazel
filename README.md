@@ -1285,6 +1285,11 @@ published links and override patch commands can still require extraction.
 exposes the JAR as `//jar:file` and a Java import as `//jar:jar`. The default
 filename is `downloaded.jar`; set `downloaded_file_name` to change it.
 
+For gzip archives of at least 8 MiB, Fazel can use `igzip` from ISA-L,
+included in the Nix package. It keeps high-expansion archives such as the
+Go SDK in process to avoid copying the unpacked data through a pipe.
+Both paths check the compressed archive pin and the gzip checksum.
+
 Fazel compresses the original tar stream with Zstandard during extraction
 for XZ archives of at least 2 MiB and gzip release archives of at least
 8 MiB unpacked into tool subdirectories. It publishes the snapshot only

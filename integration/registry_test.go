@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"fazel/internal/cache"
 )
@@ -90,14 +91,18 @@ http_archive(name="assets", urls=["https://example.invalid/%s"], strip_prefix="p
 	ref := s.bazel(t, checkout(sum), "--distdir="+dist, "//:read")
 	want := p.products(t, ref)
 	t.Setenv("BAZEL_DISTDIR", dist)
-	runBuild := func(digest [32]byte, message string) {
+	runBuild := func(digest [32]byte, messages ...string) {
 		t.Helper()
 		dir := checkout(digest)
 		cmd := exec.CommandContext(t.Context(), s.binary, "build", "--jobs=2", "--cache-dir="+local, "//:read")
 		cmd.Dir = dir
-		if log, err := cmd.CombinedOutput(); err == nil || !bytes.Contains(log, []byte(message)) {
-			t.Fatalf("want %s: %v %s", message, err, log)
+		log, err := cmd.CombinedOutput()
+		for _, message := range messages {
+			if err != nil && bytes.Contains(log, []byte(message)) {
+				return
+			}
 		}
+		t.Fatalf("want one of %v: %v %s", messages, err, log)
 	}
 	files["pkg/../escape"] = "unexpected"
 	bad := writeArchive(t, dist, "sample.tar", files)
@@ -160,30 +165,36 @@ new file mode 100644
 
 	// An intact tar end marker and a matching archive digest must not
 	// hide a corrupt gzip trailer, even when decompressing ahead of tar.
-	files["pkg/padding"] = string(make([]byte, 1<<20))
 	writeArchive(t, dist, archive, files, link)
 	raw, err := os.ReadFile(filepath.Join(dist, archive))
 	if err != nil {
 		t.Fatal(err)
 	}
-	var compressed bytes.Buffer
-	gz, err := gzip.NewWriterLevel(&compressed, gzip.NoCompression)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := gz.Write(raw); err != nil {
-		t.Fatal(err)
-	}
-	if err := gz.Close(); err != nil {
-		t.Fatal(err)
-	}
 	archive = "sample.tar.gz"
-	data := compressed.Bytes()
-	data[len(data)-8] ^= 1 // CRC32
-	if err := os.WriteFile(filepath.Join(dist, archive), data, 0644); err != nil {
-		t.Fatal(err)
+	for _, padding := range []int{1 << 20, 8 << 20} {
+		var compressed bytes.Buffer
+		gz, err := gzip.NewWriterLevel(&compressed, gzip.NoCompression)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := gz.Write(raw); err != nil {
+			t.Fatal(err)
+		}
+		// Pad after tar EOF so even a decoder that withholds its final
+		// block on a CRC error delivers the complete set of files.
+		if _, err := gz.Write(make([]byte, padding)); err != nil {
+			t.Fatal(err)
+		}
+		if err := gz.Close(); err != nil {
+			t.Fatal(err)
+		}
+		data := compressed.Bytes()
+		data[len(data)-8] ^= 1 // CRC32
+		if err := os.WriteFile(filepath.Join(dist, archive), data, 0644); err != nil {
+			t.Fatal(err)
+		}
+		runBuild(sha256.Sum256(data), "gzip: invalid checksum", "igzip sample.tar.gz: exit status")
 	}
-	runBuild(sha256.Sum256(data), "gzip: invalid checksum")
 }
 
 // The SARIF toolchain loads http_jar without calling it. Exercise the
@@ -340,6 +351,39 @@ func BenchmarkLint(b *testing.B) {
   the fresh worker starts with empty disk caches and a primed HTTP server.
   Setup, cache seeding and product checks are untimed.
 `)
+}
+
+// Include extraction of the large toolchain archives encountered while
+// resolving the upstream lint aspects. Each run has an empty disk cache.
+func BenchmarkLintCold(b *testing.B) {
+	s := setup(b)
+	b.Setenv("USE_BAZEL_VERSION", "9.3.3")
+	lintWorkspace(b)
+	p := lintProject
+	ref := p.checkout(b)
+	run(b, ref, os.Getenv("BAZEL_9"), bazel9Args(b.TempDir(), "build", p.targets...)...)
+	want := p.products(b, filepath.Join(ref, "bazel-bin"))
+	var wallTimes = map[string][]time.Duration{}
+	benchmarkAnalysis(b, s, func(tool suite, _ int) int64 {
+		dir, local := p.checkout(b), b.TempDir()
+		start := time.Now()
+		st := tool.build(b, dir, local, p.buildArgs()...)
+		wall := time.Since(start)
+		if st.Hit || st.Executed != p.actions() || st.Restored != 0 {
+			b.Fatalf("expected a cold lint build: %+v", st)
+		}
+		compareProducts(b, want, p.productsWithCache(b, filepath.Join(dir, "fazel-bin"), local))
+		name := "fazel"
+		if tool.binary != s.binary {
+			name = "baseline"
+		}
+		wallTimes[name] = append(wallTimes[name], wall)
+		b.Logf("%s: %s, %d products, %+v", name, wall, len(want), st)
+		return st.Analysis
+	})
+	for name, times := range wallTimes {
+		b.ReportMetric(medianSeconds(times)*1000, name+"-wall-ms")
+	}
 }
 
 func BenchmarkLintLockEdits(b *testing.B) {

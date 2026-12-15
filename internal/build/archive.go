@@ -8,6 +8,7 @@ import (
 	"compress/gzip"
 	"crypto"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -570,16 +571,23 @@ func (src *archiveSource) unpackFile(file, dest string, c repositoryCache, prefe
 		if err != nil {
 			return err
 		}
+		var decoder *exec.Cmd
 		if src.isXZ() {
 			if info.Size() >= 2<<20 {
 				snapshot = startSnapshot(c.store)
 			}
-			cmd := exec.Command("xz", "--decompress", "--stdout", "--format=xz", "--memlimit-decompress=256MiB")
-			extractErr = src.extractCommand(cmd, stream, dest, snapshot, prefetch)
-		} else {
-			if info.Size() >= 8<<20 && src.gzipTool() {
+			decoder = exec.Command("xz", "--decompress", "--stdout", "--format=xz", "--memlimit-decompress=256MiB")
+		} else if src.isGzip() && info.Size() >= 8<<20 {
+			if src.gzipTool() {
 				snapshot = startSnapshot(c.store)
 			}
+			if c.jobs > 1 {
+				decoder = gzipDecoder(f, info.Size())
+			}
+		}
+		if decoder != nil {
+			extractErr = src.extractCommand(decoder, stream, dest, snapshot, prefetch)
+		} else {
 			extractErr = src.extract(stream, dest, c.jobs > 1 && info.Size() >= 512<<10, snapshot)
 		}
 	}
@@ -594,6 +602,26 @@ func (src *archiveSource) unpackFile(file, dest string, c repositoryCache, prefe
 		return err
 	}
 	return extractErr
+}
+
+// ISA-L helps most on large, already compressed assets such as worker
+// JARs. Keep high-expansion SDKs in-process instead of piping hundreds of
+// MiB back from a child. ISIZE is only a scheduling hint (last member,
+// modulo 2^32), never a limit or a substitute for either checksum.
+func gzipDecoder(f *os.File, size int64) *exec.Cmd {
+	var footer [4]byte
+	if _, err := f.ReadAt(footer[:], size-4); err != nil {
+		return nil
+	}
+	expanded := int64(binary.LittleEndian.Uint32(footer[:]))
+	if expanded == 0 || expanded%512 != 0 || expanded > 3*size {
+		return nil
+	}
+	tool, err := exec.LookPath("igzip")
+	if err != nil {
+		return nil
+	}
+	return exec.Command(tool, "-dc")
 }
 
 func (s *archiveSource) member(raw string) (string, error) {
