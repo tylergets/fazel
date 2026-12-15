@@ -562,6 +562,19 @@ func (p *loader) defineRule(thread *starlark.Thread, _ *starlark.Builtin, args s
 	if attrs == nil {
 		attrs = starlark.NewDict(0)
 	}
+	if test {
+		// Unlike size and timeout, shard_count is configurable. Use the
+		// ordinary attribute path so selects follow the rule transition.
+		const key = starlark.String("shard_count")
+		if _, exists, _ := attrs.Get(key); exists {
+			return nil, fmt.Errorf("rule: cannot override built-in attribute shard_count")
+		}
+		attrs = attrs.Union(emptyDict)
+		attrs.SetKey(key, record("attribute", starlark.StringDict{
+			"kind": starlark.String("int"), "default": starlark.MakeInt(-1),
+			"mandatory": starlark.False, "exec": starlark.False,
+		}))
+	}
 	if test && !hasExecGroup(groups.declared, "test") {
 		// Tests have a separate runner group even without explicit exec_groups.
 		if groups.declared == nil {
@@ -1001,6 +1014,9 @@ func (r *rule) bindAttr(p *loader, f *ruleField, supplied starlark.Value) error 
 		var n int32
 		if err := starlark.AsInt(val, &n); err != nil {
 			return fmt.Errorf("%s: %w", name, err)
+		}
+		if r.kind == "custom_test" && name == "shard_count" && supplied != nil {
+			r.shardCount = n
 		}
 	case "int_list":
 		list, ok := val.(*starlark.List)

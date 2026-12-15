@@ -96,7 +96,14 @@ collect = rule(implementation=_collect, attrs={
 
 def _env_test(ctx):
     exe = ctx.outputs.executable
-    ctx.actions.write(exe, "#!` + bash + `\nset -eu\ntest \"$FIXED\" = declared\necho \"inherited=$FAZEL_ENV_TEST\"\n", is_executable=True)
+    script = "#!` + bash + `\nset -eu\ntest \"$FIXED\" = declared\necho \"inherited=$FAZEL_ENV_TEST\"\n"
+    if ctx.label.name == "env":
+        script += """
+test "$TEST_TOTAL_SHARDS" = %d
+touch "$TEST_SHARD_STATUS_FILE"
+echo "shard=$TEST_SHARD_INDEX"
+""" % ctx.attr.shard_count
+    ctx.actions.write(exe, script, is_executable=True)
     provider = RunEnvironmentInfo if ctx.label.name == "program" else testing.TestEnvironment
     env = {"FIXED": "declared", "FAZEL_ENV_TEST": "fallback"}
     info = provider(environment=env, inherited_environment=("FAZEL_ENV_TEST",))
@@ -110,11 +117,12 @@ env_binary = rule(implementation=_env_test, executable=True)`,
 		"BUILD": `load(":defs.bzl", "split", "env_test", "env_binary", "collect")
 split(name="dep")
 collect(name="inherit", srcs=["read.sh", ":text"], deps=[":dep"], data=["lib.sh"])
-env_test(name="env")
+env_test(name="env", shard_count=select({"//conditions:default": 2}))
 env_binary(name="program")
 genrule(name="text", outs=["out.txt"], cmd="echo answer > $@")
 sh_library(name="lib", srcs=["lib.sh"], data=[":text"])
 sh_binary(name="reader", srcs=["read.sh"], deps=[":lib"])
+sh_test(name="unaware", srcs=["read.sh"], deps=[":lib"], shard_count=2)
 genrule(name="locations", srcs=["@assets//texts:message"], outs=["paths"],
     cmd="echo $(rootpath @assets//texts:message) $(rlocationpath @assets//texts:message) > $@")
 sh_test(name="read_test", srcs=["check.sh"], data=[":dep", ":reader", ":locations", ":inherit", "@assets//texts:message", "@assets//texts:input.txt"],
@@ -179,9 +187,15 @@ local_path_override(module_name="assets",path="vendor")`
 		for _, value := range []string{"first", "second"} {
 			t.Setenv("FAZEL_ENV_TEST", value)
 			log := run(t, dir, s.binary, "test", "--cache-dir="+cache, "//:suite")
-			if !bytes.Contains(log, []byte("inherited="+value+"\n")) {
-				t.Fatalf("expected current shell environment: %s", log)
+			if string(log) != "inherited="+value+"\nshard=0\ninherited="+value+"\nshard=1\n" {
+				t.Fatalf("expected current shell environment and ordered shards: %s", log)
 			}
+		}
+		// Running an unsharded binary twice must not silently pass.
+		cmd := exec.CommandContext(t.Context(), s.binary, "test", "--cache-dir="+cache, "//:unaware")
+		cmd.Dir = dir
+		if out, err := cmd.CombinedOutput(); err == nil || !bytes.Contains(out, []byte("TEST_SHARD_STATUS_FILE")) {
+			t.Fatalf("expected a missing sharding handshake: %v %s", err, out)
 		}
 		if err := os.Unsetenv("FAZEL_ENV_TEST"); err != nil {
 			t.Fatal(err)

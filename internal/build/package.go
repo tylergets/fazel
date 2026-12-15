@@ -81,6 +81,7 @@ type rule struct {
 	args                                             stringList
 	main                                             string
 	executable                                       bool
+	shardCount                                       int32 // explicit test attribute; zero also means omitted
 	cc                                               *ccAttrs
 	java                                             *javaAttrs
 	proto                                            *protoAttrs
@@ -989,9 +990,12 @@ func (p *loader) unpackNative(r *rule, kwargs []starlark.Tuple) error {
 		params = append(params, "srcs?", (*labelList)(&r.srcs))
 	}
 	if r.isTest() {
-		var flaky, shards starlark.Value
+		var flaky starlark.Value
 		var env *starlark.Dict
-		params = append(params, "size?", &size, "timeout?", &timeout, "flaky?", &flaky, "shard_count?", &shards, "env?", &env)
+		params = append(params, "size?", &size, "timeout?", &timeout, "flaky?", &flaky, "env?", &env)
+		if r.kind != "test_suite" {
+			params = append(params, "shard_count?", &r.shardCount)
+		}
 	}
 	if r.kind == "sh_binary" || r.kind == "py_binary" || r.kind == "cc_binary" || r.kind == "java_binary" || strings.HasSuffix(r.kind, "_test") {
 		params = append(params, "args?", &r.args)

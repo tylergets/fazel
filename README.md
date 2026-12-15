@@ -294,8 +294,8 @@ restores all nine actions without extracting the SDK. In a separate
 [SDK benchmark](benchmarks/GO_SDK.md), reusing the tree inspected by
 `rules_go` cut cold setup from 2.633 s to 1.884 s.
 
-`TestGoGenerator` also builds an embedded `go_test` and a Linux cgo
-binary linked to a `rules_cc` library. The C compiler and cgo both use
+`TestGoGenerator` runs an embedded `go_test` in two shards and builds a
+Linux cgo binary linked to a `rules_cc` library. The C compiler and cgo both use
 the library's exported header and define. The binary prints `42`, and
 all 810 products across the three targets match Bazel, including the
 generated cgo sources and linked executable.
@@ -1076,7 +1076,7 @@ With this file in `docs/BUILD`, `fazel build //docs:manual` writes
 
 | Supported | Outside the current subset |
 | --- | --- |
-| `build`, `run`, `test`, `//:all`, `//...`, `--jobs` | Query commands, test sharding and manifest-only execution |
+| `build`, `run`, `test`, `//:all`, `//...`, `--jobs`, `shard_count` | Query commands and manifest-only execution |
 | `.bzl` macros, `native`, `glob`, `subpackages`, `package`, `exports_files`, `alias`, `local_repository`, WORKSPACE `http_archive` | General WORKSPACE macros and arbitrary network fetches |
 | Symbolic `macro()` with typed attributes, `configurable`, label defaults, visibility forwarding and selected `inherit_attrs` sources | Finalizers, full macro visibility and naming enforcement, and arbitrary native attribute inheritance |
 | `bazel_dep`, local registry selection with `max_compatibility_level`, `local_path_override`, `single_version_override`, `use_extension`, `use_repo`, `override_repo`, `use_repo_rule`, pinned `http_file`, `http_jar` and `http_archive` | Simultaneous versions of a module, root archive and Git overrides, network registries |
@@ -1106,9 +1106,11 @@ With this file in `docs/BUILD`, `fazel build //docs:manual` writes
 | `filegroup`, multi-output `genrule`, `tools`, `cmd_bash`, `$(location)`, `$(execpath)`, `$(rootpath)`, `$(rlocationpath)` | Windows command variants |
 | Shell rules, `test_suite`, `package_group` package patterns, cross-package `config_setting`, `select` and the default Linux exec transition | Nested package groups and other language rulesets |
 
-`test` runs independent tests concurrently up to `--jobs`. Each test has
-its own runfiles and temporary directory. For multiple tests, Fazel buffers
-logs on disk and prints them in target order, including failures.
+`test` runs tests and their shards concurrently up to `--jobs`. Each has
+its own runfiles and temporary directory. Fazel prints buffered logs in
+target and shard order, including failures. With `shard_count` from 2 to
+50, the runner uses `TEST_SHARD_INDEX` and `TEST_TOTAL_SHARDS` to divide
+the tests and must touch `TEST_SHARD_STATUS_FILE` to confirm support.
 Starlark executables can return `RunEnvironmentInfo` or `testing.TestEnvironment`.
 Fazel reads inherited variables at launch, including on analysis hits.
 If a variable is unset, the provider's explicit value applies.

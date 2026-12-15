@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 
@@ -189,40 +190,61 @@ func (a *analyzer) programArgs(pkg, program string, args []string, locations map
 	return nil
 }
 
+type programRun struct {
+	program      string
+	shard, total int
+}
+
+func (r programRun) label(path string) string {
+	if r.total > 1 {
+		return fmt.Sprintf("%s (shard %d of %d)", path, r.shard+1, r.total)
+	}
+	return path
+}
+
 func (g *graph) runPrograms(e *executor, opts Options) error {
 	name, err := g.workspace()
 	if err != nil {
 		return err
 	}
-	run := func(program string, stdout, stderr *os.File) error {
-		if err := g.runProgram(e, name, program, opts, stdout, stderr); err != nil {
-			return fmt.Errorf("%s: %w", program, err)
+	// Expand after deduplicating suite members. All shards and ordinary
+	// tests share one job limit and one deterministic log replay order.
+	runs := make([]programRun, 0, len(g.Programs))
+	for _, program := range g.Programs {
+		total := max(1, g.ProgramShards[program])
+		for shard := range total {
+			runs = append(runs, programRun{program, shard, total})
+		}
+	}
+	run := func(r programRun, stdout, stderr *os.File) error {
+		if err := g.runProgram(e, name, r, opts, stdout, stderr); err != nil {
+			return fmt.Errorf("%s: %w", r.label(r.program), err)
 		}
 		return nil
 	}
-	if len(g.Programs) == 1 {
+	if len(runs) == 1 {
 		if opts.Progress != nil {
-			opts.Progress.Running(e.displayPath(g.Programs[0]))
+			opts.Progress.Running(e.displayPath(runs[0].program))
 		}
-		return run(g.Programs[0], os.Stdout, os.Stderr)
+		return run(runs[0], os.Stdout, os.Stderr)
 	}
 
 	// Run independent tests up to the build's job limit. Spool logs to
 	// disk so slow tests cannot block workers or retain a suite's output
 	// in memory. Replay both streams in target order even on failure.
 	if opts.Progress != nil {
-		opts.Progress.Phase("Testing", len(g.Programs))
+		opts.Progress.Phase("Testing", len(runs))
 	}
 	logs, err := os.MkdirTemp("", "fazel-test-logs-*")
 	if err != nil {
 		return err
 	}
 	defer os.RemoveAll(logs)
-	results := make([]error, len(g.Programs))
+	results := make([]error, len(runs))
 	logPath := func(i int, stream string) string {
 		return filepath.Join(logs, fmt.Sprintf("%d.%s", i, stream))
 	}
-	err = parallelInputs(len(g.Programs), opts.Jobs, func(i int) error {
+	err = parallelInputs(len(runs), opts.Jobs, func(i int) error {
 		stdout, err := os.Create(logPath(i, "out"))
 		if err != nil {
 			return err
@@ -233,16 +255,19 @@ func (g *graph) runPrograms(e *executor, opts Options) error {
 			return err
 		}
 		defer stderr.Close()
+		r := runs[i]
+		var label string
 		if opts.Progress != nil {
-			opts.Progress.Started(e.displayPath(g.Programs[i]))
+			label = r.label(e.displayPath(r.program))
+			opts.Progress.Started(label)
 		}
-		results[i] = run(g.Programs[i], stdout, stderr)
+		results[i] = run(r, stdout, stderr)
 		if opts.Progress != nil {
 			status := "Passed"
 			if results[i] != nil {
 				status = "Failed"
 			}
-			opts.Progress.Completed(e.displayPath(g.Programs[i]), status)
+			opts.Progress.Completed(label, status)
 		}
 		return nil
 	})
@@ -311,7 +336,8 @@ func (e *executor) checkoutRunfiles(root, name string, files runfileManifest) er
 	})
 }
 
-func (g *graph) runProgram(e *executor, name, program string, opts Options, stdout, stderr *os.File) error {
+func (g *graph) runProgram(e *executor, name string, r programRun, opts Options, stdout, stderr *os.File) error {
+	program := r.program
 	workspace, err := os.Getwd()
 	if err != nil {
 		return err
@@ -341,14 +367,27 @@ func (g *graph) runProgram(e *executor, name, program string, opts Options, stdo
 			return err
 		}
 	}
-	cmd := exec.Command(launcher, append(g.ProgramArgs[program], opts.Args...)...)
+	cmd := exec.Command(launcher, slices.Concat(g.ProgramArgs[program], opts.Args)...)
 	repo := filepath.Join(root, name)
 	cmd.Dir = repo
 	cmd.Stdout, cmd.Stderr = stdout, stderr
 	if opts.Command == "run" {
 		cmd.Stdin = os.Stdin
 	}
-	cmd.Env = append(os.Environ(), "PWD="+repo, "RUNFILES_DIR="+root, "JAVA_RUNFILES="+root)
+	cmd.Env = os.Environ()
+	if opts.Command == "test" {
+		// Fazel itself may be running inside a sharded test.
+		cmd.Env = slices.DeleteFunc(cmd.Env, func(entry string) bool {
+			key, _, _ := strings.Cut(entry, "=")
+			switch key {
+			case "TEST_SHARD_INDEX", "TEST_TOTAL_SHARDS", "TEST_SHARD_STATUS_FILE",
+				"GTEST_SHARD_INDEX", "GTEST_TOTAL_SHARDS", "GTEST_SHARD_STATUS_FILE":
+				return true
+			}
+			return false
+		})
+	}
+	cmd.Env = append(cmd.Env, "PWD="+repo, "RUNFILES_DIR="+root, "JAVA_RUNFILES="+root)
 	for _, entry := range g.ProgramEnv[program] {
 		if strings.Contains(entry, "=") {
 			cmd.Env = append(cmd.Env, entry)
@@ -356,6 +395,7 @@ func (g *graph) runProgram(e *executor, name, program string, opts Options, stdo
 			cmd.Env = append(cmd.Env, entry+"="+value)
 		}
 	}
+	var shardStatus string
 	if opts.Command == "test" {
 		tmp := filepath.Join(dir, "tmp")
 		if err := os.Mkdir(tmp, 0700); err != nil {
@@ -363,7 +403,14 @@ func (g *graph) runProgram(e *executor, name, program string, opts Options, stdo
 		}
 		binary, _ := relativeFile(program, binPrefix)
 		cmd.Env = append(cmd.Env, "TEST_SRCDIR="+root, "TEST_WORKSPACE="+name,
-			"TEST_TMPDIR="+tmp, "TEST_BINARY="+binary)
+			"TEST_TMPDIR="+tmp, "GTEST_TMP_DIR="+tmp, "TEST_BINARY="+binary)
+		if r.total > 1 {
+			shardStatus = filepath.Join(dir, "test.shard")
+			for _, prefix := range []string{"TEST_", "GTEST_"} {
+				cmd.Env = append(cmd.Env, prefix+"SHARD_INDEX="+strconv.Itoa(r.shard),
+					prefix+"TOTAL_SHARDS="+strconv.Itoa(r.total), prefix+"SHARD_STATUS_FILE="+shardStatus)
+			}
+		}
 	} else {
 		cmd.Env = append(cmd.Env, "BUILD_WORKSPACE_DIRECTORY="+workspace, "BUILD_WORKING_DIRECTORY="+workspace)
 	}
@@ -401,7 +448,15 @@ func (g *graph) runProgram(e *executor, name, program string, opts Options, stdo
 		script := exec.Command(shell, cmd.Args...)
 		script.Dir, script.Env = cmd.Dir, cmd.Env
 		script.Stdin, script.Stdout, script.Stderr = cmd.Stdin, cmd.Stdout, cmd.Stderr
-		return script.Run()
+		err = script.Run()
+	}
+	// A failure before the runner touched the file is more informative
+	// than a missing sharding handshake.
+	if err == nil && shardStatus != "" {
+		_, err = os.Stat(shardStatus)
+		if os.IsNotExist(err) {
+			return fmt.Errorf("sharding requested, but the test runner did not touch TEST_SHARD_STATUS_FILE")
+		}
 	}
 	return err
 }

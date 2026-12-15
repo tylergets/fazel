@@ -117,6 +117,7 @@ type graph struct {
 	RunSiblings       []string                   `json:",omitempty"`
 	ProgramArgs       map[string][]string        `json:",omitempty"`
 	ProgramEnv        map[string][]string        `json:",omitempty"`
+	ProgramShards     map[string]int             `json:",omitempty"`
 	Runfiles          map[string]runfileManifest `json:",omitempty"`
 }
 
@@ -562,7 +563,7 @@ func analyze(targets []string, store cache.Store, stats *Stats, opts Options) (g
 	if err != nil {
 		return graph{}, err
 	}
-	keyParts := []string{"graph-v119", runtime.GOOS, runtime.GOARCH, version, opts.Mode, opts.Command, os.Getenv("FAZEL_SCRIPT_SHELL"), ignoreDigest}
+	keyParts := []string{"graph-v120", runtime.GOOS, runtime.GOARCH, version, opts.Mode, opts.Command, os.Getenv("FAZEL_SCRIPT_SHELL"), ignoreDigest}
 	// Worktrees often build identical labels with different SDK versions.
 	// Keep their analysis records side by side rather than overwriting the
 	// last graph whenever a checkout changes the root module.
@@ -879,6 +880,13 @@ func (a *analyzer) resolveConfigured(l label, r *rule) (target, error) {
 		if err != nil {
 			return target{}, fmt.Errorf("%s: %w", l, err)
 		}
+		// Only the implicit ctx.attr.shard_count default may be negative.
+		if r.shardCount < 0 {
+			return target{}, fmt.Errorf("%s: shard_count must not be negative", l)
+		}
+		if r.shardCount > 50 {
+			return target{}, fmt.Errorf("%s: shard_count cannot request more than 50 shards", l)
+		}
 		if r.kind != "alias" {
 			t.cfg = a
 		}
@@ -888,6 +896,12 @@ func (a *analyzer) resolveConfigured(l label, r *rule) (target, error) {
 			t.class = r.kind
 		}
 		if a.opts.Command != "build" && len(t.programs) == 1 && r.kind != "alias" && r.kind != "test_suite" {
+			if a.opts.Command == "test" && r.shardCount > 1 {
+				if a.graph.ProgramShards == nil {
+					a.graph.ProgramShards = make(map[string]int)
+				}
+				a.graph.ProgramShards[t.programs[0]] = int(r.shardCount)
+			}
 			if info, ok := t.providers[runEnvironmentInfo.key].(*runEnvironment); ok && len(info.entries) != 0 {
 				if a.graph.ProgramEnv == nil {
 					a.graph.ProgramEnv = make(map[string][]string)

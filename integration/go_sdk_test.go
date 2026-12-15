@@ -212,7 +212,13 @@ go_library(name="goidc", srcs=select({"@rules_go//go/platform:linux_amd64": ["go
 import "github.com/google/uuid"
 var ID = uuid.Nil.String()
 `,
-			"ionic/api/BUILD.bazel": strings.Replace(read("ionic/api/BUILD.bazel"), "go_library(name=", `go_library(deps=["//lib/goidc:goidc"], name=`, 1),
+			// Loading a library for the generator also declares its sibling
+			// tests. Those tests must not add actions to the Vitest graph.
+			"ionic/api/BUILD.bazel": `load("@rules_go//go:def.bzl", "go_library", "go_test")
+go_library(name="api", srcs=["api.go"], importpath="example.org/demo/api",
+    deps=["//lib/goidc:goidc"], visibility=["//visibility:public"])
+go_test(name="api_test", srcs=["api_test.go"], embed=[":api"], shard_count=4)`,
+			"ionic/api/api_test.go": "package api\n",
 			"ionic/api/api.go": `package api
 import "example.org/demo/lib/goidc"
 var Version = "3.1.0-" + goidc.ID
@@ -459,18 +465,24 @@ func TestGoGenerator(t *testing.T) {
 	files := map[string]string{
 		"lib/buildinfo/BUILD.bazel": `load("@rules_go//go:def.bzl", "go_library", "go_test")
 go_library(name="buildinfo", srcs=["buildinfo.go"], importpath="example.org/demo/lib/buildinfo")
-go_test(name="buildinfo_test", srcs=["buildinfo_test.go"], embed=[":buildinfo"])`,
+go_test(name="buildinfo_test", srcs=["buildinfo_test.go"], embed=[":buildinfo"], shard_count=2)`,
 		"lib/buildinfo/buildinfo.go": "package buildinfo\nconst Version = \"1\"\n",
 		"lib/buildinfo/buildinfo_test.go": `package buildinfo
-import "testing"
-func TestVersion(t *testing.T) { if Version != "1" { t.Fatal(Version) } }
+import ("os"; "testing")
+func TestVersion(t *testing.T) {
+    if Version != "1" || os.Getenv("TEST_SHARD_INDEX") != "0" { t.Fatal(Version, "expected shard 0") }
+}
+func TestShardStatus(t *testing.T) {
+    if os.Getenv("TEST_TOTAL_SHARDS") != "2" || os.Getenv("TEST_SHARD_INDEX") != "1" { t.Fatal("expected shard 1 of 2") }
+    if _, err := os.Stat(os.Getenv("TEST_SHARD_STATUS_FILE")); err != nil { t.Fatal(err) }
+}
 `,
 	}
 	writeWorkspace(t, ref, files)
 	writeWorkspace(t, dir, files)
 	const test = "//lib/buildinfo:buildinfo_test"
 	bazel("test", test)
-	if out := run(t, dir, s.binary, "test", "--jobs=8", "--cache-dir="+local, "--repository_disable_download", test); !bytes.Contains(out, []byte("PASS")) {
+	if out := run(t, dir, s.binary, "test", "--jobs=8", "--cache-dir="+local, "--repository_disable_download", test); bytes.Count(out, []byte("PASS")) != 2 {
 		t.Fatalf("go_test: %s", out)
 	}
 	p.count += 403 // target stdlib, support libraries, test main and binary
