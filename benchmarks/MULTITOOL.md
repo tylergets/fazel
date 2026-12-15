@@ -48,3 +48,26 @@ staging it. The same check applies when publishing a new tool tree.
 The two runs shared the host with other checks. Compare the rows within
 each table. To reproduce the second run, use the command above with a
 `6c2e915` baseline and a `2014c59` checkout.
+
+## Recursive registrations
+
+`BenchmarkMultitoolRecursive` replaces `@project_tools//toolchains:all`
+with `@project_tools//...`. The hub's generated BUILD paths are fixed for
+one analysis request. Fazel now finds and sorts them once, then reuses
+that list for each toolchain type and configuration.
+
+| Fazel | Wall (ms) | Analysis (ms) | Inputs (ms) | Execution (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| `2ae3020` | 406.1 | 385.4 | 7.927 | 1.948 |
+| `d517cf9` | 245.3 | 232.9 | 4.195 | 1.096 |
+
+These are medians across 11 alternating pairs. Load varied considerably
+during concurrent Nix checks. Comparing within pairs, the new version
+finished faster in 9 of 11, with a median wall-time reduction of 20.1%.
+All 22 builds evaluated 517 BUILD files, restored 256 actions, executed
+none and matched all 256 Bazel 9.3.3 products.
+
+```sh
+FAZEL_BENCHMARK_BASELINE=/absolute/path/to/2ae3020/fazel nix develop -c go test \
+  -run '^$' -bench '^BenchmarkMultitoolRecursive$' -benchtime=11x -count=1 -v ./integration
+```
