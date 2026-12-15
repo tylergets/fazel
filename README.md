@@ -311,11 +311,12 @@ a Nix-pinned Go module proxy, checks `go.sum` and generates the BUILD file
 used by `//lib/goidc:goidc`. Its `REPO.bazel` metadata puts the module
 version in the linked generator. `//ionic/api/ionclient:ion_sdk_gen` uses
 upstream `go_context` to put the target OS and architecture in the schema.
-The same build registers `rules_swift` 3.1.2 toolchains. Vitest also checks
-the ordered C++ linker inputs forwarded by two `rules_python` 2.5.2
-libraries through `PyCcLinkParamsInfo`.
-All 1,223 products matched Bazel 9, including the executable.
-A fresh HTTP worker restored all 163 actions
+The same build registers `rules_swift` 3.1.2 toolchains and runs
+`//architect/processors/step_scene:compile_step_scene` as a `rules_python`
+2.5.2 action tool. Its virtual environment links to the Nix-pinned Python
+interpreter. Vitest checks that the generated scene preserves the order
+of the C++ linker inputs forwarded through `PyCcLinkParamsInfo`.
+All 1,230 products matched Bazel 9. A fresh HTTP worker restored all 170 actions
 without the Go SDK archive or any BUILD evaluations.
 
 With private Go caches, a BUILD edit used to rebuild Gazelle and fetch
@@ -1132,9 +1133,9 @@ With this file in `docs/BUILD`, `fazel build //docs:manual` writes
 | `ctx.bin_dir.path`, `ctx.configuration.default_shell_env`, `ctx.actions.write`, `expand_template`, `declare_file`, `run_shell`, `run`, `FilesToRunProvider` tools and rule or aspect `_validation` outputs | Resource-aware scheduling and full action APIs |
 | `Args.use_param_file`, `set_param_file_format` and `ctx.actions.write` with `Args`, including generated directory inputs | Custom `--min_param_file_size` and persistent workers |
 | `Args.add`, `add_all` and `add_joined` with labels, scalar values, formatting, deduplication, automatic tree expansion, `map_each` with analysis-time closures and `DirectoryExpander.expand` | Closures and complex captured globals in tree callbacks |
-| `declare_directory` alongside files and other trees in one action, tree members linking relatively to declared regular generated inputs, `declare_symlink` with a relative in-tree `target_path`, `symlink(target_file=…)` for files | Other tree links and absolute unresolved links |
+| `declare_directory` alongside files and other trees in one action, tree members linking relatively to declared regular generated inputs, `declare_symlink` with an absolute or relative in-tree `target_path`, `symlink(target_file=…)` for files | Other tree links and arbitrary relative links outside the output tree |
 | Linux `rules_go` 0.65.0 `go_library`, `go_binary` and embedded `go_test`, Go generators as exec tools and cgo with local GCC and `cc_library` dependencies | Mandatory LLVM toolchains and general cgo support |
-| Native `py_binary`, `py_library` and `py_test` with local Python 3, Bazel 7's launcher, the `rules_python` 0.25.0 `py_binary` macro and `rules_python` 2.5.2 `py_library` with runtime environment toolchains | Custom Python runtimes, zip launchers and full `rules_python` support |
+| Native `py_binary`, `py_library` and `py_test` with local Python 3, Bazel 7's launcher, the `rules_python` 0.25.0 `py_binary` macro and `rules_python` 2.5.2 libraries and executables with runtime environment or pinned `interpreter_path` toolchains | Arbitrary Python runtimes, zip launchers and full `rules_python` support |
 | Bzlmod `rules_java` 7.11.1 binaries, libraries and tests with `.java` sources, `deps`, `runtime_deps`, `exports`, `javacopts`, `jvm_flags`, JUnit or a test main, and Java binaries as genrule tools | Other Java toolchains, resources and deploy JARs |
 | `java_import` with upstream `ijar` for compilation and full runtime JARs, `java_plugin` with a processor class, `plugins` and `exported_plugins` | `generates_api` processors and full Starlark `JavaInfo` APIs |
 | `cc_library`, `cc_binary`, `cc_test` with Nix GCC; `include_prefix`, `strip_include_prefix`, `copts`, `--cxxopt`, `-c fastbuild`, `-c opt`, `-c dbg` | Custom C++ toolchains and full C++ rule attributes |

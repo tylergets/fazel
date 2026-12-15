@@ -637,6 +637,54 @@ inspect = rule(implementation=_inspect, attrs={"srcs": attr.label_list(), "extra
 	}
 }
 
+// Neither destination exists. The action consuming the links should see
+// the same normalized paths as a caller inspecting the published outputs.
+func TestUnresolvedLinks(t *testing.T) {
+	s := setup(t)
+	checkout := func() string {
+		dir := t.TempDir()
+		writeWorkspace(t, dir, map[string]string{
+			"WORKSPACE": "",
+			"BUILD": `load(":links.bzl", "links")
+links(name="links")
+genrule(name="read", srcs=[":links"], outs=["paths"], cmd="readlink $(SRCS) > $@")`,
+			"links.bzl": `def _links(ctx):
+    outputs = []
+    for name, dest in [("absolute", "/missing//sdk/../bin/python3"), ("relative", "./missing//dir/../tool/")]:
+        out = ctx.actions.declare_symlink(name)
+        ctx.actions.symlink(output=out, target_path=dest)
+        outputs.append(out)
+    return [DefaultInfo(files=depset(outputs))]
+links = rule(implementation=_links)`,
+		})
+		return dir
+	}
+	ref := s.bazel(t, checkout(), "//:read")
+	want, err := os.ReadFile(filepath.Join(ref, "paths"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	local := t.TempDir()
+	for _, strategy := range []string{"isolated", "local"} {
+		dir := checkout()
+		s.build(t, dir, local, "--spawn_strategy="+strategy, "//:read")
+		bin := filepath.Join(dir, "fazel-bin")
+		got, err := os.ReadFile(filepath.Join(bin, "paths"))
+		if err != nil || string(got) != string(want) {
+			t.Fatalf("%s: got %q, want %q: %v", strategy, got, want, err)
+		}
+		for _, name := range []string{"absolute", "relative"} {
+			dest, err := os.Readlink(filepath.Join(ref, name))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got, err := os.Readlink(filepath.Join(bin, name)); err != nil || got != dest {
+				t.Fatalf("%s %s: got %q, want %q: %v", strategy, name, got, dest, err)
+			}
+		}
+	}
+}
+
 // The consumer sees only a tree, never the generated file its link names.
 // Changing the linked bytes leaves every path and link spelling unchanged.
 func TestTreeLinkInputs(t *testing.T) {

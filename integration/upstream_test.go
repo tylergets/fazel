@@ -406,6 +406,11 @@ func (p project) scanWithRepositories(t testing.TB, root, workspace, repositorie
 				files[name] = fingerprint{link: "relative:" + target, exec: info.Mode() & 0111}
 				return nil
 			}
+			if target == os.Getenv("FAZEL_PYTHON") {
+				// rules_python embeds the pinned interpreter_path verbatim.
+				files[name] = fingerprint{link: "absolute:" + target, exec: info.Mode() & 0111}
+				return nil
+			}
 			// Normalize the two different absolute roots, preserving both
 			// the destination path and whether it is a source or an output.
 			bin, err := filepath.EvalSymlinks(root)

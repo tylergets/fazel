@@ -167,39 +167,24 @@ func (s *ruleActions) builtins() starlark.HasAttrs {
 func (s *ruleActions) symlink(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 	var output, target *ruleFile
 	var executable bool
-	var progress, relative, targetType string
+	var progress, targetPath, targetType string
 	if err := starlark.UnpackArgs("symlink", args, kwargs, "output", &output, "target_file??", &target,
-		"target_path??", &relative, "is_executable?", &executable, "progress_message?", &progress, "target_type?", &targetType); err != nil {
+		"target_path??", &targetPath, "is_executable?", &executable, "progress_message?", &progress, "target_type?", &targetType); err != nil {
 		return nil, err
 	}
 	if output.symlink {
-		// Unlike target_file, target_path may point at a sibling output
-		// that isn't built. Preserve its spelling and don't add an edge.
-		resolved := path.Join(path.Dir(output.name), relative)
-		inside := strings.HasPrefix(resolved, s.analyzer.binPrefix())
-		if !inside && !strings.HasPrefix(output.short, "../") {
-			// A virtual environment links from <workspace>/.../bin/ to
-			// a sibling repository inside the runfiles tree. Only allow
-			// a direct ascent followed by a known repository and member.
-			up := strings.Repeat("../", strings.Count(output.short, "/")+1)
-			if dest, ok := strings.CutPrefix(relative, up); ok && validTargetName(dest) {
-				repo, _, member := strings.Cut(dest, "/")
-				inside = member && s.analyzer.graph.Repositories[repo] != nil
-			}
-		}
-		if !inside {
-			repo := linkedRepository(output.name, relative)
-			r := s.analyzer.graph.Repositories[repo]
-			inside = repo != "" && r != nil && (r.Archive != nil || r.Generated != nil)
-		}
-		if target != nil || executable || relative == "" || path.IsAbs(relative) ||
-			!inside || resolved == output.name ||
+		// Bazel normalizes target_path lexically, without reading the
+		// destination or creating an input edge, even for an absolute
+		// interpreter_path in a Python virtual environment.
+		dest := path.Clean(targetPath)
+		if target != nil || executable || targetPath == "" || strings.IndexByte(targetPath, 0) >= 0 ||
+			!path.IsAbs(dest) && !s.validRelativeLink(output, dest) ||
 			(targetType != "" && targetType != "directory" && targetType != "file") {
-			return nil, fmt.Errorf("invalid unresolved symlink %s -> %q", output, relative)
+			return nil, fmt.Errorf("invalid unresolved symlink %s -> %q", output, targetPath)
 		}
-		return starlark.None, s.register(&action{LinkTarget: relative}, starlark.Tuple{output}, progress)
+		return starlark.None, s.register(&action{LinkTarget: dest}, starlark.Tuple{output}, progress)
 	}
-	if target == nil || relative != "" || targetType != "" || output.directory || target.directory {
+	if target == nil || targetPath != "" || targetType != "" || output.directory || target.directory {
 		return nil, fmt.Errorf("expected a file symlink with target_file")
 	}
 	if !s.available(target) {
@@ -210,6 +195,27 @@ func (s *ruleActions) symlink(_ *starlark.Thread, _ *starlark.Builtin, args star
 		act.Link = executableLink
 	}
 	return starlark.None, s.register(&act, starlark.Tuple{output}, progress)
+}
+
+func (s *ruleActions) validRelativeLink(output *ruleFile, relative string) bool {
+	resolved := path.Join(path.Dir(output.name), relative)
+	if strings.HasPrefix(resolved, s.analyzer.binPrefix()) {
+		return resolved != output.name
+	}
+	if !strings.HasPrefix(output.short, "../") {
+		// A virtual environment links from <workspace>/.../bin/ to
+		// a sibling repository inside the runfiles tree.
+		up := strings.Repeat("../", strings.Count(output.short, "/")+1)
+		if dest, ok := strings.CutPrefix(relative, up); ok && validTargetName(dest) {
+			repo, _, member := strings.Cut(dest, "/")
+			if member && s.analyzer.graph.Repositories[repo] != nil {
+				return true
+			}
+		}
+	}
+	repo := linkedRepository(output.name, relative)
+	r := s.analyzer.graph.Repositories[repo]
+	return repo != "" && r != nil && (r.Archive != nil || r.Generated != nil)
 }
 
 func (s *ruleActions) declare(name, kind string) (*ruleFile, error) {

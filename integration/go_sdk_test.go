@@ -198,6 +198,7 @@ bazel_dep(name="rules_swift", version="3.1.2")
 swift = use_extension("@rules_swift//swift:extensions.bzl", "non_module_deps")
 use_repo(swift, "build_bazel_rules_swift_local_config")
 register_toolchains("@build_bazel_rules_swift_local_config//:all")
+register_toolchains("//architect/processors/step_scene:nix_python")
 register_toolchains("@rules_python//python/runtime_env_toolchains:all")
 ` + goGeneratorModule(t, dir) + gazelleModule + `
 bazel_dep(name="llvm", version="0.8.27")
@@ -216,14 +217,33 @@ register_toolchains("@glibc//:all")
 			// The first py_library forwards an empty linking context. The
 			// second merges that context with two CcInfo dependencies.
 			"architect/processors/step_scene/BUILD": `load("@rules_python//python:py_library.bzl", "py_library")
+load("@rules_python//python:py_binary.bzl", "py_binary")
+load("@rules_python//python:py_runtime.bzl", "py_runtime")
+load("@rules_python//python:py_runtime_pair.bzl", "py_runtime_pair")
 load(":scene.bzl", "link", "scene")
+py_runtime(name="nix", interpreter_path="` + os.Getenv("FAZEL_PYTHON") + `",
+    stub_shebang="#!` + os.Getenv("FAZEL_PYTHON") + `", python_version="PY3")
+py_runtime_pair(name="pair", py3_runtime=":nix")
+toolchain(name="nix_python", toolchain=":pair", toolchain_type="@rules_python//python:toolchain_type")
 link(name="geometry")
 link(name="mesh")
 py_library(name="core", srcs=["core.py"])
-py_library(name="compile_step_scene", srcs=["compiler.py"], deps=[":core", ":geometry", ":mesh"])
-scene(name="data", dep=":compile_step_scene", visibility=["//:__pkg__"])`,
-			"architect/processors/step_scene/core.py":     "def load(): pass\n",
-			"architect/processors/step_scene/compiler.py": "import core\n",
+py_library(name="compiler", srcs=["compiler.py"], deps=[":core", ":geometry", ":mesh"])
+py_binary(name="compile_step_scene", srcs=["compile_step_scene.py"], deps=[":compiler"], legacy_create_init=False)
+scene(name="data", dep=":compiler", tool=":compile_step_scene", visibility=["//:__pkg__"])`,
+			"architect/processors/step_scene/core.py": `def scene(parts):
+    return {"parts": parts}
+`,
+			"architect/processors/step_scene/compiler.py": `import json
+from architect.processors.step_scene.core import scene
+def compile_scene(parts):
+    return json.dumps(scene(parts))
+`,
+			"architect/processors/step_scene/compile_step_scene.py": `from pathlib import Path
+import sys
+from architect.processors.step_scene.compiler import compile_scene
+Path(sys.argv[1]).write_text(compile_scene(sys.argv[2:]))
+`,
 			"architect/processors/step_scene/scene.bzl": `load("@rules_cc//cc/common:cc_info.bzl", "CcInfo")
 load("@rules_cc//cc/common:cc_common.bzl", "cc_common")
 load("@rules_python//python:py_cc_link_params_info.bzl", "PyCcLinkParamsInfo")
@@ -235,9 +255,10 @@ link = rule(implementation=_link)
 def _scene(ctx):
     info = ctx.attr.dep[PyCcLinkParamsInfo].cc_info
     out = ctx.actions.declare_file("scene.json")
-    ctx.actions.write(out, json.encode([x.owner.name for x in info.linking_context.linker_inputs.to_list()]))
+    ctx.actions.run(executable=ctx.executable.tool, outputs=[out], use_default_shell_env=True,
+        arguments=[out.path] + [x.owner.name for x in info.linking_context.linker_inputs.to_list()])
     return [DefaultInfo(files=depset([out]))]
-scene = rule(implementation=_scene, attrs={"dep":attr.label()})`,
+scene = rule(implementation=_scene, attrs={"dep":attr.label(), "tool":attr.label(executable=True, cfg="exec")})`,
 			"lib/goidc/BUILD.bazel": `load("@rules_go//go:def.bzl", "go_library")
 go_library(name="goidc", srcs=select({"@rules_go//go/platform:linux_amd64": ["goidc.go"]}), importpath="example.org/demo/lib/goidc",
     deps=["@com_github_google_uuid//:uuid"], visibility=["//visibility:public"])`,
@@ -269,7 +290,7 @@ var Version = "3.1.0-" + goidc.ID + "-" + platform
 `,
 			"case0.test.js": `test("generated inputs", () => {
     expect(require("./schema.json")).toEqual({openapi:"3.1.0-00000000-0000-0000-0000-000000000000-linux/amd64"});
-    expect(require("./architect/processors/step_scene/scene.json")).toEqual(["geometry", "mesh"]);
+    expect(require("./architect/processors/step_scene/scene.json")).toEqual({parts:["geometry", "mesh"]});
 });`,
 		})
 		return dir
@@ -282,7 +303,7 @@ var Version = "3.1.0-" + goidc.ID + "-" + platform
 	flags = append(flags, gazelleRepoFlags...)
 	run(t, ref, os.Getenv("BAZEL_9"), bazel9Args(t.TempDir(), "build", append(flags, p.targets...)...)...)
 	p.src = goGenerator.src
-	p.count += 403 // scene metadata, generated SDK source, pure-Go generator, schema and two additional libraries
+	p.count += 410 // Python tool and scene, generated SDK source, pure-Go generator, schema and two additional libraries
 	products := func(dir, tool string) map[string]fingerprint {
 		t.Helper()
 		files := p.products(t, filepath.Join(dir, tool+"-bin"))
@@ -317,7 +338,7 @@ var Version = "3.1.0-" + goidc.ID + "-" + platform
 		if version != "" {
 			compareProducts(t, want, products(dir, "fazel"))
 			// Prime the separate build graph with the test's action results.
-			if st := s.build(t, dir, local, targets...); st.Executed != 0 || st.Restored != 163 {
+			if st := s.build(t, dir, local, targets...); st.Executed != 0 || st.Restored != 170 {
 				t.Fatalf("build after test: %+v", st)
 			}
 			t.Run("fresh worker without Go SDK", func(t *testing.T) {
@@ -326,7 +347,7 @@ var Version = "3.1.0-" + goidc.ID + "-" + platform
 				omitDistFiles(t, "go1.27.4.linux-amd64.tar.gz", "")
 				fresh := checkout(true)
 				st := s.build(t, fresh, t.TempDir(), append([]string{"--remote-cache=" + remote.URL}, targets...)...)
-				if !st.Hit || st.Evaluations != 0 || st.Executed != 0 || st.Restored != 163 {
+				if !st.Hit || st.Evaluations != 0 || st.Executed != 0 || st.Restored != 170 {
 					t.Fatalf("fresh worker: %+v", st)
 				}
 				compareProducts(t, want, products(fresh, "fazel"))
