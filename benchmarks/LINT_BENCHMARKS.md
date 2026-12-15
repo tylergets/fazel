@@ -123,3 +123,25 @@ and product comparisons were outside the timed interval.
 FAZEL_BENCHMARK_BASELINE=/absolute/path/to/cdec0c3/fazel nix develop -c go test \
   -run '^$' -bench '^BenchmarkLintWorktrees$' -benchtime=10x -count=1 -v ./integration
 ```
+
+## Moving a tool lockfile between branches
+
+`BenchmarkLintWatchSets` adds a second difference to the Ruff example:
+one checkout moves `multitool.lock.json` into `tools/` and updates
+`tools.MODULE.bazel`. The root `MODULE.bazel` includes the same fragment
+in both trees. The `rules_multitool` extension now reads a different file.
+
+| Fazel | Wall (ms) | Analysis | Inputs | Execution | BUILD evaluations |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `5e366cb` | 540.3 | 522.9 | 0.431 | 1.665 | 165 |
+| `dd21c1e` | 19.06 | 7.016 | 0.334 | 2.048 | 0 |
+
+Medians of ten alternating pairs with the same setup as above. All 20
+builds restored eight actions and matched the 12 Bazel 9.3.3 products
+for their checkout. Keeping both sets of watched paths avoided reanalysis
+on every switch. The host ran other checks during the measurement.
+
+```sh
+FAZEL_BENCHMARK_BASELINE=/absolute/path/to/5e366cb/fazel nix develop -c go test \
+  -run '^$' -bench '^BenchmarkLintWatchSets$' -benchtime=10x -count=1 -v ./integration
+```
