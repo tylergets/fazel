@@ -1142,7 +1142,8 @@ flag_alias(name="build_python_zip", starlark_flag="//python/config_settings:buil
 bazel_dep(name="common", version="1.2")
 bazel_dep(name="bridge", version="1")`,
 			"BUILD": `load("@bridge//:copy.bzl", "COPY")
-genrule(name="copy",srcs=["@common//:text","@bridge//:via"],outs=["out"],cmd=COPY)`,
+genrule(name="copy",srcs=["@common//:text","@bridge//:via","suffix"],outs=["out"],cmd=COPY)`,
+			"suffix": "",
 		})
 		return dir
 	}
@@ -1168,7 +1169,7 @@ genrule(name="copy",srcs=["@common//:text","@bridge//:via"],outs=["out"],cmd=COP
 	addModule("common", "1.10", commonDeps, map[string]string{"BUILD": `exports_files(["text"])`, "text": "replacement\n"})
 	build(local, false, "replacement\n")
 	// An overlay can replace an existing member without changing the tarball.
-	// A worker with only the remote graph still needs the overlay's bytes.
+	// A worker with only the remote graph needs the archive on an action miss.
 	const dir = "modules/common/1.10/"
 	src, err := os.ReadFile(filepath.Join(registry, dir, "source.json"))
 	if err != nil {
@@ -1217,40 +1218,48 @@ genrule(name="copy",srcs=["@common//:text","@bridge//:via"],outs=["out"],cmd=COP
 		t.Fatal(err)
 	}
 	worker := t.TempDir()
+	if st := s.build(t, checkout(), worker, "--repository_disable_download", "--remote-cache="+remote.URL, "//:copy"); !st.Hit || st.Restored != 1 {
+		t.Fatalf("offline worker should restore the cached overlay result: %+v", st)
+	}
+	edited := func(suffix string) string {
+		dir := checkout()
+		writeWorkspace(t, dir, map[string]string{"suffix": suffix})
+		return dir
+	}
 	offline := exec.CommandContext(t.Context(), s.binary, "build", "--repository_disable_download", "--cache-dir="+worker, "--remote-cache="+remote.URL, "//:copy")
-	offline.Dir = checkout()
+	offline.Dir = edited("first edit\n")
 	if log, err := offline.CombinedOutput(); err == nil || !bytes.Contains(log, []byte("repository downloads disabled")) {
 		t.Fatalf("expected missing offline input: %v %s", err, log)
 	}
 	fetch := exec.CommandContext(t.Context(), s.binary, "build", "--progress", "--stats", "--cache-dir="+worker, "--remote-cache="+remote.URL, "//:copy")
-	fetch.Dir = checkout()
+	fetch.Dir = offline.Dir
 	var progress bytes.Buffer
 	fetch.Stderr = &progress
 	out, err := fetch.Output()
 	var st stats
-	if err != nil || json.Unmarshal(out, &st) != nil || !st.Hit || st.Executed != 0 {
-		t.Fatalf("remote restore with progress: %v %s %s", err, out, &progress)
+	if err != nil || json.Unmarshal(out, &st) != nil || !st.Hit || st.Executed != 1 {
+		t.Fatalf("first miss with progress: %v %s %s", err, out, &progress)
 	}
 	if !bytes.Contains(progress.Bytes(), []byte("Fetching registry common-1.10.tar")) ||
 		!bytes.Contains(progress.Bytes(), fmt.Appendf(nil, "Fetched registry common-1.10.tar (%.1f KiB)", float64(len(archive))/1024)) ||
 		bytes.ContainsAny(progress.Bytes(), "\r\x1b") {
 		t.Fatalf("expected plain download progress on stderr: %q", &progress)
 	}
-	if got, err := os.ReadFile(filepath.Join(fetch.Dir, "fazel-bin/out")); err != nil || string(got) != text {
+	if got, err := os.ReadFile(filepath.Join(fetch.Dir, "fazel-bin/out")); err != nil || string(got) != text+"first edit\n" {
 		t.Fatalf("restored overlay: %q %v", got, err)
 	}
 	origin.Close()
 	if err := os.RemoveAll(filepath.Join(worker, "repositories")); err != nil {
 		t.Fatal(err)
 	}
-	if st := s.build(t, checkout(), worker, "--repository_disable_download", "//:copy"); !st.Hit || st.Executed != 0 {
+	if st := s.build(t, edited("second edit\n"), worker, "--repository_disable_download", "//:copy"); !st.Hit || st.Executed != 1 {
 		t.Fatalf("offline restore from downloaded archive: %+v", st)
 	}
-	// A fresh worker must still verify the compressed bytes, even when the
-	// overlay masks the changed file and all actions are already cached.
+	// The first miss must verify the compressed bytes even when the
+	// overlay masks the changed file.
 	writeArchive(t, dist, "common-1.10.tar", map[string]string{"text": "modified"})
 	cmd := exec.CommandContext(t.Context(), s.binary, "build", "--cache-dir="+t.TempDir(), "--remote-cache="+remote.URL, "//:copy")
-	cmd.Dir = checkout()
+	cmd.Dir = edited("third edit\n")
 	if log, err := cmd.CombinedOutput(); err == nil || !bytes.Contains(log, []byte("SHA-512 mismatch")) {
 		t.Fatalf("expected corrupt archive rejection: %v %s", err, log)
 	}
