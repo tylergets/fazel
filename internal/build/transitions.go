@@ -149,6 +149,15 @@ func defineTransition(thread *starlark.Thread, _ *starlark.Builtin, args starlar
 	return t, nil
 }
 
+// The configuration fingerprint uses canonical repository names, never
+// apparent aliases or execroot paths. Only the main repo omits its @@.
+func (l label) settingKey() string {
+	if repo, _ := splitRepository(l.pkg); repo != "" {
+		return labelValue{l}.String()
+	}
+	return l.String()
+}
+
 // Keep apparent keys in the Starlark dictionary but resolve settings in
 // the declaring .bzl's mapping only when its transition is actually used.
 func (a *analyzer) transitionKey(t *transition, key string) (string, error) {
@@ -156,7 +165,7 @@ func (a *analyzer) transitionKey(t *transition, key string) (string, error) {
 		return key, nil
 	}
 	l, err := a.parseLabel(t.pkg, key)
-	return l.String(), err
+	return l.settingKey(), err
 }
 
 func (a *analyzer) cpu() string {
@@ -204,8 +213,8 @@ func (a *analyzer) settingDefault(key string) (starlark.Value, error) {
 	case stampOption:
 		return starlark.False, nil
 	}
-	l, err := parseLabel("", key)
-	if err != nil || l.String() != key || l.pkg == "command_line_option" {
+	l, err := a.parseLabelMode("", key, true)
+	if err != nil || l.settingKey() != key || l.pkg == "command_line_option" {
 		return nil, fmt.Errorf("unsupported transition option %q", key)
 	}
 	f, err := a.load(l.pkg)
@@ -256,7 +265,7 @@ func (p *loader) flagValue(match flagMatch) (starlark.Value, error) {
 	if err != nil {
 		return nil, err
 	}
-	if v := p.a.settings[l.String()]; v != nil {
+	if v := p.a.settings[l.settingKey()]; v != nil {
 		return v, nil
 	}
 	rules := p.rules
@@ -437,9 +446,7 @@ func settingText(v starlark.Value) string {
 	case starlark.Bool:
 		return strings.ToLower(val.String())
 	case labelValue:
-		if repo, _ := splitRepository(val.pkg); repo == "" {
-			return val.label.String()
-		}
+		return val.settingKey()
 	}
 	return v.String()
 }

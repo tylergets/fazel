@@ -544,7 +544,7 @@ func analyze(targets []string, store cache.Store, stats *Stats, opts Options) (g
 	if err != nil {
 		return graph{}, err
 	}
-	keyParts := []string{"graph-v95", runtime.GOOS, runtime.GOARCH, version, opts.Mode, opts.Command, os.Getenv("FAZEL_SCRIPT_SHELL"), ignoreDigest}
+	keyParts := []string{"graph-v96", runtime.GOOS, runtime.GOARCH, version, opts.Mode, opts.Command, os.Getenv("FAZEL_SCRIPT_SHELL"), ignoreDigest}
 	// Worktrees often build identical labels with different SDK versions.
 	// Keep their analysis records side by side rather than overwriting the
 	// last graph whenever a checkout changes the root module.
@@ -791,10 +791,11 @@ func (a *analyzer) resolve(l label, from string) (target, error) {
 		var cfg *analyzer
 		if r.custom.cfg == noneTransition {
 			cfg = a.noConfig()
+		} else if tr := r.custom.incoming; tr == nil {
+			return target{}, fmt.Errorf("%s: %w", l, r.selectErr)
+		} else if tr.result != nil {
+			cfg = tr.result
 		} else {
-			if r.custom.incoming == nil && r.selectErr != nil {
-				return target{}, fmt.Errorf("%s: %w", l, r.selectErr)
-			}
 			if a.active[l] {
 				return target{}, fmt.Errorf("dependency cycle at %s", l)
 			}
@@ -804,11 +805,12 @@ func (a *analyzer) resolve(l label, from string) (target, error) {
 			if err != nil {
 				return target{}, fmt.Errorf("%s: %w", l, err)
 			}
-			branches, err := a.transition(r.custom.cfg, r.custom.incoming, true)
+			branches, err := a.transition(r.custom.cfg, tr.attrs, true)
 			if err != nil {
 				return target{}, fmt.Errorf("%s: %w", l, err)
 			}
 			cfg = branches[0].cfg
+			tr.result, tr.attrs = cfg, nil
 		}
 		if cfg != a {
 			a = cfg

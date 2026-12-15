@@ -354,6 +354,61 @@ inspect = rule(implementation = _inspect, cfg = _incoming, attrs = {
 	}
 }
 
+// The fingerprint must use the canonical name of the external setting,
+// sorted after the main one. Splitting back to both declaration defaults
+// must also restore the original providers and configuration directory.
+func TestExternalLabelSettings(t *testing.T) {
+	s := setup(t)
+	t.Setenv("USE_BAZEL_VERSION", "9.3.3")
+	files := map[string]string{
+		"MODULE.bazel": `module(name = "demo")
+bazel_dep(name = "platforms", version = "1.1.0")
+bazel_dep(name = "library", repo_name = "lib")
+local_path_override(module_name = "library", path = "lib")`,
+		"lib/MODULE.bazel": `module(name = "library")`,
+		"lib/BUILD": `load(":defs.bzl", "data", "inspect")
+package(default_visibility = ["//visibility:public"])
+label_setting(name = "setting", build_setting_default = ":first")
+data(name = "first")
+data(name = "second")
+config_setting(name = "other", flag_values = {":setting": ":second"})
+inspect(name = "info", group = ":setting",
+        selection = select({":other": "other", "//conditions:default": "base"}))`,
+		"lib/defs.bzl": `Info = provider(fields = ["value"])
+def _data(ctx):
+    return [Info(value = ctx.label.name)]
+data = rule(implementation = _data)
+def _inspect(ctx):
+    return [Info(value = "%s %s %s" % (ctx.var["BINDIR"], ctx.attr.group[Info].value, ctx.attr.selection))]
+inspect = rule(implementation = _inspect, attrs = {
+    "group": attr.label(providers = [Info]), "selection": attr.string(),
+})`,
+		"BUILD": `load(":defs.bzl", "collect")
+label_flag(name = "local", build_setting_default = "@lib//:first")
+collect(name = "report", dep = "@lib//:info")`,
+		"defs.bzl": `load("@lib//:defs.bzl", "Info")
+_keys = [str(Label("@lib//:setting")), "//:local"]
+def _select(settings, attr):
+    return {k: Label("@lib//:second") for k in _keys}
+_second = transition(implementation = _select, inputs = [], outputs = _keys)
+def _split(settings, attr):
+    return {"base": {k: Label("@lib//:first") for k in _keys}, "other": settings}
+_variants = transition(implementation = _split, inputs = _keys, outputs = _keys)
+def _collect(ctx):
+    out = ctx.actions.declare_file("result")
+    ctx.actions.write(out, "".join([k + " " + v[Info].value + "\n" for k, v in ctx.split_attr.dep.items()]))
+    return [DefaultInfo(files = depset([out]))]
+collect = rule(implementation = _collect, cfg = _second, attrs = {"dep": attr.label(cfg = _variants)})`,
+	}
+	ref, dir := t.TempDir(), t.TempDir()
+	writeWorkspace(t, ref, files)
+	writeWorkspace(t, dir, files)
+	run(t, ref, os.Getenv("BAZEL_9"), bazel9Args(t.TempDir(), "build", "//:report")...)
+	s.build(t, dir, t.TempDir(), "//:report")
+	p := project{name: "external label settings", count: 1}
+	compareProducts(t, p.products(t, filepath.Join(ref, "bazel-bin")), p.products(t, filepath.Join(dir, "fazel-bin")))
+}
+
 // The base and transitioned modes must never publish the same checkout
 // file. Compare every configured product after a fresh-checkout restore.
 func TestModeTransitions(t *testing.T) {
@@ -409,6 +464,42 @@ variants = rule(implementation = _variants, attrs = {"dep": attr.label(cfg = spl
 			compareProducts(t, p.products(t, filepath.Join(ref, "bazel-out", config, "bin")), p.products(t, bin))
 		}
 	}
+}
+
+// Many targets share a transitioned runtime. The inputs of its transition
+// belong to the runtime's declaration, not to the consuming target.
+func BenchmarkIncomingAnalysis(b *testing.B) {
+	files := map[string]string{
+		"WORKSPACE": "",
+		"BUILD": `load(":defs.bzl", "runtime", "consumer", "report", "variant")
+variant(name = "variant", build_setting_default = "default")
+[filegroup(name = "asset%d" % i) for i in range(64)]
+runtime(name = "shared", assets = [":asset%d" % i for i in range(64)], variant = ":variant")
+[consumer(name = "user%d" % i, runtime = ":shared") for i in range(1024)]
+report(name = "report", users = [":user%d" % i for i in range(1024)])`,
+		"defs.bzl": `Info = provider(fields = ["value"])
+def _variant(ctx):
+    return [Info(value = ctx.build_setting_value)]
+variant = rule(implementation = _variant, build_setting = config.string())
+def _select(settings, attr):
+    return {"//:variant": "%s-%d" % (settings["//:variant"], len(attr.assets))}
+_cfg = transition(implementation = _select, inputs = ["//:variant"], outputs = ["//:variant"])
+def _runtime(ctx):
+    return [Info(value = ctx.attr.variant[Info].value + " " + ctx.var["BINDIR"])]
+runtime = rule(implementation = _runtime, cfg = _cfg, attrs = {
+    "assets": attr.label_list(), "variant": attr.label(),
+    "_allowlist_function_transition": attr.label(default = "@bazel_tools//tools/allowlists/function_transition_allowlist"),
+})
+def _consumer(ctx):
+    return [Info(value = ctx.label.name + " " + ctx.attr.runtime[Info].value)]
+consumer = rule(implementation = _consumer, attrs = {"runtime": attr.label()})
+def _report(ctx):
+    out = ctx.actions.declare_file("users.txt")
+    ctx.actions.write(out, "\n".join([u[Info].value for u in ctx.attr.users]))
+    return [DefaultInfo(files = depset([out]))]
+report = rule(implementation = _report, attrs = {"users": attr.label_list()})`,
+	}
+	benchmarkFootprint(b, "//:report", 1, func(dir string) { writeWorkspace(b, dir, files) })
 }
 
 // Force a single BUILD file through sixteen configurations. Every variant

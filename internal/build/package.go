@@ -852,7 +852,7 @@ func (p *loader) unpackNative(r *rule, kwargs []starlark.Tuple) error {
 	}
 	if r.labelDefault != nil {
 		r.actual = string(*r.labelDefault)
-		if target, ok := p.a.settings[(label{p.pkg, r.name}).String()].(labelValue); ok {
+		if target, ok := p.a.settings[(label{p.pkg, r.name}).settingKey()].(labelValue); ok {
 			r.actual = target.String()
 		}
 	}
@@ -1150,8 +1150,8 @@ func (p *loader) builtin(thread *starlark.Thread, fn *starlark.Builtin, args sta
 		if err := unpack("choices", &choices, "no_match_error?", &msg); err != nil {
 			return nil, err
 		}
-		// Keep selects symbolic until declaration, even for earlier conditions:
-		// incoming transitions may not read configurable attributes.
+		// Keep selects symbolic: incoming rule transitions and their
+		// implementations may evaluate them in different configurations.
 		return &selectExpr{Struct: record("select", nil), choices: choices, message: msg}, nil
 	case "glob", "subpackages":
 		g := globRecord{Pkg: p.pkg, Subpackages: fn.Name() == "subpackages"}

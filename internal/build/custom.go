@@ -21,7 +21,7 @@ type customRule struct {
 	class      string
 	defPkg     string
 	cfg        *transition
-	incoming   starlark.StringDict
+	incoming   *ruleTransition
 	setting    starlark.Value
 	toolchains toolchainRequirements
 	groups     execGroups
@@ -32,6 +32,13 @@ type customRule struct {
 	inputs     map[string]inputAttr
 	outputs    map[string][]string
 	deferred   []pendingAttr
+}
+
+// A rule declaration belongs to one incoming configuration. All its
+// consumers (including references to its outputs) share one transition.
+type ruleTransition struct {
+	attrs  starlark.StringDict
+	result *analyzer
 }
 
 type pendingAttr struct {
@@ -694,7 +701,7 @@ func (p *loader) defineRule(thread *starlark.Thread, _ *starlark.Builtin, args s
 			return nil, fmt.Errorf("build_setting_default must be a %s", setting.kind)
 		}
 		if cfg != nil && cfg != noneTransition {
-			c.incoming = starlark.StringDict{"name": starlark.String(r.name)}
+			c.incoming = &ruleTransition{attrs: starlark.StringDict{"name": starlark.String(r.name)}}
 		}
 		for i := range fields {
 			f := &fields[i]
@@ -712,7 +719,7 @@ func (p *loader) defineRule(thread *starlark.Thread, _ *starlark.Builtin, args s
 			val := cmp.Or(values[i], f.def)
 			_, selected := val.(*selectExpr)
 			if c.incoming != nil && !selected && f.compute == nil && val != nil {
-				c.incoming[f.name] = val
+				c.incoming.attrs[f.name] = val
 			}
 			// A select key can require an entire SDK repository. Wait for
 			// this configured target to be visited, except for outputs needed
@@ -1026,12 +1033,13 @@ type textAction struct {
 // Rule transitions see selects in the incoming configuration. Keep the
 // original expressions for the implementation in the resulting configuration.
 func (a *analyzer) incomingAttrs(pkg string, c *customRule) error {
+	attrs := c.incoming.attrs
 	f := a.files[pkg]
 	p := loader{a: a, pkg: pkg, conditions: f.conditions, rules: f.rules, configured: true}
 	for _, attr := range c.deferred {
 		field := attr.field
 		expr, ok := attr.value.(*selectExpr)
-		if !ok || c.incoming[field.name] != nil {
+		if !ok || attrs[field.name] != nil {
 			continue
 		}
 		val, err := expr.resolve(&p)
@@ -1045,9 +1053,9 @@ func (a *analyzer) incomingAttrs(pkg string, c *customRule) error {
 		if err != nil {
 			return err
 		}
-		c.incoming[field.name] = val
+		attrs[field.name] = val
 	}
-	return a.transitionLabels(pkg, c, c.incoming)
+	return a.transitionLabels(pkg, c, attrs)
 }
 
 // Transitions see Labels before dependency resolution. The caller's BUILD
@@ -1097,8 +1105,19 @@ func (a *analyzer) configureContext(l label, r *rule, ctx *ruleContext) ([]label
 			if err := r.bindAttr(&p, attr.field, attr.value); err != nil {
 				return nil, err
 			}
+			if _, selected := attr.value.(*selectExpr); selected && c.incoming != nil && c.incoming.result == nil {
+				c.incoming.attrs[attr.field.name] = c.values[attr.field.name]
+			}
 		}
 		c.deferred = nil
+	}
+	// This rule may first be reached as the destination of a transition
+	// from another configuration. Preserve its own incoming values before
+	// replacing Labels with Targets, in case it is later requested directly.
+	if tr := c.incoming; tr != nil && tr.result == nil {
+		if err := a.transitionLabels(l.pkg, c, tr.attrs); err != nil {
+			return nil, err
+		}
 	}
 	inputs, outputs := starlark.StringDict{}, starlark.StringDict{}
 	filesByAttr, executables := fileAttributes{}, starlark.StringDict{}
@@ -1329,7 +1348,7 @@ func (a *analyzer) configureContext(l label, r *rule, ctx *ruleContext) ([]label
 		ctx.split = record("split_attr", split)
 	}
 	if c.setting != nil {
-		ctx.setting = a.settings[l.String()]
+		ctx.setting = a.settings[l.settingKey()]
 		if ctx.setting == nil {
 			ctx.setting = c.setting
 		}
