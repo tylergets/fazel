@@ -116,6 +116,13 @@ action keys. Replacing just `ar` reuses the objects. In `dbg` mode the
 example's custom compile embeds the absolute execution directory in DWARF,
 so its object, archive and binary differ between Bazel and Fazel.
 
+With `rules_cc` 0.2.30, Fazel runs the upstream Starlark feature selection
+and variable construction for `//examples/my_c_compile:foo`. `TestModernCC`
+compares the object, C++17 command line, platform labels and Make variables
+with Bazel 9.3.3 in `fastbuild` and `opt`. The optimized build disables
+`random_seed`, enables `treat_warnings_as_errors` and adds a `--cxxopt`.
+The newer `cc_binary` and `cc_library` implementations aren't supported yet.
+
 The [rules_cc benchmark](benchmarks/CCAPI_BENCHMARKS.md) runs the archive
 example in five cache states. Editing `foo.c` changes only `object.o`,
 `archive.a` and `main`. Both tools reuse the other two objects. Medians
@@ -268,7 +275,7 @@ Chalk and JSONPath Plus, including transitive and peer dependencies. All
 reruns extraction, linking and compilation. The emitted JavaScript is
 identical, so the Node action reuses its cached result.
 
-Together with the Bazel 7 suite, that covers **36 workloads and 3,640
+Together with the Bazel 7 suite and `TestModernCC`, that covers **37 workloads and 3,643
 products per cache state**.
 
 `TestBuildifier` runs `//:format` with upstream `buildifier_prebuilt`
@@ -855,7 +862,7 @@ With this file in `docs/BUILD`, `fazel build //docs:manual` writes
 | `toolchains` with `TemplateVariableInfo` in genrules and C++ `copts`, `ctx.var` for `COMPILATION_MODE`, `TARGET_CPU`, `BINDIR` and `GENDIR` | Full Make variable expansion |
 | Computed private label and label-list defaults, `values` constraints for strings and integers, forward references in `select` | Configurable attributes as inputs to rule transitions |
 | Starlark rule and attribute transitions, named splits, `ctx.split_attr`, `ctx.build_setting_value`, `flag_values`, native `cpu`, `compilation_mode`, `platform_suffix`, `platforms` and `test_arg`, host settings and local host execution priority | Arbitrary execution platforms, command-line overrides for Starlark settings and transitions inside exec configurations |
-| Custom `rule` implementations with label, label-keyed dictionary, output, string, string list, boolean and integer attributes, `provider` fields and initializers, `DefaultInfo`, named output groups and transitive file or provider depsets | Arbitrary depset elements and orders other than default and postorder |
+| Custom `rule` implementations with label, label-keyed dictionary, output, string, string list, boolean and integer attributes, `provider` fields and initializers, `DefaultInfo`, named output groups and transitive file, string or provider depsets | Arbitrary depset elements and orders other than default and postorder |
 | Provider-only aspects with `ctx.label`, `ctx.rule.kind`, binary argument and location attributes, Make and location expansion, `required_providers`, `provides` and dynamic `toolchains_aspects` on genrules; `config_common.FeatureFlagInfo` in `flag_values` | General rule attribute inspection, attribute propagation, aspect actions and C++ feature configuration |
 | Starlark `executable` and `test` rules, `ctx.outputs.executable`, `args`, `DefaultInfo`, `ctx.runfiles`, `merge`, `merge_all` and `ctx.expand_location` with explicit targets | Runfiles symlink maps and full test attributes |
 | `ctx.bin_dir.path`, `ctx.configuration.default_shell_env`, `ctx.actions.write`, `expand_template`, `declare_file`, `run_shell`, `run`, `FilesToRunProvider` tools and target `_validation` outputs | Resource-aware scheduling and full action APIs |

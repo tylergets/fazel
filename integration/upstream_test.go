@@ -1043,15 +1043,9 @@ func TestPnpmLinkAllPackages(t *testing.T) {
 	checkRulesJS(t, linkedProject, "build")
 }
 
-func checkRulesJS(t *testing.T, p project, command string) {
-	s := setup(t)
-	t.Setenv("USE_BAZEL_VERSION", "9.3.3")
-	oracle := p.checkout(t)
-	args := bazel9Args(t.TempDir(), command, "--test_output=errors", "--nocache_test_results", "--jobs=8")
-	run(t, oracle, os.Getenv("BAZEL_9"), append(args, p.targets...)...)
-	want := p.products(t, filepath.Join(oracle, "bazel-bin"))
-	local := t.TempDir()
-	var dir string
+func (s suite) checkProjectCaches(t *testing.T, p project, want map[string]fingerprint) (dir, local, primed string) {
+	t.Helper()
+	local = t.TempDir()
 	for _, warm := range []bool{false, true} {
 		dir = p.checkout(t)
 		st := s.build(t, dir, local, p.targets...)
@@ -1065,7 +1059,7 @@ func checkRulesJS(t *testing.T, p project, command string) {
 	// toolchain repositories from the shared graph and offline distdir.
 	remote := httptest.NewServer(cache.Store{Dir: local}.Handler())
 	defer remote.Close()
-	primed := local
+	primed = local
 	dir, local = p.checkout(t), t.TempDir()
 	st := s.build(t, dir, local, append([]string{"--jobs=8", "--remote-cache=" + remote.URL}, p.targets...)...)
 	if !st.Hit || st.Evaluations != 0 || st.Executed != 0 || st.Restored != p.actions() {
@@ -1073,6 +1067,17 @@ func checkRulesJS(t *testing.T, p project, command string) {
 	}
 	compareProducts(t, want, p.products(t, filepath.Join(dir, "fazel-bin")))
 	t.Logf("fresh HTTP worker restored %d actions with zero BUILD evaluations", st.Restored)
+	return dir, local, primed
+}
+
+func checkRulesJS(t *testing.T, p project, command string) {
+	s := setup(t)
+	t.Setenv("USE_BAZEL_VERSION", "9.3.3")
+	oracle := p.checkout(t)
+	args := bazel9Args(t.TempDir(), command, "--test_output=errors", "--nocache_test_results", "--jobs=8")
+	run(t, oracle, os.Getenv("BAZEL_9"), append(args, p.targets...)...)
+	want := p.products(t, filepath.Join(oracle, "bazel-bin"))
+	dir, local, primed := s.checkProjectCaches(t, p, want)
 	if p.translatesLock() {
 		if p.src == linkedProject.src {
 			if got, err := os.ReadFile(filepath.Join(dir, "fazel-bin/result.txt")); err != nil || string(got) != "9\n" {

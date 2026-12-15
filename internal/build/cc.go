@@ -80,6 +80,7 @@ const (
 	headerModules
 	warningsAsErrors
 	randomSeed
+	modernGCC   // rules_cc's Bazel 9 toolchain uses C++17 and a different flag order.
 	gccDefaults = defaultCompileFlags | defaultLinkLibs | supportsStartEndLib | randomSeed
 )
 
@@ -157,7 +158,9 @@ func gccCompileFlags(args []string, mode string, features ccFeatures, cxx, pic b
 		case "dbg":
 			args = append(args, "-g")
 		}
-		if cxx {
+		if cxx && features&modernGCC != 0 {
+			args = append(args, "-std=c++17")
+		} else if cxx {
 			args = append(args, "-std=c++14")
 		}
 	}
@@ -171,15 +174,25 @@ func gccCompileFlags(args []string, mode string, features ccFeatures, cxx, pic b
 }
 
 func gccCompileFiles(args []string, features ccFeatures, src, obj string) []string {
-	args = append(args, "-fno-canonical-system-headers", "-Wno-builtin-macro-redefined", `-D__DATE__="redacted"`, `-D__TIMESTAMP__="redacted"`, `-D__TIME__="redacted"`)
-	if features&warningsAsErrors != 0 {
-		args = append(args, "-Werror")
+	if features&modernGCC == 0 {
+		args = gccUnfilteredFlags(args, features)
 	}
 	if src != "" {
 		args = append(args, "-c", src)
 	}
 	if obj != "" {
 		args = append(args, "-o", obj)
+	}
+	if features&modernGCC != 0 {
+		args = gccUnfilteredFlags(args, features)
+	}
+	return args
+}
+
+func gccUnfilteredFlags(args []string, features ccFeatures) []string {
+	args = append(args, "-fno-canonical-system-headers", "-Wno-builtin-macro-redefined", `-D__DATE__="redacted"`, `-D__TIMESTAMP__="redacted"`, `-D__TIME__="redacted"`)
+	if features&warningsAsErrors != 0 {
+		args = append(args, "-Werror")
 	}
 	return args
 }

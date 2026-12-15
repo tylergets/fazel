@@ -93,7 +93,7 @@ func defaultInfo(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, k
 	}
 	fields := starlark.StringDict{}
 	if files != nil {
-		if files.provider != "" {
+		if files.elementType != "" {
 			return nil, fmt.Errorf("DefaultInfo.files requires a file depset")
 		}
 		fields["files"] = files
@@ -119,10 +119,11 @@ func defaultInfo(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, k
 }
 
 type ruleActions struct {
-	analyzer  *analyzer
-	owner     label
-	outputs   map[string]declaredOutput
-	toolFiles map[*ruleFile]runfileManifest
+	analyzer     *analyzer
+	owner        label
+	outputs      map[string]declaredOutput
+	toolFiles    map[*ruleFile]runfileManifest
+	templateVars map[string]string
 }
 
 type declaredOutput struct {

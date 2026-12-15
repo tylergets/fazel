@@ -10,10 +10,10 @@ import (
 // Keep transitive sets as a DAG. A library forwarding its dependencies
 // through a provider should not copy the entire closure at each level.
 type fileSet struct {
-	direct     starlark.Tuple
-	transitive []*fileSet
-	flat       starlark.Tuple
-	provider   string // empty for files; empty sets may join either kind
+	direct      starlark.Tuple
+	transitive  []*fileSet
+	flat        starlark.Tuple
+	elementType string // empty for files; otherwise a builtin type or provider key
 }
 
 func (*fileSet) Type() string           { return "depset" }
@@ -45,10 +45,10 @@ func newFileSet(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kw
 	}
 	set := new(fileSet)
 	accept := func(kind string) error {
-		if set.Truth() && set.provider != kind {
+		if set.Truth() && set.elementType != kind {
 			return fmt.Errorf("depset elements must have the same type")
 		}
-		set.provider = kind
+		set.elementType = kind
 		return nil
 	}
 	if direct != nil {
@@ -56,6 +56,8 @@ func newFileSet(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kw
 			var kind string
 			switch v := item.(type) {
 			case *ruleFile:
+			case starlark.String:
+				kind = "string"
 			case providerInstance:
 				p, ok := v.Constructor().(*provider)
 				if !ok || p.key == "" {
@@ -63,7 +65,7 @@ func newFileSet(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kw
 				}
 				kind = p.key
 			default:
-				return nil, fmt.Errorf("expected File or provider in depset, got %s", item.Type())
+				return nil, fmt.Errorf("expected File, string or provider in depset, got %s", item.Type())
 			}
 			if err := accept(kind); err != nil {
 				return nil, err
@@ -78,7 +80,7 @@ func newFileSet(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kw
 				return nil, fmt.Errorf("expected transitive depset")
 			}
 			if child.Truth() {
-				if err := accept(child.provider); err != nil {
+				if err := accept(child.elementType); err != nil {
 					return nil, err
 				}
 				set.transitive = append(set.transitive, child)
@@ -114,9 +116,14 @@ func (s *fileSet) flatten() starlark.Tuple {
 			visit(child)
 		}
 		for _, item := range node.direct {
-			// Provider instances may themselves contain unhashable
-			// depsets. Compare values only when to_list is requested.
-			if s.provider != "" {
+			var name string
+			switch v := item.(type) {
+			case *ruleFile:
+				name = v.name
+			case starlark.String:
+				name = string(v)
+			default:
+				// Provider instances may contain unhashable depsets.
 				if !slices.ContainsFunc(s.flat, func(prev starlark.Value) bool {
 					equal, _ := starlark.Equal(prev, item)
 					return equal
@@ -125,7 +132,6 @@ func (s *fileSet) flatten() starlark.Tuple {
 				}
 				continue
 			}
-			name := item.(*ruleFile).name
 			if !seen[name] {
 				s.flat = append(s.flat, item)
 				seen[name] = true

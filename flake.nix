@@ -305,6 +305,13 @@
           ${workspaceArchive "bazel_skylib" "1.6.1"}
           EOF
         '';
+        CC_API_9_SRC = pkgs.runCommand "rules-cc-examples-0.2.30" {} ''
+          mkdir "$out"
+          cd "$out"
+          tar -xzf ${(moduleArchive "rules_cc/0.2.30").path} --strip-components=1 \
+            rules_cc-0.2.30/examples/my_c_compile
+          cp ${./integration/cc9}/* .
+        '';
         FLATBUFFERS_SRC = packageTree "flatbuffers-generator" flatbuffers [ "BUILD" "build_defs.bzl" "include" "src" "tests" "grpc" ];
         SKYLIB_SRC = packageTree "skylib-rules" skylib [ "lib" "rules" "tests" ];
         BAZEL_SRC = packageTree "bazel-runfiles" bazelSrc [ "tools/cpp/runfiles" ];

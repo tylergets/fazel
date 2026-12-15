@@ -143,6 +143,28 @@ func TestCCToolReplacement(t *testing.T) {
 	}
 }
 
+func TestModernCC(t *testing.T) {
+	s := setup(t)
+	t.Setenv("USE_BAZEL_VERSION", "9.3.3")
+	p := project{"rules_cc 0.2.30", "CC_API_9_SRC", []string{
+		"--repository_disable_download", "//examples/my_c_compile:foo", "//:compiler", "//:plain",
+	}, 3}
+	oracle := p.checkout(t)
+	args := bazel9Args(t.TempDir(), "build")
+	build := func(flags ...string) map[string]fingerprint {
+		t.Helper()
+		run(t, oracle, os.Getenv("BAZEL_9"), append(append(args, flags...), p.targets...)...)
+		return p.products(t, filepath.Join(oracle, "bazel-bin"))
+	}
+	dir, local, _ := s.checkProjectCaches(t, p, build())
+	flags := []string{"-c", "opt", "--features=-random_seed", "--features=treat_warnings_as_errors", "--cxxopt=-DVALUE=1"}
+	want := build(flags...)
+	if st := s.build(t, dir, local, append(flags, p.targets...)...); st.Hit || st.Executed != p.actions() {
+		t.Fatalf("changed configuration: %+v", st)
+	}
+	compareProducts(t, want, p.products(t, filepath.Join(dir, "fazel-bin")))
+}
+
 func TestCCFeatures(t *testing.T) {
 	s := setup(t)
 	files := map[string]string{
@@ -163,6 +185,9 @@ def _impl(ctx):
     variables = cc_common.create_compile_variables(
         cc_toolchain=cc, feature_configuration=config, use_pic=True,
         source_file="main.cc", output_file="main.o",
+        preprocessor_defines=depset(["CLIENT=2", "FEATURE"]),
+        include_directories=depset(["one", "two"], transitive=[depset(["two", "three"])]),
+        quote_include_directories=depset(["quoted"]), system_include_directories=depset(["sys"]),
         user_compile_flags=ctx.fragments.cpp.cxxopts)
     flags = cc_common.get_memory_inefficient_command_line(
         feature_configuration=config, action_name="c++-compile", variables=variables)

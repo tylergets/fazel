@@ -3,6 +3,7 @@ package build
 import (
 	"fmt"
 	"slices"
+	"strings"
 
 	"go.starlark.net/starlark"
 	"go.starlark.net/starlarkstruct"
@@ -10,6 +11,19 @@ import (
 
 var cppToolchainType = label{"external/bazel_tools/tools/cpp", "toolchain_type"}
 var ccToolchainInfo = &provider{key: "CcToolchainInfo"}
+
+func (a *analyzer) cppFragment() starlark.Value {
+	return record("cpp", starlark.StringDict{
+		"copts": starlark.NewList(nil), "conlyopts": starlark.NewList(nil),
+		"cxxopts":             stringList(a.opts.Cxxopts).list(),
+		"compilation_mode":    constantBuiltin("compilation_mode", starlark.String(a.opts.Mode)),
+		"force_pic":           constantBuiltin("force_pic", starlark.False),
+		"apple_generate_dsym": starlark.False, "_dont_enable_host_nonhost": starlark.True,
+		"fdo_instrument":            constantBuiltin("fdo_instrument", starlark.None),
+		"cs_fdo_instrument":         constantBuiltin("cs_fdo_instrument", starlark.None),
+		"_fdo_prefetch_hints_label": starlark.None,
+	})
+}
 
 // Native commands use bare tool names; Starlark gets the absolute path.
 // Track both forms and validate the search on every analysis cache hit.
@@ -44,7 +58,7 @@ func (a *analyzer) bindCCTools() error {
 			if _, err := a.ccTool(act.Args[0]); err != nil {
 				return err
 			}
-			if len(a.graph.CCTools) == 2 {
+			if a.graph.CCTools["gcc"] != "" && a.graph.CCTools["ar"] != "" {
 				break
 			}
 		}
@@ -57,7 +71,10 @@ func (a *analyzer) localGCC() (*resolvedToolchain, error) {
 		return nil, nil
 	}
 	// cpu is the selected toolchain's target, not a transition's --cpu.
-	fields := starlark.StringDict{"all_files": &fileSet{}, "cpu": starlark.String("k8")}
+	fields := starlark.StringDict{
+		"all_files": &fileSet{}, "cpu": starlark.String("k8"), "compiler": starlark.String("gcc"),
+		"libc": starlark.String("glibc"), "sysroot": starlark.None,
+	}
 	for _, tool := range []string{"gcc", "ar"} {
 		path, err := a.ccTool(tool)
 		if err != nil {
@@ -69,13 +86,18 @@ func (a *analyzer) localGCC() (*resolvedToolchain, error) {
 		}
 		fields[field] = starlark.String(path)
 	}
+	providers := starlark.StringDict{}
+	if strings.HasPrefix(a.bazelVersion, "9.") {
+		if err := a.gccConfiguration(fields, providers); err != nil {
+			return nil, err
+		}
+	}
 	cc := starlarkstruct.FromStringDict(ccToolchainInfo, fields)
 	info := starlarkstruct.FromStringDict(toolchainInfo, starlark.StringDict{
 		"cc_provider_in_toolchain": starlark.True, "cc": cc,
 	})
-	return &resolvedToolchain{info: info, target: target{providers: starlark.StringDict{
-		ccToolchainInfo.key: cc, toolchainInfo.key: info,
-	}}}, nil
+	providers[ccToolchainInfo.key], providers[toolchainInfo.key] = cc, info
+	return &resolvedToolchain{info: info, target: target{providers: providers}}, nil
 }
 
 func ccResolutionEnabled(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
@@ -89,6 +111,7 @@ type featureConfiguration struct {
 	features    ccFeatures
 	requested   stringList
 	unsupported stringList
+	paths       *starlark.Dict
 }
 
 func (*featureConfiguration) Type() string         { return "FeatureConfiguration" }
@@ -130,6 +153,8 @@ func (c *featureConfiguration) enabled(name string) bool {
 		return false
 	}
 	switch name {
+	case "fastbuild":
+		return c.features&modernGCC != 0 && slices.Contains(c.requested, name)
 	case "opt", "dbg", "static_link_cpp_runtimes":
 		return c.mode == name || slices.Contains(c.requested, name)
 	case "pic", "supports_pic", "user_compile_flags", "unfiltered_compile_flags",
@@ -139,6 +164,23 @@ func (c *featureConfiguration) enabled(name string) bool {
 		return true
 	}
 	return c.features&featureNames[name] != 0
+}
+
+func (*featureConfiguration) AttrNames() []string { return []string{"is_enabled", "is_requested"} }
+func (c *featureConfiguration) Attr(method string) (starlark.Value, error) {
+	if method != "is_enabled" && method != "is_requested" {
+		return nil, nil
+	}
+	return starlark.NewBuiltin(method, func(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+		var name string
+		if err := starlark.UnpackArgs(fn.Name(), args, kwargs, "feature_name", &name); err != nil {
+			return nil, err
+		}
+		if method == "is_requested" {
+			return starlark.Bool(slices.Contains(c.requested, name)), nil
+		}
+		return starlark.Bool(c.enabled(name)), nil
+	}), nil
 }
 
 func ccEnabled(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
@@ -154,6 +196,7 @@ type toolchainVariables struct {
 	source, output string
 	flags          stringList
 	pic, archive   bool
+	preprocessor   *ccPreprocessor
 }
 
 func (*toolchainVariables) Type() string         { return "CcToolchainVariables" }
@@ -170,10 +213,14 @@ func ccVariables(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, 
 	v := &toolchainVariables{archive: fn.Name() == "create_link_variables"}
 	params := []any{"cc_toolchain", &cc, "feature_configuration", &c, "output_file??", &v.output}
 	linker := true
+	var defines *fileSet
+	var p ccPreprocessor
 	if v.archive {
 		params = append(params, "is_using_linker?", &linker)
 	} else {
-		params = append(params, "source_file??", &v.source, "user_compile_flags??", &v.flags, "use_pic?", &v.pic)
+		params = append(params, "source_file??", &v.source, "user_compile_flags??", &v.flags, "use_pic?", &v.pic,
+			"preprocessor_defines??", &defines, "include_directories??", &p.normal,
+			"quote_include_directories??", &p.quote, "system_include_directories??", &p.system)
 	}
 	if err := starlark.UnpackArgs(fn.Name(), args, kwargs, params...); err != nil {
 		return nil, err
@@ -184,7 +231,71 @@ func ccVariables(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, 
 	if v.archive && linker {
 		return nil, fmt.Errorf("only static archive link variables are supported")
 	}
+	if defines != nil {
+		for _, item := range defines.flatten() {
+			define, ok := starlark.AsString(item)
+			if !ok {
+				return nil, fmt.Errorf("expected a depset of preprocessor definition strings")
+			}
+			p.defines = append(p.defines, define)
+		}
+	}
+	if err := v.setPreprocessor(&p); err != nil {
+		return nil, err
+	}
 	return v, nil
+}
+
+// Both APIs keep transitive include paths as depsets until command expansion.
+type ccPreprocessor struct {
+	defines, includes     stringList
+	quote, normal, system *fileSet
+}
+
+func (v *toolchainVariables) setPreprocessor(p *ccPreprocessor) error {
+	for _, dirs := range []*fileSet{p.quote, p.normal, p.system} {
+		if dirs != nil && dirs.Truth() && dirs.elementType != "string" {
+			return fmt.Errorf("expected a depset of include path strings")
+		}
+	}
+	if p.quote != nil || p.normal != nil || p.system != nil || p.defines != nil || p.includes != nil {
+		v.preprocessor = p
+	}
+	return nil
+}
+
+func (p *ccPreprocessor) appendFlags(flags stringList, c *featureConfiguration) stringList {
+	if c.enabled("preprocessor_defines") {
+		for _, define := range p.defines {
+			flags = append(flags, "-D"+define)
+		}
+	}
+	if c.enabled("includes") {
+		for _, include := range p.includes {
+			flags = append(flags, "-include", include)
+		}
+	}
+	if c.enabled("include_paths") {
+		for _, group := range []struct {
+			dirs   *fileSet
+			option string
+		}{
+			{p.quote, "-iquote"}, {p.normal, "-I"}, {p.system, "-isystem"},
+		} {
+			if group.dirs == nil {
+				continue
+			}
+			for _, item := range group.dirs.flatten() {
+				dir, _ := starlark.AsString(item)
+				if group.option == "-I" {
+					flags = append(flags, "-I"+dir)
+				} else {
+					flags = append(flags, group.option, dir)
+				}
+			}
+		}
+	}
+	return flags
 }
 
 func ccAction(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
@@ -203,6 +314,14 @@ func ccAction(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwa
 		return nil, fmt.Errorf("unsupported C++ toolchain action %q", action)
 	}
 	if v == nil {
+		if c.paths != nil {
+			tool := "gcc"
+			if archive {
+				tool = "ar"
+			}
+			path, _, err := c.paths.Get(starlark.String(tool))
+			return path, err
+		}
 		if archive {
 			return c.toolchain.Attr("ar_executable")
 		}
@@ -232,6 +351,9 @@ func ccAction(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwa
 			mode = "dbg"
 		}
 		flags = gccCompileFlags(flags, mode, c.features, action == "c++-compile", v.pic && c.enabled("pic"), v.output)
+		if v.preprocessor != nil {
+			flags = v.preprocessor.appendFlags(flags, c)
+		}
 		flags = append(flags, v.flags...)
 		flags = gccCompileFiles(flags, c.features, v.source, v.output)
 	}

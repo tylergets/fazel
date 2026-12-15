@@ -34,7 +34,10 @@ var ccCommon = record("cc_common", starlark.StringDict{
 	"merge_cc_infos":                                starlark.NewBuiltin("merge_cc_infos", mergeCcInfos),
 	"do_not_use_tools_cpp_compiler_present":         starlark.NewBuiltin("do_not_use_tools_cpp_compiler_present", unsupportedBuiltin),
 	"internal_DO_NOT_USE": constantBuiltin("internal_DO_NOT_USE", record("cc_internal", starlark.StringDict{
-		"create_header_info": constantBuiltin("create_header_info", record("header_info", nil)),
+		"intern_string_sequence_variable_value": starlark.NewBuiltin("intern_string_sequence_variable_value", ccStringSequence),
+		"cc_toolchain_variables":                starlark.NewBuiltin("cc_toolchain_variables", ccVariableSet),
+		"combine_cc_toolchain_variables":        starlark.NewBuiltin("combine_cc_toolchain_variables", combineCCVariables),
+		"create_header_info":                    constantBuiltin("create_header_info", record("header_info", nil)),
 		"freeze": starlark.NewBuiltin("freeze", func(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 			var v starlark.Value
 			if err := starlark.UnpackPositionalArgs(fn.Name(), args, kwargs, 1, &v); err != nil {
@@ -95,15 +98,19 @@ func (a *analyzer) templateVariables(pkg string, deps stringList) (map[string]st
 		if info == nil {
 			return nil, fmt.Errorf("%s does not provide TemplateVariableInfo", l)
 		}
-		dict, _ := info.(*starlarkstruct.Struct).Attr("variables")
-		for _, pair := range dict.(*starlark.Dict).Items() {
-			name, _ := starlark.AsString(pair[0])
-			if _, set := vars[name]; !set { // Bazel uses the first matching provider.
-				vars[name], _ = starlark.AsString(pair[1])
-			}
-		}
+		addTemplateVariables(vars, info)
 	}
 	return vars, nil
+}
+
+func addTemplateVariables(vars map[string]string, info starlark.Value) {
+	dict, _ := info.(*starlarkstruct.Struct).Attr("variables")
+	for _, pair := range dict.(*starlark.Dict).Items() {
+		name, _ := starlark.AsString(pair[0])
+		if _, set := vars[name]; !set { // Bazel uses the first matching provider.
+			vars[name], _ = starlark.AsString(pair[1])
+		}
+	}
 }
 
 func (a *analyzer) requiredToolchain(l label) (*resolvedToolchain, error) {
@@ -211,7 +218,7 @@ func (c *toolchainContext) Get(key starlark.Value) (starlark.Value, bool, error)
 	return t.info, true, err
 }
 
-func (a *analyzer) resolveToolchains(pkg string, types toolchainRequirements) (starlark.Value, error) {
+func (a *analyzer) resolveToolchains(pkg string, types toolchainRequirements, actions *ruleActions) (starlark.Value, error) {
 	if len(types) == 0 {
 		return emptyDict, nil
 	}
@@ -241,6 +248,14 @@ func (a *analyzer) resolveToolchains(pkg string, types toolchainRequirements) (s
 			}
 			if value == nil {
 				return nil, fmt.Errorf("no compatible registered toolchain for %s", want)
+			}
+			// A selected toolchain contributes Make variables even without
+			// an explicit toolchains attribute on the target.
+			if info := value.target.providers[templateVariableInfo.key]; info != nil {
+				if actions.templateVars == nil {
+					actions.templateVars = map[string]string{}
+				}
+				addTemplateVariables(actions.templateVars, info)
 			}
 		}
 		value := labelValue{want}

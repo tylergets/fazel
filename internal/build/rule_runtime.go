@@ -2,6 +2,7 @@ package build
 
 import (
 	"fmt"
+	"maps"
 	"regexp"
 	"slices"
 	"strings"
@@ -13,7 +14,7 @@ import (
 // Provider-only libraries usually access just ctx.attr and ctx.files. Bind
 // the action methods only when an implementation actually uses ctx.actions.
 type ruleContext struct {
-	cpp                    bool
+	cpp, platform          bool
 	features               featureRequests
 	split                  *starlarkstruct.Struct
 	setting                starlark.Value
@@ -39,14 +40,21 @@ func (c *ruleContext) Attr(name string) (starlark.Value, error) {
 	case "features", "disabled_features":
 		return c.features.names(name == "disabled_features"), nil
 	case "fragments":
-		if !c.cpp {
-			return record("fragments", nil), nil
+		a := c.actions.analyzer
+		fragments := starlark.StringDict{}
+		if c.cpp {
+			fragments["cpp"] = a.cppFragment()
 		}
-		cpp := record("cpp", starlark.StringDict{
-			"copts": starlark.NewList(nil), "conlyopts": starlark.NewList(nil),
-			"cxxopts": stringList(c.actions.analyzer.opts.Cxxopts).list(),
-		})
-		return record("fragments", starlark.StringDict{"cpp": cpp}), nil
+		if c.platform {
+			var target starlark.Value = labelValue{hostPlatform}
+			if platforms, ok := a.settings[platformsOption].(*starlark.List); ok && platforms.Len() != 0 {
+				target = platforms.Index(0)
+			}
+			fragments["platform"] = record("platform", starlark.StringDict{
+				"platform": target, "host_platform": labelValue{hostPlatform},
+			})
+		}
+		return record("fragments", fragments), nil
 	case "info_file":
 		return &ruleFile{name: stableStatus, short: "stable-status.txt"}, nil
 	case "version_file":
@@ -61,7 +69,10 @@ func (c *ruleContext) Attr(name string) (starlark.Value, error) {
 			env := starlark.NewDict(1)
 			env.SetKey(starlark.String("PATH"), starlark.String(repositoryToolPath(a.graph.RepoEnv)))
 			env.Freeze()
-			a.config = record("configuration", starlark.StringDict{"coverage_enabled": starlark.False, "default_shell_env": env})
+			a.config = record("configuration", starlark.StringDict{
+				"coverage_enabled": starlark.False, "default_shell_env": env,
+				"is_tool_configuration": constantBuiltin("is_tool_configuration", starlark.Bool(a.isExec())),
+			})
 		}
 		return a.config, nil
 	case "target_platform_has_constraint":
@@ -91,17 +102,24 @@ func (c *ruleContext) Attr(name string) (starlark.Value, error) {
 		return c.split, nil
 	case "var":
 		a := c.actions.analyzer
-		if a.vars != nil {
+		extra := c.actions.templateVars
+		if len(extra) == 0 && a.vars != nil {
 			return a.vars, nil
 		}
-		vars := starlark.NewDict(4)
+		vars := starlark.NewDict(4 + len(extra))
 		bin := starlark.String(strings.TrimSuffix(a.binPrefix(), "/"))
 		vars.SetKey(starlark.String("TARGET_CPU"), starlark.String(a.targetCPU()))
 		vars.SetKey(starlark.String("COMPILATION_MODE"), starlark.String(a.opts.Mode))
 		vars.SetKey(starlark.String("BINDIR"), bin)
 		vars.SetKey(starlark.String("GENDIR"), bin)
+		for _, name := range slices.Sorted(maps.Keys(extra)) {
+			vars.SetKey(starlark.String(name), starlark.String(extra[name]))
+		}
 		vars.Freeze()
-		a.vars = vars
+		// A template provider belongs to this rule, not the configuration.
+		if len(extra) == 0 {
+			a.vars = vars
+		}
 		return vars, nil
 	case "attr":
 		return c.attr, nil
@@ -264,7 +282,7 @@ func (c *ruleContext) makeRunfiles(_ *starlark.Thread, _ *starlark.Builtin, args
 		}
 	}
 	if transitive != nil {
-		if transitive.provider != "" {
+		if transitive.elementType != "" {
 			return nil, fmt.Errorf("runfiles requires a file depset")
 		}
 		set.transitive = []*fileSet{transitive}
@@ -315,7 +333,8 @@ func (s *ruleActions) expandMakeVariables(_ *starlark.Thread, fn *starlark.Built
 	if err := starlark.UnpackArgs(fn.Name(), args, kwargs, "attribute_name", &attr, "command", &input, "additional_substitutions", &extra); err != nil {
 		return nil, err
 	}
-	vars := make(map[string]string, extra.Len())
+	vars := make(map[string]string, extra.Len()+len(s.templateVars))
+	maps.Copy(vars, s.templateVars)
 	for _, pair := range extra.Items() {
 		k, keyOK := starlark.AsString(pair[0])
 		v, valOK := starlark.AsString(pair[1])

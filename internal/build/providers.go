@@ -413,7 +413,7 @@ func (p *provider) construct(args starlark.Tuple, kwargs []starlark.Tuple) (star
 				value = set
 			}
 			group, ok := value.(*fileSet)
-			if !ok || group.provider != "" {
+			if !ok || group.elementType != "" {
 				return nil, fmt.Errorf("expected files for output group %s", name)
 			}
 			groups[name] = group

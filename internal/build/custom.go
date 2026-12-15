@@ -16,20 +16,20 @@ import (
 // Keep rule implementation functions in analysis only. The reusable graph
 // contains ordinary actions with fully resolved, workspace-relative paths.
 type customRule struct {
-	cpp        bool
-	features   featureRequests
-	class      string
-	defPkg     string
-	cfg        *transition
-	incoming   starlark.StringDict
-	setting    starlark.Value
-	toolchains toolchainRequirements
-	provides   *starlark.List
-	impl       starlark.Callable
-	values     starlark.StringDict
-	inputs     map[string]inputAttr
-	outputs    map[string][]string
-	deferred   []pendingAttr
+	cpp, platform bool
+	features      featureRequests
+	class         string
+	defPkg        string
+	cfg           *transition
+	incoming      starlark.StringDict
+	setting       starlark.Value
+	toolchains    toolchainRequirements
+	provides      *starlark.List
+	impl          starlark.Callable
+	values        starlark.StringDict
+	inputs        map[string]inputAttr
+	outputs       map[string][]string
+	deferred      []pendingAttr
 }
 
 type pendingAttr struct {
@@ -543,10 +543,16 @@ func (p *loader) defineRule(thread *starlark.Thread, _ *starlark.Builtin, args s
 		}
 		// A toolchain registration package may also declare unrelated
 		// validation targets. Only requested targets need their fragments.
-		c.cpp = len(fragments) == 1 && fragments[0] == "cpp"
-		if len(fragments) > 0 && !c.cpp {
-			r.selectErr = fmt.Errorf("unsupported rule fragments %v", fragments)
-			return starlark.None, p.add(r.name, r)
+		for _, fragment := range fragments {
+			switch fragment {
+			case "cpp":
+				c.cpp = true
+			case "platform":
+				c.platform = true
+			default:
+				r.selectErr = fmt.Errorf("unsupported rule fragments %v", fragments)
+				return starlark.None, p.add(r.name, r)
+			}
 		}
 		if r.executable {
 			c.values["testonly"] = starlark.Bool(test || testonly != nil && bool(testonly.Truth()))
@@ -818,6 +824,13 @@ func (a *analyzer) resolveCustom(l label, r *rule) (target, error) {
 	inputs, outputs := starlark.StringDict{}, starlark.StringDict{}
 	filesByAttr, executables := fileAttributes{}, starlark.StringDict{}
 	actions := ruleActions{analyzer: a, owner: l}
+	if len(r.templateDeps) != 0 {
+		var err error
+		actions.templateVars, err = a.templateVariables(l.pkg, r.templateDeps)
+		if err != nil {
+			return target{}, err
+		}
+	}
 	var t target
 	var split, raw starlark.StringDict
 	var dataLabels []label
@@ -996,7 +1009,7 @@ func (a *analyzer) resolveCustom(l label, r *rule) (target, error) {
 	}
 	c.values.Freeze()
 	outputs.Freeze()
-	toolchains, err := a.resolveToolchains(c.defPkg, c.toolchains)
+	toolchains, err := a.resolveToolchains(c.defPkg, c.toolchains, &actions)
 	if err != nil {
 		return target{}, err
 	}
@@ -1005,7 +1018,7 @@ func (a *analyzer) resolveCustom(l label, r *rule) (target, error) {
 		out.actions = &actions
 	}
 	ctx := &ruleContext{
-		cpp: c.cpp, features: a.featureRequests(l.pkg, c.features),
+		cpp: c.cpp, platform: c.platform, features: a.featureRequests(l.pkg, c.features),
 		actions: &actions, outputs: out, files: filesByAttr, toolchains: toolchains,
 		attr: record("attr", c.values), file: record("file", inputs), executable: record("executable", executables),
 	}

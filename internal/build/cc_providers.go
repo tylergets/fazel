@@ -35,7 +35,7 @@ func createLinkerInput(_ *starlark.Thread, fn *starlark.Builtin, args starlark.T
 	if err := starlark.UnpackArgs(fn.Name(), args, kwargs, "owner", &owner, "libraries??", &libs); err != nil {
 		return nil, err
 	}
-	if libs.Truth() && libs.provider != libraryToLink.key {
+	if libs.Truth() && libs.elementType != libraryToLink.key {
 		return nil, fmt.Errorf("expected a depset of LibraryToLink")
 	}
 	libraries := starlark.NewList(libs.flatten())
@@ -50,7 +50,7 @@ func createLinkingContext(_ *starlark.Thread, fn *starlark.Builtin, args starlar
 	if err := starlark.UnpackArgs(fn.Name(), args, kwargs, "linker_inputs", &inputs); err != nil {
 		return nil, err
 	}
-	if inputs.Truth() && inputs.provider != linkerInput.key {
+	if inputs.Truth() && inputs.elementType != linkerInput.key {
 		return nil, fmt.Errorf("expected a depset of LinkerInput")
 	}
 	return record("LinkingContext", starlark.StringDict{"linker_inputs": inputs}), nil
