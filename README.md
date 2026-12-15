@@ -276,6 +276,14 @@ repository names differ. The Bazel 7 check disables the version gate for
 `rules_go` 0.65.0, which declares Bazel 7.7 or later. Adding `go.work.sum`
 invalidates analysis and reuses all four actions when the inputs agree.
 
+`TestGazelleGoProxy` uses Gazelle 0.55.0's asynchronous Go proxy helper.
+Fazel caches public versioned `.mod` files and verifies SHA-256 pins from
+extension facts. In a [default-mode comparison](benchmarks/GAZELLE.md#gazelle-0550-and-the-public-go-proxy),
+all nine repeat builds reused analysis, cutting median wall time from
+321 ms to 16 ms. Failed optional downloads still trigger a retry.
+`TestGazellePrivateCache` checks that Gazelle's commands share a writable
+Go cache during analysis without changing the published repositories.
+
 The [Go generator benchmark](benchmarks/GO-GENERATOR_BENCHMARKS.md)
 uses `rules_go` 0.65.0 and Go 1.27.4. A genrule runs a `go_binary` built
 from a small API library. All 397 products matched sandboxed Bazel 9.3.3,
@@ -286,11 +294,35 @@ restores all nine actions without extracting the SDK. In a separate
 [SDK benchmark](benchmarks/GO_SDK.md), reusing the tree inspected by
 `rules_go` cut cold setup from 2.633 s to 1.884 s.
 
-`TestVitestGoGenerator` adds the generated schema to eight Vitest targets.
-When the registered LLVM implementation is unsupported, `rules_go` sees
-an absent optional C++ toolchain and selects pure Go. The comparison
-uses Bazel without LLVM registration or host C++ detection. All 1,214
-products matched. A mandatory request for that LLVM toolchain still fails.
+`TestVitestGoGenerator` feeds the schema to eight Vitest targets. Gazelle
+0.51.3 builds its own tools, fetches `github.com/google/uuid` v1.6.0 from
+a Nix-pinned Go module proxy, checks `go.sum` and generates the BUILD file
+used by `//lib/goidc:goidc`. Its `REPO.bazel` metadata puts the module
+version in the linked generator. All 1,221 products matched Bazel 9,
+including the executable. A fresh HTTP worker restored all 161 actions
+without the Go SDK archive or any BUILD evaluations.
+
+With private Go caches, a BUILD edit used to rebuild Gazelle and fetch
+UUID again. [Reusing those repositories](benchmarks/GAZELLE.md) cut median
+wall time for the import benchmark from 17.93 s to 512 ms. The Vitest
+fixture also verifies reanalysis after the module proxy is removed.
+
+This comparison covers pure Go. When the registered LLVM implementation
+is unsupported, `rules_go` sees an absent optional C++ toolchain. The Bazel
+run omits LLVM registration and disables host C++ detection. A mandatory
+request for that LLVM toolchain still fails.
+
+`TestOpenTelemetry` builds `//lib/observability:observability` against
+OpenTelemetry Go 1.48.0's OTLP/HTTP trace exporter. Gazelle 0.55.0 uses
+`fast_imprecise` with [22 pinned modules](integration/otel.sum) from a
+local file proxy. The graph contains 176 imported libraries, including
+gRPC, grpc-gateway and Protobuf. Gazelle recognizes grpc-gateway's existing
+BUILD file and grants sibling OpenTelemetry modules access to internal
+packages through their own repository mappings.
+
+All 920 products matched sandboxed Bazel 9.3.3. A fresh HTTP worker
+restored 182 actions without the SDK archive or any BUILD evaluations.
+Renaming the consumer's exported variable reran one compilation.
 
 The [OCI benchmark](benchmarks/OCI_BENCHMARKS.md) builds two small images
 with `rules_img` 0.3.28. All 17 products matched Bazel 9, including the
@@ -301,6 +333,28 @@ by `image_from_binary` and `image_layer`. A fresh HTTP worker restored all
 16 actions and matched all 37 products, including the repository mapping.
 Editing a file reachable only through runfiles symlinks rebuilt two layers
 and one manifest.
+
+`TestOCIPull` uses the upstream `rules_img` extension to pull a pinned
+base image from a loopback registry. It compares 12 products with Bazel 9.
+After the registry shuts down, fresh disk and HTTP builds each restore
+eight actions with zero BUILD evaluations.
+
+The [multi-platform OCI benchmark](benchmarks/OCI-INDEX_BENCHMARKS.md)
+uses `image_from_binary` with different scripts for Linux AMD64 and ARM64.
+All 30 products matched Bazel 9 across five cache states, including both
+configured output trees, the index, tarball and unpacked layout. A fresh
+HTTP worker restored all 13 actions in 24 ms. An ARM64-only edit reran
+six actions in 126 ms and reused the AMD64 branch.
+
+The [Go OCI benchmark](benchmarks/GO-OCI_BENCHMARKS.md) builds
+`//maestro/otel_collector:image` with an example
+Go collector. `rules_go` cross-compiles the program for Linux AMD64 and
+ARM64, then `rules_img` assembles the index, tarball and unpacked layout.
+All 802 products matched Bazel 9, including both standard libraries and
+the configured builder symlinks. A fresh HTTP worker restored 21 actions
+without the Go SDK archive. An ARM64-only source edit reran seven actions
+and restored 14. Cold builds took 69.84 s with Fazel and 63.86 s with
+Bazel. A fresh checkout with a shared disk cache took 526 ms versus 11.36 s.
 
 In the [TypeScript 7 benchmark](benchmarks/TYPESCRIPT_BENCHMARKS.md),
 streaming directory outputs cut cold peak RSS from **411 to 135 MiB**.
@@ -376,8 +430,11 @@ aspect to a `rules_shell` library. It compares the ShellCheck 0.11.0 tool
 link, human and machine diagnostics, exit codes and SARIF report. Disabling
 SC2086 in `.shellcheckrc` clears the warning and reuses the cached tool.
 
-Together with the Bazel 7 suite and `TestModernCC`, that covers **40 workloads
-and 3,667 products per cache state**.
+The cold and shared-disk comparisons cover **50 workloads and 6,267
+products per cache state**: 30 Bazel 7 workloads and 20 Bazel 9 workloads.
+This counts `TestUpstream` and the tests using `checkProjectCaches`, including
+both multi-platform OCI indexes and the OpenTelemetry exporter. It excludes
+separate comparisons such as the combined Go and Vitest build.
 
 `TestBuildifier` runs `//:format` with upstream `buildifier_prebuilt`
 10.3.0.1 and Buildifier 10.3.0, registered after Protobuf and `rules_python`
@@ -1020,13 +1077,14 @@ With this file in `docs/BUILD`, `fazel build //docs:manual` writes
 | `tag_class`, label and label-list tags, `module_ctx.modules`, dev dependencies, `repository_rule` attributes, `path`, `workspace_root`, `which`, `execute`, `read`, `delete`, generated files and `symlink` to files within the repository | Arbitrary absolute host commands and links to other repositories or directories |
 | `repository_ctx.download` and `module_ctx.download` with SHA-256 or SHA-256/384/512 integrity pins, `block = False` and `wait()`; automatic public npm, GitHub release asset and pinned registry archive downloads | Arbitrary network downloads |
 | `repository_ctx.download_and_extract` with SHA-256/384/512 pins, `canonical_id`, `stripPrefix`, additional archives in separate new directories, reads, file writes and `repository_ctx.template` | Overlapping extractions and extraction into a writable command tree |
-| Root and dependency `register_toolchains` labels, `:all` and recursive `...` patterns, toolchain type aliases, Linux x86-64 constraints, `ToolchainInfo`, `ctx.toolchains` and named `ctx.exec_groups` for rules and aspects | Cross-compilation and automatic execution groups |
+| Root and dependency `register_toolchains` labels, `:all` and recursive `...` patterns, toolchain type aliases, Linux x86-64 execution, Go cross-compilation, `ToolchainInfo`, `ctx.toolchains` and named `ctx.exec_groups` for rules and aspects | General cross-compilation and automatic execution groups |
+| `target_compatible_with` and `config_setting.constraint_values` with strings, `Label` values and aliases resolved for the selected target platform | General execution platform selection |
 | `toolchains` with `TemplateVariableInfo` in genrules and C++ `copts`, `ctx.var` for `COMPILATION_MODE`, `TARGET_CPU`, `BINDIR` and `GENDIR` | Full Make variable expansion |
 | Computed private label and label-list defaults, `values` constraints for strings and integers, forward references in `select` | Configurable attributes as inputs to rule transitions |
 | Starlark rule and attribute transitions, `config.none()`, named splits including label dictionaries, `ctx.split_attr`, `ctx.build_setting_value`, `flag_values`, native `cpu`, `compilation_mode`, `platform_suffix`, `platforms` and `test_arg`, host settings and local host execution priority | Arbitrary execution platforms, command-line overrides for Starlark settings and changing native options other than `compilation_mode` inside exec configurations |
 | Custom `rule` implementations with label, label-keyed dictionary, output, string, string list, boolean and integer attributes, `allow_files` extension lists, `provider` fields and initializers, `DefaultInfo`, named output groups and transitive file, string or provider depsets (default, preorder, postorder and topological) | Arbitrary depset elements |
-| Aspects with list or callable `attr_aspects`, `apply_to_generating_rules`, configured `ctx.rule.attr` and `ctx.rule.files`, private attributes, toolchains, actions, Make and location expansion, `required_providers`, `provides`, `requires`, `required_aspect_providers` and dynamic `toolchains_aspects` on genrules; `config_common.FeatureFlagInfo` in `flag_values` | Public aspect parameters and complete native rule attribute inspection |
-| Starlark `executable` and `test` rules, `ctx.outputs.executable`, `args`, `DefaultInfo`, `ctx.runfiles`, workspace and root symlinks, `merge`, `merge_all` and `ctx.expand_location` with predeclared outputs, `srcs`, `deps`, `implementation_deps`, `tools`, aliases and explicit targets | Full test attributes and runfiles conflict policies |
+| Aspects with list or callable `attr_aspects`, `apply_to_generating_rules`, configured `ctx.rule.attr`, `ctx.rule.file`, `ctx.rule.files` and `ctx.rule.executable`, private attributes, toolchains, actions, Make and location expansion, `required_providers`, `provides`, `requires`, `required_aspect_providers` and dynamic `toolchains_aspects` on genrules; `config_common.FeatureFlagInfo` in `flag_values` | Public aspect parameters and complete native rule attribute inspection |
+| Starlark `executable` and `test` rules, `ctx.outputs.executable`, `args`, `DefaultInfo`, `ctx.runfiles` with `collect_data` and `collect_default`, workspace and root symlinks, `merge`, `merge_all` and `ctx.expand_location` with predeclared outputs, `srcs`, `deps`, `implementation_deps`, `tools`, aliases and explicit targets | Full test attributes and runfiles conflict policies |
 | `ctx.bin_dir.path`, `ctx.configuration.default_shell_env`, `ctx.actions.write`, `expand_template`, `declare_file`, `run_shell`, `run`, `FilesToRunProvider` tools and rule or aspect `_validation` outputs | Resource-aware scheduling and full action APIs |
 | `Args.use_param_file`, `set_param_file_format` and `ctx.actions.write` with `Args`, including generated directory inputs | Custom `--min_param_file_size` and persistent workers |
 | `Args.add`, `add_all` and `add_joined` with labels, scalar values, formatting, deduplication, automatic tree expansion, `map_each` with analysis-time closures and `DirectoryExpander.expand` | Closures and complex captured globals in tree callbacks |
@@ -1151,11 +1209,12 @@ and applies them before the ordered, checksummed patches. It publishes
 verified trees under the local cache’s `repositories/` directory. On an HTTP
 analysis hit, a fresh worker skips pinned archives used only to load rules
 and toolchains. It checks their declarations and registry inputs, including
-patches and overlays. The worker also skips pinned executables used only
-by repository rules. For up to 32 file or directory inputs per archive,
-the graph records digests and modes. Directory digests cover member names,
-file contents and executable bits. On a miss, Fazel extracts the archive
-once and checks the bytes it stages. Runfiles,
+patches and overlays. The worker also skips generated tools used only by
+repository rules. For up to 16,384 file or directory inputs per pinned
+archive, the graph records digests and modes. Directory digests cover member
+names, file contents and executable bits. Both warm and fresh workers use
+these digests for action lookups. On a miss, Fazel extracts the archive if
+needed and verifies the bytes it stages. Runfiles,
 published links and override patch commands can still require extraction.
 
 `http_file` and `http_jar` accept hex
@@ -1181,12 +1240,25 @@ as OpenTofu provider ZIPs, get separate cache records. The graph stores
 their SHA-256 digests. A worker that already has the extracted repository
 can reuse the graph without reading the ZIPs.
 
+Module extensions can write scratch files with `module_ctx.file`. Commands
+can override `environment` for one invocation, or unset a variable with
+`None` in Bazel 9 mode. `quiet=False` streams both output channels to
+stderr while keeping them separate in the returned result.
+
 Extension and repository rules can read source labels, including the
 `node_version_from_nvmrc` tag in `rules_nodejs`. Fazel checks the file
 contents before reusing a local or remote analysis result.
 It tracks `getenv` lookups and file labels passed to `watch`, `read` or
-repository tools. An `exists` check on a missing sibling also invalidates
+repository tools. String paths under the workspace or a materialized
+repository retain their logical identity, including paths assembled from
+an SDK root and a tool name. An `exists` check on a missing sibling invalidates
 analysis if that file appears, for example an undeclared `.npmrc`.
+`path.is_dir` follows symlinks and returns `False` for missing paths.
+Fazel rechecks the path type before reusing analysis or a generated
+repository, so replacing a file with a directory invalidates the result.
+`read` accepts `watch="auto"`, `"yes"` or `"no"`. An unwatched read
+preserves earlier watches. Bazel 7 mode also watches direct `Label`
+resolution even with `watch="no"`. Bazel 9 mode skips that implicit watch.
 
 The [compatibility suite](integration/bazel_test.go) builds 16 fixtures with
 both tools in separate Git worktrees. It compares paths, file types, executable
@@ -1221,24 +1293,36 @@ transitive BUILD and `.bzl` contents, glob results and package boundaries.
 An uncommitted change to a dependency can invalidate the graph.
 For external dependencies, Fazel also checks the repository declarations,
 registry metadata and patches, extension code, repository tool contents
-and declared `repository_rule(environ = …)` values. Generated repositories
-travel with the analysis graph. A fresh worker can restore their files
-from the HTTP cache without running the extension or its tools again.
-For Bazel 9 rules that return `repo_metadata(reproducible = True)`, Fazel
-can also reuse pinned downloads and generated files across module edits.
+and declared `repository_rule(environ = …)` values. The graph includes
+generated files needed for execution. It omits analysis-only repositories
+such as Gazelle's bootstrap tools and worker-local `go.env`.
+
+For rules that return `repo_metadata(reproducible = True)`, Fazel can
+reuse pinned downloads and generated files locally across graph changes.
 It checks the rule's loaded code, attributes, label mappings, tools,
-executable searches, environment and watched workspace files. An unchanged
+executable searches, environment, watched workspace files and the identities
+of pinned or generated repositories used by the rule. An unchanged
 patched npm import can survive a compiler switch without the original
 tarball or another extraction on that worker. Editing the patch invalidates
 the import.
 
-Recursive patterns and globs skip directory prefixes listed in the main
-workspace’s `.bazelignore`. Editing it invalidates cached analysis.
-Within each request, packages that load the same macro reuse its compiled
-Starlark program. For `.bzl` files of 16 KiB or more, Fazel also caches
-bytecode locally across requests. The key includes the file path, source
-digest, compiler version and predeclared names. Each package still evaluates
-the program with its own bindings. Identical globs across configurations
+Fazel caches large recursive glob results locally for pinned archives.
+The key includes the complete tree recipe, so patches that introduce
+a new BUILD file invalidate prior matches. Reanalysis also verifies
+large generated tools in place and repairs damaged files from their
+checksummed payloads.
+
+Recursive builds and globs stop at directory prefixes in the main workspace’s
+`.bazelignore` and repository-local patterns in `REPO.bazel`, such as
+`ignore_directories(["**/node_modules"])`. `subpackages` can still list
+an ignored package at the boundary. Editing either file invalidates affected
+analysis.
+Within each request, BUILD packages and configurations share the frozen
+globals of each `.bzl` module. Macros use the calling package's bindings.
+Repository extensions have separate evaluation environments. For `.bzl`
+files of 16 KiB or more, Fazel also caches compiled bytecode locally across
+requests. The key includes the file path, source digest, compiler version
+and predeclared names. Identical globs across configurations
 share one directory walk and one cache validation. Each Starlark caller
 gets a separate mutable list.
 
@@ -1377,7 +1461,10 @@ nix develop -c go test -count=1 -v ./...          # Run tests with verbose outpu
 ./scripts/benchmark.sh --pyexec 3                 # MathOpt py_binary and py_test with rules_python
 ./scripts/benchmark.sh --pytool 3                 # exec-configured Python serializer and runfile edit
 ./scripts/benchmark.sh --go-generator 3           # Go OpenAPI generator and API source edit
+./scripts/benchmark.sh --otel 3                   # Gazelle and OpenTelemetry Go OTLP/HTTP exporter
+./scripts/benchmark.sh --go-oci 3                 # Cross-compiled Go binaries and multi-platform OCI index
 ./scripts/benchmark.sh --oci 3                    # rules_img layers, manifests and OCI tarballs
+./scripts/benchmark.sh --oci-index 3              # AMD64 and ARM64 OCI index, layout and tarball
 ./scripts/benchmark.sh --glop 3                   # OR-Tools GLOP solver and objective edit
 ./scripts/benchmark.sh --cpsat 3                  # OR-Tools CP-SAT solver and runner edit
 ./scripts/benchmark.sh --vitest 3                 # Linked Vitest, source and toolchain edits
@@ -1398,6 +1485,8 @@ nix develop -c go test -count=1 -v ./...          # Run tests with verbose outpu
 nix develop -c go test -run '^$' -bench '^BenchmarkMemory$' -benchtime=5x ./integration
 nix develop -c go test -run '^$' -bench '^BenchmarkSources$' -benchtime=5x ./integration
 nix develop -c go test -run '^$' -bench '^BenchmarkDiscovery$' -benchtime=7x ./integration
+nix develop -c go test -run '^$' -bench '^BenchmarkGazelleRepository$' -benchtime=3x -timeout=20m ./integration
+nix develop -c go test -run '^$' -bench '^BenchmarkGoPackages$' -benchtime=5x -timeout=20m ./integration
 nix develop -c go test -run '^$' -bench '^BenchmarkHeaderClosure$' -benchtime=7x ./integration
 nix develop -c go test -timeout=25m -run '^$' -bench '^BenchmarkCPSATAnalysis$' -benchtime=9x ./integration
 nix develop -c go test -run '^$' -bench '^BenchmarkSplitAnalysis$' -benchtime=9x ./integration
