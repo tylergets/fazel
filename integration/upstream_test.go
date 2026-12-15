@@ -109,7 +109,7 @@ func (p project) usesPython() bool {
 }
 
 func (p project) compareExec() bool {
-	return p.usesPython() || p.src == goGenerator.src || p.src == descriptorProject.src || p.src == flatbuffersProject.src || p.src == variablesProject.src || p.src == filtersProject.src || p.src == "EXEC_FIXTURE" || p.src == "SHELLCHECK_SRC" || p.name == javaToolProject.name || p.src == starlarkProject.src
+	return p.usesPython() || p.name == pyToolProject.name || p.src == goGenerator.src || p.src == descriptorProject.src || p.src == flatbuffersProject.src || p.src == variablesProject.src || p.src == filtersProject.src || p.src == "EXEC_FIXTURE" || p.src == "SHELLCHECK_SRC" || p.name == javaToolProject.name || p.src == starlarkProject.src
 }
 
 func (p project) usesJava() bool {
@@ -257,6 +257,9 @@ func (p project) checkout(t testing.TB) string {
 	}
 	if err := os.CopyFS(dir, os.DirFS(os.Getenv(p.src))); err != nil {
 		t.Fatalf("copy %s (run inside nix develop): %v", p.src, err)
+	}
+	if p.name == pyToolProject.name {
+		editArchiveSource(t, filepath.Join(dir, "MODULE.bazel"), `"//:lang_toolchain",`, `"//:lang_toolchain", "//:nix_python",`)
 	}
 	return dir
 }
@@ -1559,6 +1562,7 @@ func benchmarkProjects(b *testing.B, projects []project, scope string) {
 	descriptors := projects[0].src == descriptorProject.src
 	pyProto := projects[0].src == pyProtoProject.src
 	pyExec := projects[0].name == pyExecProject.name
+	pyTool := projects[0].name == pyToolProject.name
 	goTool := projects[0].src == goGenerator.src
 	images := projects[0].src == imageProject.src
 	modernCC := projects[0].src == modernConversionProject.src
@@ -1604,6 +1608,10 @@ func benchmarkProjects(b *testing.B, projects []project, scope string) {
 		case pyProtoProject.src:
 			editSource, changedProduct, rerun = editProto, "ortools/math_opt/solvers/glpk_pb2.pyi", 4
 			cacheableActions = pyProtoProject.actions() - 1 // Bazel creates virtual imports and launchers internally.
+			if pyTool {
+				editSource, changedProduct, rerun = editPyTool, "report.bin", 1
+				cacheableActions = 52 // 51 protoc spawns and the Python tool
+			}
 		case ccAPIProject.src:
 			editSource, changedProduct = editCCAPI, "examples/my_c_archive/main"
 			checkArchive = func(t testing.TB, bin string) { run(t, bin, filepath.Join(bin, changedProduct)) }
@@ -1640,7 +1648,7 @@ func benchmarkProjects(b *testing.B, projects []project, scope string) {
 		same := "1 process: 1 internal"
 		if modern {
 			count := p.actions()
-			if modernCC || descriptors || goTool {
+			if modernCC || descriptors || goTool || pyTool {
 				count += 4 // Bazel also counts internal actions for the executable.
 			} else if pyExec {
 				count += 8 // Two launchers, each with four internal runfiles actions.
@@ -1860,6 +1868,10 @@ func benchmarkProjects(b *testing.B, projects []project, scope string) {
 		title = "OR-Tools schema generation with Protobuf 36.2 and Bazel 9"
 		inputs = "Both tools use Protobuf's Starlark rules and prebuilt protoc toolchain."
 		workspace = "builds the same descriptor set"
+	} else if pyTool {
+		title = "OR-Tools Python action tool with Bazel 9"
+		inputs = "Both tools use rules_python 2.5.2 and the Protobuf 36.2 toolchain."
+		workspace = "builds and runs a Python tool with generated MathOpt bindings"
 	} else if pyExec {
 		title = "OR-Tools Python executables with Bazel 9"
 		inputs = "Both tools use upstream rules_python 2.5.2 and the Protobuf 36.2 compiler toolchain."

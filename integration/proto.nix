@@ -68,6 +68,7 @@ let
       cp ${./pyproto/roundtrip.py} roundtrip.py
       cp ${./pyproto/consumer.py} consumer.py
       cp ${./pyproto/consumer_test.py} consumer_test.py
+      cp ${pkgs.writeShellScript "python3" ''exec ${pkgs.python3}/bin/python3 "$@"''} python3
       substitute ${./pyproto/BUILD} BUILD --replace-fail '@python@' '${pkgs.python3}/bin/python3'
     ''}
     ${pkgs.python3}/bin/python3 - <<'PY' >> BUILD

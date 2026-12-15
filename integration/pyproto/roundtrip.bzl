@@ -24,3 +24,18 @@ roundtrip = rule(
         "script": attr.label(allow_single_file = [".py"]),
     },
 )
+
+def _render(ctx):
+    out = ctx.actions.declare_file("report.bin")
+    ctx.actions.run(
+        executable = ctx.executable.tool,
+        arguments = [out.path],
+        outputs = [out],
+        use_default_shell_env = True,
+    )
+    return [DefaultInfo(files = depset([out]))]
+
+render = rule(
+    implementation = _render,
+    attrs = {"tool": attr.label(executable = True, cfg = "exec")},
+)

@@ -16,6 +16,39 @@ var protoProject = project{"OR-Tools 9.11 protobuf", "MODULE_ORTOOLS_SRC", proto
 var descriptorProject = project{"OR-Tools 9.11 + Protobuf 36.2", "ORTOOLS_DESCRIPTORS_SRC", []string{"//:ortools"}, 55}
 var pyProtoProject = project{"OR-Tools 9.11 + rules_python 2.5.2", "ORTOOLS_PYTHON_SRC", []string{"//:request"}, 105}
 var pyExecProject = project{"OR-Tools 9.11 Python executables", "ORTOOLS_PYTHON_SRC", []string{"//:consumer", "//:consumer_test"}, 119}
+var pyToolProject = project{"OR-Tools 9.11 Python action tool", "ORTOOLS_PYTHON_SRC", []string{"//:report"}, 111}
+
+func editPyTool(t testing.TB, dir string) {
+	t.Helper()
+	editArchiveSource(t, filepath.Join(dir, "roundtrip.py"), `"roundtrip"`, `"updated"`)
+}
+
+func TestPyActionTool(t *testing.T) {
+	s := setup(t)
+	t.Setenv("USE_BAZEL_VERSION", "9.3.3")
+	p := pyToolProject
+	ref := p.checkout(t)
+	args := append(bazel9Args(t.TempDir(), "build", "--jobs=8", "--shell_executable="+os.Getenv("EXAMPLES_SHELL")), p.targets...)
+	build := func() map[string]fingerprint {
+		t.Helper()
+		run(t, ref, os.Getenv("BAZEL_9"), args...)
+		return p.products(t, filepath.Join(ref, "bazel-bin"))
+	}
+	want := build()
+	p.targets = p.buildArgs()
+	dir, local, _ := s.checkProjectCaches(t, p, want)
+	// The script is a runfile, not an explicit input of the render action.
+	editPyTool(t, ref)
+	editPyTool(t, dir)
+	edited := build()
+	if edited["report.bin"] == want["report.bin"] {
+		t.Fatal("Python runfile edit did not change the serialized request")
+	}
+	if st := s.build(t, dir, local, p.targets...); !st.Hit || st.Executed != 1 || st.Restored != 59 {
+		t.Fatalf("expected only the Python action to rerun: %+v", st)
+	}
+	compareProducts(t, edited, p.products(t, filepath.Join(dir, "fazel-bin")))
+}
 
 func TestPyExecutables(t *testing.T) {
 	s := setup(t)
@@ -105,6 +138,22 @@ func TestPyProto(t *testing.T) {
 		t.Fatalf("GLPK edit after HTTP restore: %+v", st)
 	}
 	compareProducts(t, edited, p.products(t, filepath.Join(dir, "fazel-bin")))
+}
+
+func BenchmarkPyTool(b *testing.B) {
+	benchmarkProjects(b, []project{pyToolProject}, `- Reproduce with `+"`./scripts/benchmark.sh --pytool 3`"+`. The [fixture](../integration/pyproto)
+  runs an exec-configured py_binary in a Starlark action to serialize a
+  MathOpt request. The tool uses a Nix Python runtime and 51 generated
+  module/stub pairs. Compare report.bin and all 110 execution products,
+  including the launcher and relative interpreter link.
+- Eight jobs and offline inputs. Bazel runs in batch mode with a pre-extracted
+  installation. Tool order alternates. Checkout and verification are untimed.
+  The same checkout and edit reuse the cold build. A fresh checkout shares
+  disk caches; the HTTP worker starts with empty disk caches and a separately
+  primed loopback server.
+- The Python source is a tool runfile. Changing the model name must rerun
+  only the serializer and change the serialized output.
+`)
 }
 
 func BenchmarkPyExec(b *testing.B) {

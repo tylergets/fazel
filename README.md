@@ -507,6 +507,12 @@ All 105 products match Bazel 9.3.3, including 51 Python modules and 51
 type stubs. A fresh HTTP worker restores 54 actions. The GLPK edit reruns
 three `protoc` actions and the consumer.
 
+The [Python action-tool benchmark](benchmarks/PYTOOL_BENCHMARKS.md) builds
+an upstream `py_binary` in the execution configuration and runs it from a
+Starlark action. All 111 products matched Bazel 9, including the serialized
+request, launcher and virtual environment. A fresh HTTP worker restored
+60 actions in 32 ms. Editing the tool's Python source reran one action.
+
 ```sh
 cp -R "$ORTOOLS_PYTHON_SRC" "$demo/pyproto"
 chmod u+w "$demo/pyproto"
@@ -1361,6 +1367,7 @@ nix develop -c go test -count=1 -v ./...          # Run tests with verbose outpu
 ./scripts/benchmark.sh --descriptors 3            # Protobuf 36.2 Starlark rules and official protoc
 ./scripts/benchmark.sh --pyproto 3                # Python bindings, type stubs and a MathOpt request
 ./scripts/benchmark.sh --pyexec 3                 # MathOpt py_binary and py_test with rules_python
+./scripts/benchmark.sh --pytool 3                 # exec-configured Python serializer and runfile edit
 ./scripts/benchmark.sh --go-generator 3           # Go OpenAPI generator and API source edit
 ./scripts/benchmark.sh --oci 3                    # rules_img layers, manifests and OCI tarballs
 ./scripts/benchmark.sh --glop 3                   # OR-Tools GLOP solver and objective edit
