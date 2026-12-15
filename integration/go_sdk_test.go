@@ -370,6 +370,38 @@ inspect = rule(implementation=_impl, attrs={"dep":attr.label(providers=[GoInfo])
 	})
 }
 
+// Many small BUILD packages import the same upstream rules. Request only
+// GoInfo to isolate loading and configured analysis from compiler time.
+func BenchmarkGoPackages(b *testing.B) {
+	b.Setenv("USE_BAZEL_VERSION", "9.3.3")
+	benchmarkBuild(b, project{name: b.Name(), targets: []string{"//:inspect"}, count: 1}, func(dir string) {
+		files := map[string]string{
+			"MODULE.bazel": "module(name=\"demo\")\n" + goGeneratorModule(b, dir) + `
+bazel_dep(name="protobuf", version="36.2")
+bazel_dep(name="rules_python", version="2.5.2")
+bazel_dep(name="bazel_lib", version="3.7.0")`,
+			"inspect.bzl": `load("@rules_go//go:def.bzl", "GoInfo")
+def _impl(ctx):
+    out = ctx.actions.declare_file("packages.txt")
+    lines = [dep[GoInfo].importpath + ":" + dep[GoInfo].srcs[0].path for dep in ctx.attr.deps]
+    ctx.actions.write(out, "\n".join(lines))
+    return [DefaultInfo(files=depset([out]))]
+inspect = rule(implementation=_impl, attrs={"deps":attr.label_list(providers=[GoInfo])})`,
+		}
+		var deps []string
+		for i := range 128 {
+			pkg := fmt.Sprintf("services/pkg%03d", i)
+			files[pkg+"/BUILD"] = fmt.Sprintf(`load("@rules_go//go:def.bzl", "go_library")
+go_library(name="lib", srcs=glob(["*.go"]), importpath="example.org/%s", visibility=["//visibility:public"])`, pkg)
+			files[pkg+"/lib.go"] = "package lib\n"
+			deps = append(deps, `"//`+pkg+`:lib"`)
+		}
+		files["BUILD"] = `load(":inspect.bzl", "inspect")
+inspect(name="inspect", deps=[` + strings.Join(deps, ",") + `])`
+		writeWorkspace(b, dir, files)
+	})
+}
+
 func TestGoGenerator(t *testing.T) {
 	s := setup(t)
 	goWorkspace(t)

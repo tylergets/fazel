@@ -602,6 +602,10 @@ func (p *loader) defineRule(thread *starlark.Thread, _ *starlark.Builtin, args s
 		}
 		c := &customRule{defPkg: defPkg, impl: impl, cfg: cfg, toolchains: toolchains, groups: groups, provides: provides, values: starlark.StringDict{}, inputs: map[string]inputAttr{}}
 		c.class = p.ruleNames[fn]
+		p, err := buildCaller(thread, fn)
+		if err != nil {
+			return nil, err
+		}
 		r := &rule{kind: "custom", custom: c, visibility: p.visibility, executable: executable || test}
 		if test {
 			r.kind = "custom_test"

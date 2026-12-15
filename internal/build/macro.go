@@ -152,6 +152,10 @@ func (p *loader) defineMacro(_ *starlark.Thread, _ *starlark.Builtin, args starl
 	schema.Freeze()
 	items := schema.Items()
 	macro := starlark.NewBuiltin(impl.Name(), func(thread *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+		p, err := buildCaller(thread, fn)
+		if err != nil {
+			return nil, err
+		}
 		var name string
 		var visibility *starlark.List
 		values := make([]starlark.Value, schema.Len())

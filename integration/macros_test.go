@@ -820,7 +820,7 @@ genrule(
 func TestSharedMacros(t *testing.T) {
 	s := setup(t)
 	cache := t.TempDir()
-	const build = `load("//defs:sub/rules.bzl", "bundle")
+	const build = `load("//defs:sub/rules.bzl", "bundle", "check")
 bundle(name = "build")
 `
 	files := map[string]string{
@@ -828,6 +828,13 @@ bundle(name = "build")
 		"defs/BUILD":      "",
 		"defs/config.bzl": `HEADER = "first"`,
 		"defs/sub/rules.bzl": `load(":config.bzl", "HEADER")
+Info = provider(fields=["callback"])
+def _check(ctx):
+    if ctx.attr.dep and ctx.attr.dep[Info].callback != bundle:
+        fail("different callback for the same .bzl module")
+    return [Info(callback=bundle)]
+check = rule(implementation=_check, attrs={"dep":attr.label()})
+
 def bundle(name):
     native.genrule(
         name = name,
@@ -836,13 +843,13 @@ def bundle(name):
         cmd = "echo %s > $(@D)/header; cat $(SRCS) > $(@D)/merged" % HEADER,
     )
 `,
-		"bundles/a/BUILD":             build,
+		"bundles/a/BUILD":             build + `check(name="check", visibility=["//visibility:public"])`,
 		"bundles/a/data/one.txt":      "one\n",
-		"bundles/b/BUILD":             build,
+		"bundles/b/BUILD":             build + `check(name="check", dep="//bundles/a:check")`,
 		"bundles/b/data/dir/two.txt":  "two\n",
 		"bundles/b/data/dir/omit.txt": "ignored\n",
 	}
-	targets := []string{"//bundles/a:build", "//bundles/b:build"}
+	targets := []string{"//bundles/a:build", "//bundles/b:build", "//bundles/b:check"}
 	for _, step := range []struct {
 		path, contents string
 		executed       int
@@ -864,5 +871,17 @@ def bundle(name):
 		if st.Hit || st.Executed != step.executed {
 			t.Fatalf("after %q: unexpected reuse %+v", step.path, st)
 		}
+	}
+	// Load the same file first through its new package, then through the
+	// old label. A cached module must not hide the new package boundary.
+	dir := t.TempDir()
+	files["defs/sub/BUILD"] = ""
+	files["defs/sub/config.bzl"] = files["defs/config.bzl"]
+	files["bundles/a/BUILD"] = strings.Replace(build, "defs:sub/", "defs/sub:", 1)
+	writeWorkspace(t, dir, files)
+	cmd := exec.CommandContext(t.Context(), s.binary, "build", "--cache-dir="+cache, targets[0], targets[1])
+	cmd.Dir = dir
+	if log, err := cmd.CombinedOutput(); err == nil || !strings.Contains(string(log), "crosses package boundary //defs/sub") {
+		t.Fatalf("expected subpackage rejection: %v: %s", err, log)
 	}
 }

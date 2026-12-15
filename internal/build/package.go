@@ -431,9 +431,15 @@ func (a *analyzer) loadRepoDefaults(pkg string) error {
 }
 
 func (a *analyzer) evaluate(pkg, filename string, data []byte) (map[string]*rule, map[string]configCondition, error) {
-	p := a.newLoader(pkg)
+	// A .bzl module defines one set of functions, rules and providers for
+	// the whole build. Their declarations run in the calling BUILD thread.
+	// Repository extensions get separate environments and load tracking.
+	if a.buildModules == nil {
+		a.buildModules = a.base.newLoader("")
+	}
 	repo, _ := splitRepository(pkg)
-	p.metadata = a.repoMetadata[repo]
+	p := &loader{a: a, pkg: pkg, env: a.buildModules.env, metadata: a.repoMetadata[repo],
+		rules: make(map[string]*rule), conditions: make(map[string]configCondition)}
 	thread := p.thread(filename, pkg)
 	var err error
 	// Most packages are evaluated once. Only retain compiled BUILD programs
@@ -468,8 +474,8 @@ func (a *analyzer) evaluate(pkg, filename string, data []byte) (map[string]*rule
 	return p.rules, p.conditions, nil
 }
 
-// Cache only bytecode: native bindings are specific to the calling package
-// and configuration. A nil source denotes a lazily loaded .bzl file.
+// A nil source denotes a lazily loaded .bzl file. Only bytecode is shared
+// across requests and between BUILD imports and repository extensions.
 func (p *loader) program(name string, data []byte) (*starlark.Program, error) {
 	if program := p.a.modules[name]; program != nil {
 		return program, nil
@@ -601,8 +607,12 @@ func (a *analyzer) thread(name string) *starlark.Thread {
 func (p *loader) thread(filename, pkg string) *starlark.Thread {
 	// A module under //pkg:sub/file.bzl still resolves :other.bzl in //pkg.
 	thread := p.a.thread(filename)
+	modules := p
+	if p.modules == nil {
+		modules = p.a.buildModules
+	}
 	thread.Load = func(_ *starlark.Thread, text string) (starlark.StringDict, error) {
-		return p.load(pkg, text)
+		return modules.load(pkg, text)
 	}
 	thread.SetLocal("loader", p)
 	thread.SetLocal("package", pkg)
@@ -668,7 +678,9 @@ func (p *loader) load(parent, text string) (starlark.StringDict, error) {
 		// repository aliases. Include the order of resolved load edges.
 		p.repoLabels = append(p.repoLabels, l.String())
 	}
-	if globals, ok := p.modules[name]; ok {
+	// A file path can also be spelled with the colon above or below its
+	// package boundary. Only the original label has passed both checks.
+	if globals, ok := p.modules[name]; ok && p.a.modulePkgs[name] == l.pkg {
 		if globals == nil {
 			return nil, fmt.Errorf("load cycle at %s", name)
 		}
@@ -696,6 +708,8 @@ func (p *loader) load(parent, text string) (starlark.StringDict, error) {
 	p.a.modulePkgs[name] = l.pkg
 	globals, err := program.Init(p.thread(name, l.pkg), p.env)
 	if err != nil {
+		delete(p.modules, name)
+		delete(p.loadAccess, name)
 		return nil, err
 	}
 	if p.httpRules != nil && name == "external/bazel_tools/tools/build_defs/repo/utils.bzl" {
@@ -732,7 +746,11 @@ func (e unsupportedDeclaration) Error() string { return e.rule.kind + " is unsup
 
 // Toolchain registration packages often contain the implementations for
 // every platform. Only the selected implementation needs to be analyzed.
-func (p *loader) unsupportedRule(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+func (p *loader) unsupportedRule(thread *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+	p, err := buildCaller(thread, fn)
+	if err != nil {
+		return nil, err
+	}
 	if len(args) != 0 {
 		return nil, fmt.Errorf("%s requires named arguments", fn.Name())
 	}
@@ -777,7 +795,19 @@ func (p *loader) addRule(r *rule) (starlark.Value, error) {
 	return starlark.None, nil
 }
 
-func (p *loader) declare(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+func buildCaller(thread *starlark.Thread, fn *starlark.Builtin) (*loader, error) {
+	p, _ := thread.Local("loader").(*loader)
+	if p == nil || p == p.a.buildModules {
+		return nil, fmt.Errorf("%s() can only be used while evaluating a BUILD file or macro", fn.Name())
+	}
+	return p, nil
+}
+
+func (p *loader) declare(thread *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+	p, err := buildCaller(thread, fn)
+	if err != nil {
+		return nil, err
+	}
 	if len(args) != 0 {
 		return nil, fmt.Errorf("%s requires named arguments", fn.Name())
 	}
@@ -1139,6 +1169,12 @@ func (e *selectExpr) resolve(p *loader) (starlark.Value, error) {
 }
 
 func (p *loader) builtin(thread *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+	if fn.Name() != "select" {
+		var err error
+		if p, err = buildCaller(thread, fn); err != nil {
+			return nil, err
+		}
+	}
 	unpack := func(params ...any) error { return starlark.UnpackArgs(fn.Name(), args, kwargs, params...) }
 	switch fn.Name() {
 	case "package":

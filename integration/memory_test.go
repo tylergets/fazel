@@ -135,7 +135,7 @@ func benchmarkBuild(b *testing.B, p project, populate func(string)) {
 	ref := b.TempDir()
 	populate(ref)
 	goRepo := p.name == "BenchmarkGazelleRepository"
-	goSDK := goRepo || p.name == "BenchmarkGoSDK"
+	goSDK := goRepo || p.name == "BenchmarkGoSDK" || p.name == "BenchmarkGoPackages"
 	if goSDK {
 		flags := []string{"--jobs=8", "--shell_executable=" + os.Getenv("EXAMPLES_SHELL")}
 		if goRepo {
@@ -175,7 +175,7 @@ func benchmarkBuild(b *testing.B, p project, populate func(string)) {
 				editArchiveSource(b, filepath.Join(dir, "BUILD"), "wc -c $(SRCS)", "LC_ALL=C wc -c $(SRCS)")
 			} else if tier == "reanalysis" {
 				marker := "genrule("
-				if goRepo {
+				if goRepo || p.name == "BenchmarkGoPackages" {
 					marker = "inspect("
 				}
 				editArchiveSource(b, filepath.Join(dir, "BUILD"), marker, "# force reanalysis\n"+marker)
