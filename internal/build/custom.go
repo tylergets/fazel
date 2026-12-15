@@ -1023,24 +1023,65 @@ type textAction struct {
 	Args          *argChunk   `json:",omitempty"`
 }
 
-// Transitions see Labels before dependency resolution. In particular,
-// str(attr.target_platform) must retain the caller's BUILD package even
-// when the transition comes from an external .bzl.
-func (a *analyzer) transitionLabels(pkg string, c *customRule, attrs starlark.StringDict) error {
-	for key := range c.inputs {
-		text, ok := starlark.AsString(attrs[key])
-		if !ok {
+// Rule transitions see selects in the incoming configuration. Keep the
+// original expressions for the implementation in the resulting configuration.
+func (a *analyzer) incomingAttrs(pkg string, c *customRule) error {
+	f := a.files[pkg]
+	p := loader{a: a, pkg: pkg, conditions: f.conditions, rules: f.rules, configured: true}
+	for _, attr := range c.deferred {
+		field := attr.field
+		expr, ok := attr.value.(*selectExpr)
+		if !ok || c.incoming[field.name] != nil {
 			continue
+		}
+		val, err := expr.resolve(&p)
+		if err != nil {
+			return err
+		}
+		if val == starlark.None && field.def != nil {
+			val = field.def
+		}
+		val, err = a.transitionAttr(pkg, c, field.name, field.kind, val)
+		if err != nil {
+			return err
+		}
+		c.incoming[field.name] = val
+	}
+	return a.transitionLabels(pkg, c, c.incoming)
+}
+
+// Transitions see Labels before dependency resolution. The caller's BUILD
+// package matters even when the transition comes from an external .bzl.
+func (a *analyzer) transitionAttr(pkg string, c *customRule, key, kind string, v starlark.Value) (starlark.Value, error) {
+	switch kind {
+	case "label", "files", "executable", "label_list", "label_keyed_string_dict", "string_keyed_label_dict":
+		if kind == "label_list" {
+			switch items := v.(type) {
+			case *starlark.Dict:
+				v = starlark.NewList(items.Keys())
+			case starlark.Tuple:
+				v = starlark.NewList(items)
+			}
 		}
 		from := pkg
 		if strings.HasPrefix(key, "_") {
 			from = c.defPkg
 		}
-		dep, err := a.parseLabelMode(from, text, true)
+		return a.coerceAttribute(from, c.class, key, starlark.String(kind), v, "")
+	}
+	return v, nil
+}
+
+func (a *analyzer) transitionLabels(pkg string, c *customRule, attrs starlark.StringDict) error {
+	for key, in := range c.inputs {
+		if attrs[key] == nil {
+			continue
+		}
+		v, err := a.transitionAttr(pkg, c, key, in.kind, attrs[key])
 		if err != nil {
 			return err
 		}
-		attrs[key] = labelValue{dep}
+		attrs[key] = v
 	}
 	return nil
 }

@@ -20,6 +20,15 @@ func linkedRepository(output, target string) string {
 	return repo
 }
 
+func validBin(link string) bool {
+	dir, ok := strings.CutPrefix(link, "fazel-out/")
+	if !ok {
+		return false
+	}
+	dir, ok = strings.CutSuffix(dir, "/bin")
+	return ok && validRepo(dir) && strings.Contains(dir, "-")
+}
+
 // Migrate checkouts created before the mode-specific output directories.
 // Preserve unrelated outputs, including legacy repository-root links.
 func adoptBin() error {
@@ -38,10 +47,10 @@ func adoptBin() error {
 		if err != nil {
 			return err
 		}
-		switch link {
-		case dst, "fazel-out/k8-dbg/bin", "fazel-out/k8-opt/bin":
+		switch {
+		case validBin(link):
 			return nil
-		case layout:
+		case link == layout:
 			return exposeBin(dst, layout)
 		default:
 			return fmt.Errorf("unexpected output directory link %s -> %s", old, link)

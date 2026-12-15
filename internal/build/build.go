@@ -111,6 +111,12 @@ func Run(targets []string, store cache.Store, opts Options) (Stats, error) {
 	}
 	start = time.Now()
 	e := executor{store: store, local: opts.Strategy == "local", binPrefix: opts.binPrefix(), files: make(map[string]*artifact, len(g.Sources)+len(g.Actions))}
+	if g.TargetPrefix != "" {
+		if !validBin(e.outputPath(g.TargetPrefix)) {
+			return stats, fmt.Errorf("invalid target configuration %q", g.TargetPrefix)
+		}
+		e.binPrefix = g.TargetPrefix
+	}
 	e.prepareExecution(&g)
 	if err := adoptBin(); err != nil {
 		return stats, err

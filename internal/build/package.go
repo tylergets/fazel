@@ -69,6 +69,7 @@ type rule struct {
 	custom                                           *customRule
 	platform                                         *platformAttrs
 	flag                                             *featureFlag
+	labelDefault                                     *labelText
 	toolchainType                                    string
 	targetSettings                                   stringList
 	outputGroup                                      string
@@ -243,6 +244,7 @@ func (a *analyzer) newLoader(pkg string) *loader {
 		env[name] = starlark.NewBuiltin(name, p.builtin)
 	}
 	env["label_flag"] = starlark.NewBuiltin("label_flag", p.declare)
+	env["label_setting"] = starlark.NewBuiltin("label_setting", p.declare)
 	env["config_feature_flag"] = starlark.NewBuiltin("config_feature_flag", p.declare)
 	env["starlark_doc_extract"] = starlark.NewBuiltin("starlark_doc_extract", p.declare)
 	env["toolchain_type"] = starlark.NewBuiltin("toolchain_type", p.declare)
@@ -764,11 +766,12 @@ func (p *loader) unpackNative(r *rule, kwargs []starlark.Tuple) error {
 		params = append(params, "output_group?", &r.outputGroup)
 	case "alias":
 		params = append(params, "actual", (*labelText)(&r.actual))
-	case "label_flag":
-		// Without a command-line override, a label flag forwards the
-		// providers of its default target just like an alias.
+	case "label_flag", "label_setting":
+		// Forward the chosen target's providers like an alias, but retain
+		// the declared default for transitions that reset this setting.
 		r.kind = "alias"
-		params = append(params, "build_setting_default", &r.actual)
+		r.labelDefault = new(labelText)
+		params = append(params, "build_setting_default", r.labelDefault)
 	case "config_feature_flag":
 		r.flag = new(featureFlag)
 		params = append(params, "allowed_values", &r.flag.allowed, "default_value?", &r.flag.value)
@@ -856,6 +859,12 @@ func (p *loader) unpackNative(r *rule, kwargs []starlark.Tuple) error {
 	if r.flag != nil {
 		r.selectErr = r.flag.validate()
 	}
+	if r.labelDefault != nil {
+		r.actual = string(*r.labelDefault)
+		if target, ok := p.a.settings[(label{p.pkg, r.name}).String()].(labelValue); ok {
+			r.actual = target.String()
+		}
+	}
 	if properties != nil {
 		if _, err := stringDictAttr("exec_properties", "string_dict", properties); err != nil {
 			return err
@@ -926,7 +935,7 @@ func (p *loader) condition(l label) (bool, error) {
 					if err != nil {
 						return false, fmt.Errorf("%s: %w", l, err)
 					}
-					match, err := matchSetting(v, flag.value)
+					match, err := owner.matchSetting(v, flag.value)
 					if err != nil {
 						return false, fmt.Errorf("%s: %w", flag.key, err)
 					}

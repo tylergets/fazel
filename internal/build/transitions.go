@@ -19,12 +19,28 @@ const (
 	hostCPUOption        = "//command_line_option:host_cpu"
 	hostPlatformOption   = "//command_line_option:host_platform"
 	extraPlatformsOption = "//command_line_option:extra_execution_platforms"
+	extraToolsOption     = "//command_line_option:extra_toolchains"
+	runfileLinksOption   = "//command_line_option:build_runfile_links"
+	runfilesOption       = "//command_line_option:enable_runfiles"
+	stampOption          = "//command_line_option:stamp"
 	suffixOption         = "//command_line_option:platform_suffix"
 	platformsOption      = "//command_line_option:platforms"
 	testArgOption        = "//command_line_option:test_arg"
 )
 
 var noneTransition = &transition{Struct: record("none_transition", nil)}
+
+// Bazel exposes --enable_runfiles=auto as an opaque TriState to Starlark.
+// A pass-through transition can return it without forcing a different mode.
+type autoRunfiles struct{}
+
+func (autoRunfiles) Type() string { return "TriState" }
+func (autoRunfiles) String() string {
+	return "<unknown object com.google.devtools.common.options.TriState>"
+}
+func (autoRunfiles) Freeze()               {}
+func (autoRunfiles) Truth() starlark.Bool  { return true }
+func (autoRunfiles) Hash() (uint32, error) { return 0, nil }
 
 // config.none() drops command-line settings, including the execution
 // configuration. All callers share one configured instance of each label.
@@ -179,8 +195,14 @@ func (a *analyzer) settingDefault(key string) (starlark.Value, error) {
 		return starlark.None, nil
 	case platformsOption:
 		return starlark.NewList([]starlark.Value{labelValue{hostPlatform}}), nil
-	case testArgOption, extraPlatformsOption:
+	case testArgOption, extraPlatformsOption, extraToolsOption:
 		return starlark.NewList(nil), nil
+	case runfileLinksOption:
+		return starlark.True, nil
+	case runfilesOption:
+		return autoRunfiles{}, nil
+	case stampOption:
+		return starlark.False, nil
 	}
 	l, err := parseLabel("", key)
 	if err != nil || l.String() != key || l.pkg == "command_line_option" {
@@ -190,13 +212,17 @@ func (a *analyzer) settingDefault(key string) (starlark.Value, error) {
 	if err != nil {
 		return nil, err
 	}
-	return buildSetting(l, f.rules[l.name])
+	return a.buildSetting(l, f.rules[l.name])
 }
 
 var errFeatureFlag = errors.New("unsupported feature flag")
 var errPendingFlag = errors.New("feature flag requires a configured target")
 
-func buildSetting(l label, r *rule) (starlark.Value, error) {
+func (a *analyzer) buildSetting(l label, r *rule) (starlark.Value, error) {
+	if r != nil && r.labelDefault != nil {
+		target, err := a.parseLabelMode(l.pkg, string(*r.labelDefault), true)
+		return labelValue{target}, err
+	}
 	if r != nil && r.custom != nil && r.custom.setting == nil {
 		return nil, fmt.Errorf("%w %s", errFeatureFlag, l)
 	}
@@ -266,7 +292,7 @@ func (p *loader) flagValue(match flagMatch) (starlark.Value, error) {
 			return info.Attr("value")
 		}
 	}
-	return buildSetting(l, r)
+	return p.a.buildSetting(l, r)
 }
 
 type branch struct {
@@ -342,7 +368,7 @@ func (a *analyzer) transition(t *transition, attrs starlark.StringDict, incoming
 				if err != nil {
 					return nil, err
 				}
-			case hostCPUOption, hostPlatformOption:
+			case hostCPUOption, hostPlatformOption, extraToolsOption, runfileLinksOption, runfilesOption, stampOption:
 				if equal, _ := starlark.Equal(value, def); !equal {
 					return nil, fmt.Errorf("changing %s is unsupported", key)
 				}
@@ -367,6 +393,15 @@ func (a *analyzer) transition(t *transition, attrs starlark.StringDict, incoming
 					return nil, fmt.Errorf("invalid cpu %s", value)
 				}
 			default:
+				if _, isLabel := def.(labelValue); isLabel {
+					if text, ok := starlark.AsString(value); ok {
+						target, err := a.parseLabelMode(t.pkg, text, true)
+						if err != nil {
+							return nil, err
+						}
+						value = labelValue{target}
+					}
+				}
 				if settingKind(value) != settingKind(def) {
 					return nil, fmt.Errorf("%s: expected %s, got %s", key, settingKind(def), value)
 				}
@@ -401,11 +436,19 @@ func settingText(v starlark.Value) string {
 		return string(val)
 	case starlark.Bool:
 		return strings.ToLower(val.String())
+	case labelValue:
+		if repo, _ := splitRepository(val.pkg); repo == "" {
+			return val.label.String()
+		}
 	}
 	return v.String()
 }
 
-func matchSetting(v starlark.Value, want string) (bool, error) {
+func (p *loader) matchSetting(v starlark.Value, want string) (bool, error) {
+	if target, ok := v.(labelValue); ok {
+		l, err := p.a.parseLabelMode(p.pkg, want, true)
+		return target.label == l, err
+	}
 	if list, ok := v.(*starlark.List); ok {
 		if strings.Contains(want, ",") {
 			return false, fmt.Errorf("expected a single string_list entry, got %q", want)
@@ -459,10 +502,7 @@ func (a *analyzer) configured(settings starlark.StringDict) (*analyzer, error) {
 			value = "[" + strings.Join(args, ", ") + "]"
 		} else if key == platformsOption || key == extraPlatformsOption {
 			platform := settings[key].(*starlark.List).Index(0).(labelValue)
-			value = "[" + platform.String() + "]"
-			if repo, _ := splitRepository(platform.pkg); repo == "" {
-				value = "[" + platform.label.String() + "]"
-			}
+			value = "[" + settingText(platform) + "]"
 		}
 		option := key + "=" + value
 		encoded = binary.AppendUvarint(encoded, uint64(len(option)))

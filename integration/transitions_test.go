@@ -303,6 +303,57 @@ collect = rule(implementation = _collect, attrs = {
 	compare(t, want, dir, ".")
 }
 
+// Like rules_python's executable rule, read a selected label-keyed dict
+// before the transition and forward the native options unchanged.
+func TestLabelTransition(t *testing.T) {
+	s := setup(t)
+	t.Setenv("USE_BAZEL_VERSION", "9.3.3")
+	files := map[string]string{
+		"MODULE.bazel": `module(name = "demo")
+bazel_dep(name = "platforms", version = "1.1.0")`,
+		"BUILD": `load(":defs.bzl", "inspect")
+label_flag(name = "runtime", build_setting_default = ":default")
+filegroup(name = "default", srcs = ["default.txt"])
+filegroup(name = "second", srcs = ["second.txt"])
+config_setting(name = "other", flag_values = {":runtime": "//:second"})
+inspect(name = "report", runtime = ":runtime",
+    selection = select({":other": "other", "//conditions:default": "base"}),
+    config_settings = select({"@platforms//os:windows": {}, "//conditions:default": {":runtime": "//:second"}}))`,
+		"default.txt": "",
+		"second.txt":  "",
+		"defs.bzl": `def _change(settings, attr):
+    if type(settings["//:runtime"]) != "Label" or type(attr.runtime) != "Label":
+        fail(settings)
+    return settings | {"//:runtime": attr.config_settings[attr.runtime]}
+_keys = ["//:runtime"] + ["//command_line_option:" + key for key in [
+    "extra_toolchains", "enable_runfiles", "build_runfile_links", "stamp",
+]]
+_incoming = transition(implementation = _change, inputs = _keys, outputs = _keys)
+def _inspect(ctx):
+    out = ctx.actions.declare_file("result")
+    ctx.actions.write(out, "%s %s %s" % (ctx.var["BINDIR"], ctx.file.runtime.basename, ctx.attr.selection))
+    return [DefaultInfo(files = depset([out]))]
+inspect = rule(implementation = _inspect, cfg = _incoming, attrs = {
+    "runtime": attr.label(allow_single_file = True),
+    "selection": attr.string(),
+    "config_settings": attr.label_keyed_string_dict(),
+})`,
+	}
+	ref, dir, local := t.TempDir(), t.TempDir(), t.TempDir()
+	writeWorkspace(t, ref, files)
+	writeWorkspace(t, dir, files)
+	run(t, ref, os.Getenv("BAZEL_9"), bazel9Args(t.TempDir(), "build", "//:report")...)
+	p := project{name: "label transition", count: 1}
+	want := p.products(t, filepath.Join(ref, "bazel-bin"))
+	for _, warm := range []bool{false, true} {
+		st := s.build(t, dir, local, "//:report")
+		if st.Hit != warm || warm && st.Restored != 1 {
+			t.Fatalf("warm=%v: %+v", warm, st)
+		}
+		compareProducts(t, want, p.products(t, filepath.Join(dir, "fazel-bin")))
+	}
+}
+
 // The base and transitioned modes must never publish the same checkout
 // file. Compare every configured product after a fresh-checkout restore.
 func TestModeTransitions(t *testing.T) {

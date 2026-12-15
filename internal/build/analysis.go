@@ -93,6 +93,7 @@ type graph struct {
 	WorkspaceStatus   bool                `json:",omitempty"`
 	Mirrors           map[string]string   `json:",omitempty"` // additional published paths for shared outputs
 	ExecPrefix        string              `json:",omitempty"`
+	TargetPrefix      string              `json:",omitempty"` // common top-level configuration after rule transitions
 	Workspace         string              `json:",omitempty"`
 	Repositories      repositories        // an empty map still requires module and environment validation
 	RepoLinks         map[string]string   `json:",omitempty"` // output -> canonical external repository
@@ -539,7 +540,7 @@ func analyze(targets []string, store cache.Store, stats *Stats, opts Options) (g
 	if err != nil {
 		return graph{}, err
 	}
-	keyParts := []string{"graph-v93", runtime.GOOS, runtime.GOARCH, version, opts.Mode, opts.Command, os.Getenv("FAZEL_SCRIPT_SHELL"), ignoreDigest}
+	keyParts := []string{"graph-v94", runtime.GOOS, runtime.GOARCH, version, opts.Mode, opts.Command, os.Getenv("FAZEL_SCRIPT_SHELL"), ignoreDigest}
 	// Worktrees often build identical labels with different SDK versions.
 	// Keep their analysis records side by side rather than overwriting the
 	// last graph whenever a checkout changes the root module.
@@ -570,6 +571,7 @@ func analyze(targets []string, store cache.Store, stats *Stats, opts Options) (g
 		opts.Progress.Phase("Analyzing targets", len(roots))
 	}
 	var requested []string
+	var top *analyzer
 	for _, root := range roots {
 		f, err := a.load(root.pkg)
 		if err != nil {
@@ -594,6 +596,13 @@ func analyze(targets []string, store cache.Store, stats *Stats, opts Options) (g
 			t, err := a.resolve(l, root.pkg)
 			if err != nil {
 				return graph{}, fmt.Errorf("%s: %w", l, err)
+			}
+			if t.cfg != nil && t.cfg != a.none {
+				if top == nil {
+					top = t.cfg
+				} else if top != t.cfg {
+					top = a
+				}
 			}
 			files := a.materialize(t)
 			if opts.Command == "run" && len(t.programs) == 1 {
@@ -622,6 +631,9 @@ func analyze(targets []string, store cache.Store, stats *Stats, opts Options) (g
 		}
 	}
 	a.graph.Programs = unique(a.graph.Programs)
+	if top != nil && top != a {
+		a.graph.TargetPrefix = top.binPrefix()
+	}
 	if opts.Command == "run" && len(a.graph.Programs) != 1 {
 		return graph{}, fmt.Errorf("run requires one executable")
 	}
@@ -776,7 +788,16 @@ func (a *analyzer) resolve(l label, from string) (target, error) {
 		if r.custom.cfg == noneTransition {
 			cfg = a.noConfig()
 		} else {
-			if err := a.transitionLabels(l.pkg, r.custom, r.custom.incoming); err != nil {
+			if r.custom.incoming == nil && r.selectErr != nil {
+				return target{}, fmt.Errorf("%s: %w", l, r.selectErr)
+			}
+			if a.active[l] {
+				return target{}, fmt.Errorf("dependency cycle at %s", l)
+			}
+			a.active[l] = true
+			err := a.incomingAttrs(l.pkg, r.custom)
+			delete(a.active, l)
+			if err != nil {
 				return target{}, fmt.Errorf("%s: %w", l, err)
 			}
 			branches, err := a.transition(r.custom.cfg, r.custom.incoming, true)

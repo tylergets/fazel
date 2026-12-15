@@ -169,6 +169,10 @@ func (a *analyzer) typedAttributeWithSiblings(from, fn, k string, attr *starlark
 			return nil, fmt.Errorf("%s: %w", fn, err)
 		}
 	}
+	return a.coerceAttribute(from, fn, k, kind, value, prefix)
+}
+
+func (a *analyzer) coerceAttribute(from, fn, k string, kind, value starlark.Value, prefix string) (starlark.Value, error) {
 	asLabel := func(value starlark.Value) (starlark.Value, error) {
 		if text, ok := starlark.AsString(value); ok {
 			// Repository declarations may name siblings which the module
