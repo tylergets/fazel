@@ -13,9 +13,10 @@ import (
 	"go.starlark.net/starlark"
 )
 
-type versionOverride struct {
+type modulePin struct {
 	version, registry string
 	patches           *overridePatches
+	archive           *archiveSource
 }
 
 // Root patches follow the registry's patches and have their own strip count.
@@ -27,21 +28,40 @@ type overridePatches struct {
 	Path     string   `json:",omitempty"`
 }
 
-func (r *resolver) singleVersionOverride(args starlark.Tuple, kwargs []starlark.Tuple) error {
+func (r *resolver) pinModule(kind string, args starlark.Tuple, kwargs []starlark.Tuple) error {
 	var name string
-	var o versionOverride
+	var o modulePin
 	var labels, cmds stringList
 	var strip int
-	if err := starlark.UnpackArgs("single_version_override", args, kwargs,
-		"module_name", &name, "version?", &o.version, "registry?", &o.registry,
-		"patches?", &labels, "patch_cmds?", &cmds, "patch_strip?", &strip); err != nil {
+	var urls starlark.Value
+	var integrity, digest, prefix, format string
+	params := []any{"module_name", &name}
+	if kind == "archive_override" {
+		params = append(params, "urls", &urls, "integrity?", &integrity,
+			"strip_prefix?", &prefix, "sha256?", &digest, "type?", &format)
+	} else {
+		params = append(params, "version?", &o.version, "registry?", &o.registry)
+	}
+	params = append(params, "patches?", &labels, "patch_cmds?", &cmds, "patch_strip?", &strip)
+	if err := starlark.UnpackArgs(kind, args, kwargs, params...); err != nil {
 		return err
 	}
 	if !validRepo(name) || o.version != "" && !validRepo(o.version) || strip < 0 {
-		return fmt.Errorf("invalid single_version_override for %q version %q with patch_strip=%d", name, o.version, strip)
+		return fmt.Errorf("invalid %s for %q version %q with patch_strip=%d", kind, name, o.version, strip)
 	}
-	if _, exists := r.single[name]; exists || r.overrides[r.moduleRepo(name)] != "" {
+	if _, exists := r.pins[name]; exists || r.overrides[r.moduleRepo(name)] != "" {
 		return fmt.Errorf("multiple overrides for module %q", name)
+	}
+	if urls != nil {
+		raw, err := firstURL(urls)
+		if err != nil {
+			return err
+		}
+		o.archive, err = pinnedArchive(raw, digest, integrity, prefix, format)
+		if err != nil {
+			return fmt.Errorf("archive_override for %s: %w", name, err)
+		}
+		o.archive.Release = releaseURL(raw)
 	}
 	if o.registry != "" {
 		root, ok := strings.CutPrefix(o.registry, "file://")
@@ -50,15 +70,10 @@ func (r *resolver) singleVersionOverride(args starlark.Tuple, kwargs []starlark.
 		}
 		o.registry = root
 	}
-	if len(labels) > 0 {
+	if len(labels) > 0 || o.archive != nil && len(cmds) > 0 {
 		o.patches = &overridePatches{Strip: strip, Commands: cmds}
 		if len(cmds) > 0 {
-			o.patches.Path = os.Getenv("FAZEL_TOOL_PATH")
-			r.a.graph.RepoEnv["FAZEL_TOOL_PATH"] = environmentKey("FAZEL_TOOL_PATH")
-			if o.patches.Path == "" {
-				o.patches.Path = os.Getenv("PATH")
-				r.a.graph.RepoEnv["PATH"] = environmentKey("PATH")
-			}
+			o.patches.Path = repositoryToolPath(r.a.graph.RepoEnv)
 		}
 		for _, text := range labels {
 			if strings.HasPrefix(text, "@//") || strings.HasPrefix(text, "@@//") {
@@ -66,7 +81,7 @@ func (r *resolver) singleVersionOverride(args starlark.Tuple, kwargs []starlark.
 			}
 			l, err := parseLabel("", text)
 			if err != nil {
-				return fmt.Errorf("single_version_override for %s requires root patch labels: %w", name, err)
+				return fmt.Errorf("%s for %s requires root patch labels: %w", kind, name, err)
 			}
 			f, err := r.a.lookup(l.pkg)
 			if err != nil {
@@ -85,10 +100,13 @@ func (r *resolver) singleVersionOverride(args starlark.Tuple, kwargs []starlark.
 			o.patches.Files = append(o.patches.Files, data)
 		}
 	}
-	if r.single == nil {
-		r.single = make(map[string]versionOverride)
+	if o.archive != nil {
+		o.archive.Override = o.patches
 	}
-	r.single[name] = o
+	if r.pins == nil {
+		r.pins = make(map[string]modulePin)
+	}
+	r.pins[name] = o
 	return nil
 }
 

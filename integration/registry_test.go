@@ -1447,6 +1447,100 @@ func registryWriter(t *testing.T, registry, dist string) func(string, string, st
 	}
 }
 
+// The shell release declares 0.0.0 and requests Skylib 1.6.1. The root
+// replaces both archives before discovery, including that transitive edge.
+func TestArchiveOverride(t *testing.T) {
+	s := setup(t)
+	const module = `module(name="demo")
+bazel_dep(name="rules_shell", version="91.0.0")
+bazel_dep(name="bazel_skylib", repo_name="templates")
+archive_override(
+    module_name="rules_shell",
+    strip_prefix="rules_shell-0.10.0",
+    integrity="sha256-Eu34wT1GxECKhg2k/RCbWOVvaM0et1d0YpH4np6mwXw=",
+    urls=["https://github.com/bazel-contrib/rules_shell/releases/download/v0.10.0/rules_shell-v0.10.0.tar.gz"],
+)
+archive_override(
+    module_name="bazel_skylib",
+    patches=["//:fix.patch"],
+    patch_strip=1,
+    integrity="sha256-N837xvrv6pT3s3dgowXJjAiYERbCvJ6CHjtCMiH62Mg=",
+    urls=["https://github.com/bazelbuild/bazel-skylib/releases/download/1.9.2/bazel-skylib-1.9.2.tar.gz"],
+)
+`
+	checkout := func(mod string) string {
+		dir := t.TempDir()
+		writeWorkspace(t, dir, map[string]string{
+			"MODULE.bazel": mod,
+			"BUILD": `load("@templates//rules:expand_template.bzl", "expand_template")
+load("@templates//:version.bzl", "version")
+load("@rules_shell//shell:sh_library.bzl", "sh_library")
+exports_files(["fix.patch"])
+sh_library(name="scripts", srcs=["script.in"])
+expand_template(name="render", template=":scripts", out="rendered.sh", substitutions={"@VERSION@":version})`,
+			"script.in": "echo @VERSION@\n",
+			"fix.patch": `--- a/version.bzl
++++ b/version.bzl
+@@ -17 +17 @@
+-version = "1.9.2"
++version = "1.9.2-patched"
+`,
+		})
+		return dir
+	}
+	p := project{"Archive overrides", "MODULE_ARCHIVE", []string{"//:render"}, 1}
+	for _, version := range []string{"7.6.0", "9.3.3"} {
+		t.Run(version, func(t *testing.T) {
+			t.Setenv("USE_BAZEL_VERSION", version)
+			mod := module
+			if version == "9.3.3" {
+				mod += `bazel_dep(name="platforms", version="1.1.0")`
+			}
+			ref := checkout(mod)
+			if version == "9.3.3" {
+				run(t, ref, os.Getenv("BAZEL_9"), bazel9Args(t.TempDir(), "build", p.targets...)...)
+			} else {
+				s.bazel(t, ref, p.bazelTargets()...)
+			}
+			want := p.products(t, filepath.Join(ref, "bazel-bin"))
+			remote := httptest.NewServer(cache.Store{Dir: t.TempDir()}.Handler())
+			defer remote.Close()
+			build := func(dir string) stats {
+				return s.build(t, dir, t.TempDir(), "--repository_disable_download", "--remote-cache="+remote.URL, "--remote-upload", "//:render")
+			}
+			dir := checkout(mod)
+			if st := build(dir); st.Hit || st.Executed != 1 {
+				t.Fatalf("cold archive build: %+v", st)
+			}
+			compareProducts(t, want, p.products(t, filepath.Join(dir, "fazel-bin")))
+			dist := os.Getenv("BAZEL_DISTDIR")
+			t.Setenv("BAZEL_DISTDIR", t.TempDir())
+			worker := checkout(mod)
+			if st := build(worker); !st.Hit || st.Evaluations != 0 || st.Restored != 1 {
+				t.Fatalf("expected analysis-only archives to be omitted: %+v", st)
+			}
+			compareProducts(t, want, p.products(t, filepath.Join(worker, "fazel-bin")))
+			t.Setenv("BAZEL_DISTDIR", dist)
+			editArchiveSource(t, filepath.Join(dir, "fix.patch"), "1.9.2-patched", "edited")
+			st := build(dir)
+			if got, err := os.ReadFile(filepath.Join(dir, "fazel-bin/rendered.sh")); err != nil || string(got) != "echo edited\n" || st.Hit || st.Executed != 1 {
+				t.Fatalf("patch edit: %q, %v, %+v", got, err, st)
+			}
+		})
+	}
+	for _, tc := range []struct{ mod, want string }{
+		{strings.Replace(module, "sha256-Eu34", "sha256-Au34", 1), "checksum mismatch"},
+		{module + `local_path_override(module_name="rules_shell", path=".")`, "multiple overrides"},
+		{strings.ReplaceAll(module, `name="rules_shell"`, `name="another"`), "unexpected module"},
+	} {
+		cmd := exec.CommandContext(t.Context(), s.binary, "build", "--repository_disable_download", "--cache-dir="+t.TempDir(), "//:render")
+		cmd.Dir = checkout(tc.mod)
+		if log, err := cmd.CombinedOutput(); err == nil || !bytes.Contains(log, []byte(tc.want)) {
+			t.Fatalf("wanted %q, got %v: %s", tc.want, err, log)
+		}
+	}
+}
+
 func TestSingleVersionOverride(t *testing.T) {
 	s := setup(t)
 	registry, dist := t.TempDir(), t.TempDir()

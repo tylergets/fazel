@@ -234,7 +234,7 @@ func (r *resolver) moduleSource(name, version string) (*archiveSource, error) {
 	if err != nil {
 		return nil, err
 	}
-	source.Override = r.single[name].patches
+	source.Override = r.pins[name].patches
 	// Keep the URL local to the registry, not in a shared graph. A fresh
 	// worker can recover it from the same validated source.json.
 	source.RegistrySource = r.registryPath(dir + "/source.json")

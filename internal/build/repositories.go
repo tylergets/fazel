@@ -554,7 +554,7 @@ type resolver struct {
 	deferred   map[string]repoImport // canonical labels whose extensions haven't run
 	scopes     map[string]*repoScope
 	overrides  map[string]string
-	single     map[string]versionOverride
+	pins       map[string]modulePin
 	extensions map[string]bool
 	redirects  map[string]map[string]repoRedirect // extension prefix -> sibling name -> root import
 	facts      *lockFacts
@@ -691,7 +691,7 @@ func (r *resolver) declarations(m *module, repo, filename string, data []byte) e
 					return nil, err
 				}
 			} else {
-				if _, exists := r.single[name]; exists || r.overrides[r.moduleRepo(name)] != "" {
+				if _, exists := r.pins[name]; exists || r.overrides[r.moduleRepo(name)] != "" {
 					return nil, fmt.Errorf("multiple overrides for module %q", name)
 				}
 				name = r.moduleRepo(name)
@@ -808,8 +808,8 @@ func (r *resolver) declarations(m *module, repo, filename string, data []byte) e
 				}
 				m.toolchains = append(m.toolchains, text)
 			}
-		case "single_version_override":
-			return starlark.None, r.singleVersionOverride(args, kwargs)
+		case "single_version_override", "archive_override":
+			return starlark.None, r.pinModule(fn.Name(), args, kwargs)
 		default:
 			return nil, fmt.Errorf("%s is not supported in the root module", fn.Name())
 		}

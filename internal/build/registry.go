@@ -40,7 +40,7 @@ func registryFile(name string) ([]byte, error) {
 
 func (r *resolver) registryPath(filename string) string {
 	module, _, _ := strings.Cut(filename, "/")
-	if root := r.single[module].registry; root != "" {
+	if root := r.pins[module].registry; root != "" {
 		return "file://" + path.Join(root, "modules", filename)
 	}
 	return filename
@@ -60,7 +60,8 @@ func (r *resolver) metadata(filename string) ([]byte, error) {
 }
 
 // Discover all requested versions, including dependencies of versions that
-// may lose selection. Only a label lookup materializes a selected archive.
+// may lose selection. Registry archives stay lazy. An archive override
+// supplies its own MODULE.bazel and must be verified before discovery.
 func (r *resolver) discover(root *module) error {
 	if r.a.progress != nil {
 		defer r.a.progress.Activity("Resolving module versions")()
@@ -95,12 +96,14 @@ func (r *resolver) discover(root *module) error {
 		}
 		repo := r.moduleRepo(key)
 		dir := r.overrides[repo]
-		if dir != "" {
+		pin := r.pins[key]
+		nonRegistry := dir != "" || pin.archive != nil
+		if nonRegistry {
 			id.version = ""
-		} else if pin := r.single[id.name].version; pin != "" {
+		} else if pin.version != "" {
 			// Rewrite every edge before looking up metadata. The requested
 			// version can be missing or have a different compatibility level.
-			id.version = pin
+			id.version = pin.version
 		}
 		if seen[id] != nil {
 			continue
@@ -108,8 +111,14 @@ func (r *resolver) discover(root *module) error {
 		var filename string
 		var data []byte
 		var err error
-		if dir != "" {
-			r.a.graph.Repositories[repo] = &repository{Root: dir}
+		if nonRegistry {
+			src := &repository{Root: dir, Archive: pin.archive}
+			if src.Archive != nil {
+				if err := src.materializeArchive(r.a.repositoryCache); err != nil {
+					return fmt.Errorf("archive_override for %s: %w", key, err)
+				}
+			}
+			r.a.graph.Repositories[repo] = src
 			filename = path.Join("external", repo, "MODULE.bazel")
 			data, err = r.a.graph.Repositories.readFile(filename)
 			r.a.graph.Modules[filename] = cache.Digest(data)
@@ -135,8 +144,8 @@ func (r *resolver) discover(root *module) error {
 			}
 			filename = path.Join(id.name, id.version, "MODULE.bazel")
 			data, err = r.metadata(filename)
-			if patches := r.single[id.name].patches; err == nil && patches != nil {
-				data, err = patches.patchModule(data)
+			if err == nil && pin.patches != nil {
+				data, err = pin.patches.patchModule(data)
 			}
 		}
 		if err != nil {
@@ -146,7 +155,7 @@ func (r *resolver) discover(root *module) error {
 		if err := r.declarations(m, repo, filename, data); err != nil {
 			return fmt.Errorf("%s: %w", filename, err)
 		}
-		if m.name != id.name || dir == "" && m.version != id.version {
+		if m.name != id.name || !nonRegistry && m.version != id.version {
 			return fmt.Errorf("%s declares unexpected module %s@%s", filename, m.name, m.version)
 		}
 		seen[id] = m
@@ -187,7 +196,7 @@ func (r *resolver) discover(root *module) error {
 			return err
 		}
 	}
-	for name := range r.single {
+	for name := range r.pins {
 		if winners[name] == nil {
 			return fmt.Errorf("override for nonexistent module %q", name)
 		}
