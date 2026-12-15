@@ -79,10 +79,11 @@ func (e *executor) readSource(in *artifact, name string, retained *atomic.Int64)
 	repo, rel := splitRepository(name)
 	r := e.repos[repo]
 	if r != nil && r.Deferred != nil {
-		if r.Deferred.Path != name {
+		member, ok := r.Deferred[rel]
+		if !ok {
 			return fmt.Errorf("unexpected input %s in deferred archive", name)
 		}
-		in.digest, in.mode = r.Deferred.Digest, r.Deferred.Mode
+		in.digest, in.mode = member.Digest, member.Mode
 		return nil
 	}
 	if r != nil && r.Generated != nil {
@@ -279,8 +280,8 @@ func (e *executor) stageSource(in *artifact, name, dest string) error {
 			return in.stageVerified(src, dest, "")
 		}
 	}
-	if r.Deferred != nil && r.Deferred.unpack != nil {
-		if err := r.Deferred.unpack(); err != nil {
+	if r.unpack != nil {
+		if err := r.unpack(); err != nil {
 			return err
 		}
 	}

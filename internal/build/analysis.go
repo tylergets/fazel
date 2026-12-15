@@ -539,7 +539,7 @@ func analyze(targets []string, store cache.Store, stats *Stats, opts Options) (g
 	if err != nil {
 		return graph{}, err
 	}
-	keyParts := []string{"graph-v91", runtime.GOOS, runtime.GOARCH, version, opts.Mode, opts.Command, os.Getenv("FAZEL_SCRIPT_SHELL"), ignoreDigest}
+	keyParts := []string{"graph-v92", runtime.GOOS, runtime.GOARCH, version, opts.Mode, opts.Command, os.Getenv("FAZEL_SCRIPT_SHELL"), ignoreDigest}
 	// Worktrees often build identical labels with different SDK versions.
 	// Keep their analysis records side by side rather than overwriting the
 	// last graph whenever a checkout changes the root module.
@@ -660,7 +660,7 @@ func (g *graph) trimArchiveInputs(requested []string) {
 	var unused map[string]bool
 	for _, name := range g.Sources {
 		repo, _ := splitRepository(name)
-		if r := g.Repositories[repo]; r != nil && r.Archive != nil && r.Archive.Override == nil {
+		if r := g.Repositories[repo]; r != nil && r.Archive.pinned() {
 			if unused == nil {
 				unused = make(map[string]bool)
 			}

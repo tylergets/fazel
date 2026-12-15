@@ -41,6 +41,12 @@ type archiveSource struct {
 	Override             *overridePatches    `json:",omitempty"`
 }
 
+// Registry and root patch files are tracked by digest. Patch commands can
+// observe host state, so keep those repositories in graph validation.
+func (src *archiveSource) pinned() bool {
+	return src != nil && (src.Override == nil || len(src.Override.Commands) == 0)
+}
+
 func pinnedArchive(raw, digest, integrity, prefix, format string) (*archiveSource, error) {
 	u, err := url.Parse(raw)
 	if err != nil || !validPath(path.Base(u.Path)) || prefix != "" && !fs.ValidPath(prefix) {

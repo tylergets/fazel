@@ -124,20 +124,27 @@ test("runtime", () => expect(require("./architect/composer/concept_sdk/file_runt
 	}
 	remote := httptest.NewServer(cache.Store{Dir: local}.Handler())
 	defer remote.Close()
-	// A worker with cached package trees can rebuild the generator and
-	// its consumer offline without downloading the npm inputs again.
-	omitDistFiles(t, "", ".tgz")
+	// No tarballs, repository tools or rule archives on the HTTP worker,
+	// including the patched rules_js launcher template.
+	dist, empty := os.Getenv("BAZEL_DISTDIR"), t.TempDir()
+	t.Setenv("BAZEL_DISTDIR", empty)
 	dir, worker := checkout(), t.TempDir()
 	st := s.build(t, dir, worker, append([]string{"--remote-cache=" + remote.URL}, targets...)...)
-	if !st.Hit || st.Executed != 0 || st.Evaluations != 0 {
+	if !st.Hit || st.Executed != 0 || st.Evaluations != 0 || st.Restored != 159 {
 		t.Fatalf("fresh worker: %+v", st)
 	}
 	compareProducts(t, want, products(dir, "fazel"))
 	t.Logf("eight tests passed in both modes, %d Bazel products matched; fresh worker: %+v", len(want), st)
+	// Supply only the copy tool, generator launcher and JS bootstrap files.
+	for _, tool := range []string{"coreutils-0.5.0-x86_64-unknown-linux-musl.tar.gz", "spawn_binary-linux_amd64", "rules_js-v3.6.1.tar.gz"} {
+		if err := os.Symlink(filepath.Join(dist, tool), filepath.Join(empty, tool)); err != nil {
+			t.Fatal(err)
+		}
+	}
 	writeWorkspace(t, dir, map[string]string{"architect/datum/name.txt": "Edited\n"})
 	st = s.build(t, dir, worker, targets...)
 	data, err := os.ReadFile(filepath.Join(dir, "fazel-bin/architect/datum/main.d.ts"))
-	if err != nil || string(data) != "export type Edited = string;\n" || !st.Hit || st.Executed != 2 {
+	if err != nil || string(data) != "export type Edited = string;\n" || !st.Hit || st.Executed != 2 || st.Restored != 157 {
 		t.Fatalf("generator input edit: %+v: %s: %v", st, data, err)
 	}
 	t.Logf("input edit: %+v", st)

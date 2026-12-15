@@ -463,18 +463,29 @@ func (w *repoWork) relativePath(value starlark.Value) (string, error) {
 func (repos repositories) toolDigest(name, cacheDir string) (string, error) {
 	filename := repos.sourcePath(name)
 	info, err := os.Stat(filename)
+	repo, rel := splitRepository(name)
+	r := repos[repo]
+	if os.IsNotExist(err) && r != nil {
+		// On a fresh graph hit a pinned tool can also be an action input.
+		// Its first use will verify the staged bytes against this digest.
+		if in, ok := r.Deferred[rel]; ok && r.unpack != nil && in.Mode&0111 != 0 {
+			return in.Digest, nil
+		}
+		if file := r.Generated[rel]; r.download != nil && file.Download != nil && file.Exec&0111 != 0 {
+			return file.Download.SHA256, nil
+		}
+	}
 	if err != nil {
 		return "", err
 	}
 	if !info.Mode().IsRegular() || info.Mode()&0111 == 0 {
 		return "", fmt.Errorf("expected executable repository tool: %s", filename)
 	}
-	repo, rel := splitRepository(name)
-	if r := repos[repo]; r == nil || r.localRoot == "" {
+	if r == nil || r.localRoot == "" {
 		cacheDir = ""
 	}
 	digest, err := fileDigest(filename, info, cacheDir)
-	if r := repos[repo]; err == nil && r != nil {
+	if err == nil && r != nil {
 		if pin := r.Generated[rel].Download; pin != nil && pin.SHA256 != digest {
 			return "", fmt.Errorf("%s: SHA-256 mismatch for %s", name, pin.File)
 		}

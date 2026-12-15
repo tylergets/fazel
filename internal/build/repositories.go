@@ -22,10 +22,11 @@ import (
 type repositories map[string]*repository
 
 type repository struct {
-	Root             string              `json:",omitempty"`
-	Archive          *archiveSource      `json:",omitempty"`
-	TarZstd          string              `json:",omitempty"` // optional transport, not part of the recipe
-	Deferred         *archiveInput       `json:",omitempty"`
+	Root             string                  `json:",omitempty"`
+	Archive          *archiveSource          `json:",omitempty"`
+	TarZstd          string                  `json:",omitempty"` // optional transport, not part of the recipe
+	Deferred         map[string]archiveInput `json:",omitempty"` // repository-relative paths
+	unpack           func() error
 	Generated        map[string]repoFile `json:",omitempty"`
 	PinnedTree       string              `json:",omitempty"` // original generated tree key before pruning
 	download         func(*downloadedFile) (string, error)
@@ -37,9 +38,8 @@ type repository struct {
 // A fresh worker can compute action keys for a pinned archive member
 // without extracting it. A miss still stages the verified bytes.
 type archiveInput struct {
-	Path, Digest string
-	Mode         os.FileMode
-	unpack       func() error
+	Digest string
+	Mode   os.FileMode
 }
 
 func splitRepository(name string) (string, string) {
@@ -127,7 +127,7 @@ func (repos repositories) restore(c repositoryCache) error {
 			if repo.Deferred != nil {
 				// archiveReady has fixed localRoot. Parallel consumers may
 				// need the same tool, including in separate execution trees.
-				repo.Deferred.unpack = sync.OnceValue(func() error { return repo.extractArchive(c) })
+				repo.unpack = sync.OnceValue(func() error { return repo.extractArchive(c) })
 				continue
 			}
 			// Start the largest archives first so other workers can finish
@@ -217,20 +217,35 @@ func (g *graph) finishRepositories(c repositoryCache, requested []string) error 
 	}
 	ephemeral := make(map[string]bool)
 	for name, r := range g.Repositories {
-		// Patch commands may observe host state outside the archive.
-		if src := r.Archive; src != nil && src.Override == nil {
+		if r.Archive.pinned() {
 			ephemeral[name] = true
 		}
 	}
-	single := make(map[string]string)
+	// Pinned tools used only by repository_ctx.execute are analysis inputs.
+	// Their declarations and pins are already tracked. Source and directory
+	// consumers below can still require the physical repository.
+	for name := range g.RepoTools {
+		repo, rel := splitRepository(name)
+		if r := g.Repositories[repo]; r != nil && r.Generated[rel].Download != nil {
+			ephemeral[repo] = true
+		}
+	}
+	// Bound graph overhead and serial hashing per archive. Large SDKs
+	// retain the ordinary parallel input path.
+	const maxDeferredMembers = 32
+	candidates := make(map[string][]string)
 	for _, name := range g.Sources {
 		repo, _ := splitRepository(name)
 		r := g.Repositories[repo]
 		if r != nil {
-			if _, seen := single[repo]; seen {
-				single[repo] = "" // more than one input requires the full tree
+			if members, seen := candidates[repo]; seen {
+				if r.Generated != nil || len(members) == maxDeferredMembers {
+					candidates[repo] = nil
+				} else if members != nil {
+					candidates[repo] = append(members, name)
+				}
 			} else if ephemeral[repo] || r.Generated != nil {
-				single[repo] = name
+				candidates[repo] = []string{name}
 			}
 			delete(ephemeral, repo)
 		}
@@ -238,21 +253,27 @@ func (g *graph) finishRepositories(c repositoryCache, requested []string) error 
 			return err
 		}
 	}
-	maps.DeleteFunc(single, func(_, name string) bool { return name == "" })
+	maps.DeleteFunc(candidates, func(_ string, members []string) bool { return members == nil })
 	// A directory symlink has no source-file input of its own, but its
 	// repository still has to be reconstructed on another worker.
 	for _, repo := range g.RepoLinks {
 		delete(ephemeral, repo)
-		delete(single, repo)
+		delete(candidates, repo)
 		if err := g.Repositories[repo].ensureFiles(c); err != nil {
 			return err
 		}
 	}
-	// Tool validation requires the actual executable and its mode.
+	// Unpinned tools still need a physical digest and mode check. Only
+	// defer tools that will have a recorded digest in the action inputs.
 	for name := range g.RepoTools {
-		repo, _ := splitRepository(name)
-		delete(ephemeral, repo)
-		delete(single, repo)
+		repo, rel := splitRepository(name)
+		r := g.Repositories[repo]
+		if r == nil || r.Archive == nil && r.Generated[rel].Download == nil {
+			delete(ephemeral, repo)
+			delete(candidates, repo)
+		} else if !slices.Contains(candidates[repo], name) {
+			delete(candidates, repo)
+		}
 	}
 	for name, r := range g.Repositories {
 		if r.Generated != nil && r.localRoot == "" {
@@ -266,11 +287,15 @@ func (g *graph) finishRepositories(c repositoryCache, requested []string) error 
 	for name := range ephemeral {
 		delete(g.Repositories, name)
 	}
-	if len(single) != 0 {
-		if err := g.recordDeferredInputs(c, single, requested); err != nil {
+	maps.DeleteFunc(g.RepoTools, func(name, _ string) bool {
+		repo, _ := splitRepository(name)
+		return ephemeral[repo]
+	})
+	if len(candidates) != 0 {
+		if err := g.recordDeferredInputs(c, candidates, requested); err != nil {
 			return err
 		}
-		for repo := range single {
+		for repo := range candidates {
 			if r := g.Repositories[repo]; r.Deferred != nil || r.PinnedTree != "" {
 				ephemeral[repo] = true
 			}
@@ -293,11 +318,11 @@ func (g *graph) finishRepositories(c repositoryCache, requested []string) error 
 // Even a tiny source can be the only input from a large archive, e.g.
 // Protobuf's file_concat/main.cc. Published links, top-level files and
 // runfiles can require a physical path even on a hit.
-func (g *graph) recordDeferredInputs(c repositoryCache, single map[string]string, requested []string) error {
+func (g *graph) recordDeferredInputs(c repositoryCache, candidates map[string][]string, requested []string) error {
 	keep := func(files []string) {
 		for _, file := range files {
 			repo, _ := splitRepository(file)
-			delete(single, repo)
+			delete(candidates, repo)
 		}
 	}
 	keep(requested)
@@ -310,35 +335,40 @@ func (g *graph) recordDeferredInputs(c repositoryCache, single map[string]string
 			keep(act.Inputs)
 		}
 	}
-	repos := slices.Collect(maps.Keys(single))
+	repos := slices.Collect(maps.Keys(candidates))
 	return parallelInputs(len(repos), min(c.jobs, 8), func(i int) error {
 		repo := repos[i]
-		name := single[repo]
+		members := candidates[repo]
 		r := g.Repositories[repo]
 		if r.Generated != nil {
 			// npm_import can generate megabytes of declarations during
 			// analysis. If only the unmodified download reaches an action,
 			// its pin and mode suffice to reconstruct the staged input.
-			_, rel := splitRepository(name)
+			_, rel := splitRepository(members[0])
 			if file := r.Generated[rel]; file.Download != nil {
 				r.PinnedTree = path.Base(r.localRoot)
 				r.Generated = map[string]repoFile{rel: file}
 			}
 			return nil
 		}
-		filename := g.Repositories.sourcePath(name)
-		info, err := os.Stat(filename)
-		if err != nil {
-			return err
+		inputs := make(map[string]archiveInput, len(members))
+		for _, name := range members {
+			filename := g.Repositories.sourcePath(name)
+			info, err := os.Stat(filename)
+			if err != nil {
+				return err
+			}
+			if !info.Mode().IsRegular() {
+				return nil
+			}
+			digest, err := fileDigest(filename, info, c.store.Dir)
+			if err != nil {
+				return err
+			}
+			_, rel := splitRepository(name)
+			inputs[rel] = archiveInput{Digest: digest, Mode: 0444 | info.Mode()&0111}
 		}
-		if !info.Mode().IsRegular() {
-			return nil
-		}
-		digest, err := fileDigest(filename, info, c.store.Dir)
-		if err != nil {
-			return err
-		}
-		r.Deferred = &archiveInput{Path: name, Digest: digest, Mode: 0444 | info.Mode()&0111}
+		r.Deferred = inputs
 		return nil
 	})
 }
