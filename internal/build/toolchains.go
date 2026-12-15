@@ -37,6 +37,12 @@ var ccCommon = record("cc_common", starlark.StringDict{
 	"do_not_use_tools_cpp_compiler_present":         starlark.NewBuiltin("do_not_use_tools_cpp_compiler_present", unsupportedBuiltin),
 	"internal_DO_NOT_USE": constantBuiltin("internal_DO_NOT_USE", record("cc_internal", starlark.StringDict{
 		"check_private_api":                     starlark.NewBuiltin("check_private_api", ccCheckPrivateAPI),
+		"actions2ctx_cheat":                     starlark.NewBuiltin("actions2ctx_cheat", ccActionContext),
+		"is_tree_artifact":                      starlark.NewBuiltin("is_tree_artifact", ccIsTree),
+		"get_artifact_name_for_category":        starlark.NewBuiltin("get_artifact_name_for_category", ccArtifactName),
+		"declare_compile_output_file":           starlark.NewBuiltin("declare_compile_output_file", ccDeclareObject),
+		"create_cc_compile_action":              starlark.NewBuiltin("create_cc_compile_action", ccCompileAction),
+		"per_file_copts":                        starlark.NewBuiltin("per_file_copts", ccPerFileOptions),
 		"intern_string_sequence_variable_value": starlark.NewBuiltin("intern_string_sequence_variable_value", ccStringSequence),
 		"cc_toolchain_variables":                starlark.NewBuiltin("cc_toolchain_variables", ccVariableSet),
 		"combine_cc_toolchain_variables":        starlark.NewBuiltin("combine_cc_toolchain_variables", combineCCVariables),

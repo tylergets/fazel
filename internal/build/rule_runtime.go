@@ -35,7 +35,7 @@ func (*ruleContext) Freeze()               {}
 func (*ruleContext) Truth() starlark.Bool  { return true }
 func (*ruleContext) Hash() (uint32, error) { return 0, fmt.Errorf("unhashable: ctx") }
 func (c *ruleContext) AttrNames() []string {
-	names := []string{"actions", "attr", "bin_dir", "build_file_path", "build_setting_value", "configuration", "disabled_features", "exec_groups", "executable", "expand_location", "expand_make_variables", "features", "file", "files", "fragments", "info_file", "label", "outputs", "runfiles", "split_attr", "target_platform_has_constraint", "toolchains", "var", "version_file", "workspace_name"}
+	names := []string{"actions", "attr", "bin_dir", "build_file_path", "build_setting_value", "configuration", "disabled_features", "exec_groups", "executable", "expand_location", "expand_make_variables", "features", "file", "files", "fragments", "genfiles_dir", "info_file", "label", "outputs", "runfiles", "split_attr", "target_platform_has_constraint", "toolchains", "var", "version_file", "workspace_name"}
 	if c.rule != nil {
 		names = append(names, "rule")
 	}
@@ -70,7 +70,7 @@ func (c *ruleContext) Attr(name string) (starlark.Value, error) {
 		return &ruleFile{name: stableStatus, short: "stable-status.txt"}, nil
 	case "version_file":
 		return &ruleFile{name: volatileStatus, short: "volatile-status.txt"}, nil
-	case "bin_dir":
+	case "bin_dir", "genfiles_dir":
 		return record("root", starlark.StringDict{"path": starlark.String(strings.TrimSuffix(c.actions.analyzer.binPrefix(), "/"))}), nil
 	case "build_file_path":
 		return starlark.String(c.actions.analyzer.files[c.actions.owner.pkg].name), nil
@@ -157,7 +157,7 @@ func (c *ruleContext) Attr(name string) (starlark.Value, error) {
 		return c.actions.execGroups, nil
 	case "actions":
 		if c.methods == nil {
-			c.methods = c.actions.builtins()
+			c.methods = &actionMethods{c.actions.builtins(), c}
 		}
 		return c.methods, nil
 	case "runfiles":

@@ -125,6 +125,7 @@ type ruleActions struct {
 	toolFiles    map[*ruleFile]runfileManifest
 	templateVars map[string]string
 	execGroups   *starlark.Dict
+	headers      map[*fileSet]*compileHeaders
 }
 
 func (s *ruleActions) checkExecGroup(name string) error {
@@ -139,7 +140,15 @@ type declaredOutput struct {
 	producer *action
 }
 
-func (s *ruleActions) builtins() starlark.Value {
+// Some native APIs receive only ctx.actions and need the declaring context.
+type actionMethods struct {
+	starlark.HasAttrs
+	ctx *ruleContext
+}
+
+func (*actionMethods) Type() string { return "actions" }
+
+func (s *ruleActions) builtins() starlark.HasAttrs {
 	return record("actions", starlark.StringDict{
 		"write":             starlark.NewBuiltin("write", s.text),
 		"expand_template":   starlark.NewBuiltin("expand_template", s.text),

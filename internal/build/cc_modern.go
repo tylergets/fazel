@@ -71,7 +71,7 @@ func (a *analyzer) gccConfiguration(fields, providers starlark.StringDict) error
 	fields["_is_tool_configuration"] = starlark.Bool(a.isExec())
 	fields["_supports_header_parsing"] = starlark.False
 	fields["_cc_info"] = record("CcInfo", starlark.StringDict{
-		"compilation_context": record("CompilationContext", starlark.StringDict{"_module_map": starlark.None}),
+		"compilation_context": gccCompilationContext,
 	})
 	fields["_fdo_context"] = record("FdoContext", nil)
 	fields["_build_variables"] = &toolchainVariables{}
@@ -151,9 +151,14 @@ func ccVariableSet(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple
 		if _, ok := starlark.AsString(item[0]); !ok {
 			return nil, fmt.Errorf("expected a string toolchain variable name")
 		}
+		// Public create_compile_variables accepts strings. The Starlark
+		// compiler passes the declared File values to the same primitive.
+		if file, ok := item[1].(*ruleFile); ok {
+			item[1] = starlark.String(file.name)
+		}
 	}
 	if err := starlark.UnpackArgs(fn.Name(), nil, items,
-		"source_file?", &v.source, "output_file?", &v.output, "pic?", &pic, "user_compile_flags?", &v.flags,
+		"source_file?", &v.source, "output_file?", &v.output, "dependency_file?", &v.depfile, "pic?", &pic, "user_compile_flags?", &v.flags,
 		"includes?", &p.includes, "preprocessor_defines?", &p.defines,
 		"quote_include_paths?", &p.quote, "include_paths?", &p.normal, "system_include_paths?", &p.system,
 		"framework_include_paths?", &framework, "stripopts?", &strip); err != nil {
@@ -187,6 +192,9 @@ func combineCCVariables(_ *starlark.Thread, fn *starlark.Builtin, args starlark.
 		}
 		if v.output != "" {
 			out.output = v.output
+		}
+		if v.depfile != "" {
+			out.depfile = v.depfile
 		}
 		if v.flags != nil {
 			out.flags = v.flags

@@ -1,5 +1,6 @@
 load(":flags.bzl", "flags", "variables")
 load(":headers.bzl", "header_library")
+load(":objects.bzl", "objects")
 
 variables(name = "tag")
 
@@ -11,6 +12,15 @@ filegroup(name = "headers", srcs = ["public.h", "api.h"])
 header_library(name = "base", public = ["internal.h"])
 header_library(name = "left", public = ["public.h", "api.h", "detail.inc"], private = ["internal.h"], deps = [":base"])
 header_library(name = "right", public = ["api.h"], private = ["public.h"], textual = ["detail.inc"], deps = [":base"])
+
+genrule(name = "generate", outs = ["generated.h"], cmd = "echo '#define GENERATED 17' > $@")
+
+objects(
+    name = "client",
+    srcs = ["file.cc", "source.c"],
+    hdrs = [":generated.h"],
+    deps = [":left"],
+)
 
 flags(
     name = "compiler",

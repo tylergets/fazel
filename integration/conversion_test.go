@@ -149,8 +149,8 @@ func TestModernCC(t *testing.T) {
 	s := setup(t)
 	t.Setenv("USE_BAZEL_VERSION", "9.3.3")
 	p := project{"rules_cc 0.2.30", "CC_API_9_SRC", []string{
-		"--repository_disable_download", "//examples/my_c_compile:foo", "//:compiler", "//:plain", "//cc/private/rules_impl:catalog",
-	}, 4}
+		"--repository_disable_download", "//examples/my_c_compile:foo", "//:compiler", "//:plain", "//cc/private/rules_impl:catalog", "//:client",
+	}, 7}
 	oracle := p.checkout(t)
 	args := bazel9Args(t.TempDir(), "build")
 	build := func(flags ...string) map[string]fingerprint {
@@ -159,6 +159,15 @@ func TestModernCC(t *testing.T) {
 		return p.products(t, filepath.Join(oracle, "bazel-bin"))
 	}
 	dir, local, _ := s.checkProjectCaches(t, p, build())
+	// Both sources receive all headers. Only file.cc reads internal.h.
+	for _, root := range []string{oracle, dir} {
+		editArchiveSource(t, filepath.Join(root, "internal.h"), "value = 42", "value = 19")
+	}
+	if st := s.build(t, dir, local, p.targets...); !st.Hit || st.Executed != 1 || st.Restored != p.actions()-1 {
+		t.Fatalf("transitive header edit: %+v", st)
+	}
+	compareProducts(t, build(), p.products(t, filepath.Join(dir, "fazel-bin")))
+	p.count += 2 // opt produces both PIC and non-PIC objects for client.
 	flags := []string{"-c", "opt", "--features=-random_seed", "--features=treat_warnings_as_errors", "--cxxopt=-DVALUE=1"}
 	want := build(flags...)
 	if st := s.build(t, dir, local, append(flags, p.targets...)...); st.Hit || st.Executed != p.actions() {
@@ -173,7 +182,7 @@ func TestModernCC(t *testing.T) {
 	if changed[catalog] == want[catalog] {
 		t.Fatal("upstream action name edit did not change the catalog")
 	}
-	if st := s.build(t, dir, local, append(flags, p.targets...)...); st.Hit || st.Executed != 1 || st.Restored != 3 {
+	if st := s.build(t, dir, local, append(flags, p.targets...)...); st.Hit || st.Executed != 1 || st.Restored != p.actions()-1 {
 		t.Fatalf("action name edit: %+v", st)
 	}
 	compareProducts(t, changed, p.products(t, filepath.Join(dir, "fazel-bin")))

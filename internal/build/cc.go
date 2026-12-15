@@ -18,6 +18,7 @@ type compileHeaders struct {
 	names   []string
 	virtual map[string]string
 	digest  string
+	emitted bool
 }
 
 func newCompileHeaders(names []string, virtual map[string]string) *compileHeaders {
@@ -149,7 +150,7 @@ func (a *analyzer) ccFeatures(pkg string, opts *ccAttrs) ccFeatures {
 
 // Native compilation and Starlark compile variables use the same GCC
 // features. The caller supplies include paths, defines and user flags.
-func gccCompileFlags(args []string, mode string, features ccFeatures, cxx, pic bool, obj string) []string {
+func gccCompileFlags(args []string, mode string, features ccFeatures, cxx, pic bool, obj, depfile string) []string {
 	if features&defaultCompileFlags != 0 {
 		args = append(args, "-U_FORTIFY_SOURCE", "-fstack-protector", "-Wall", "-Wunused-but-set-parameter", "-Wno-free-nonheap-object", "-fno-omit-frame-pointer")
 		switch mode {
@@ -163,6 +164,9 @@ func gccCompileFlags(args []string, mode string, features ccFeatures, cxx, pic b
 		} else if cxx {
 			args = append(args, "-std=c++14")
 		}
+	}
+	if depfile != "" {
+		args = append(args, "-MD", "-MF", depfile)
 	}
 	if obj != "" && features&randomSeed != 0 {
 		args = append(args, "-frandom-seed="+obj)
@@ -347,7 +351,7 @@ func (a *analyzer) compile(l label, r *rule, srcs, hdrs, runtimeFiles []string, 
 		obj := binPrefix + path.Join(l.pkg, "_objs", l.name, stem+".o")
 		ext := path.Ext(src)
 		cxx := ext != ".c" && ext != ".s" && ext != ".S"
-		args := gccCompileFlags([]string{"gcc"}, a.opts.Mode, features, cxx, pic, obj)
+		args := gccCompileFlags([]string{"gcc"}, a.opts.Mode, features, cxx, pic, obj, "")
 		args = append(args, "-iquote", ".", "-iquote", strings.TrimSuffix(binPrefix, "/"))
 		args = append(args, flags...)
 		for _, d := range opts.localDefines {

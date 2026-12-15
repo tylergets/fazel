@@ -15,11 +15,15 @@ var ccToolchainInfo = &provider{key: "CcToolchainInfo"}
 func (a *analyzer) cppFragment() starlark.Value {
 	return record("cpp", starlark.StringDict{
 		"copts": starlark.NewList(nil), "conlyopts": starlark.NewList(nil),
-		"cxxopts":             stringList(a.opts.Cxxopts).list(),
-		"compilation_mode":    constantBuiltin("compilation_mode", starlark.String(a.opts.Mode)),
-		"force_pic":           constantBuiltin("force_pic", starlark.False),
-		"grte_top":            constantBuiltin("grte_top", starlark.None),
-		"apple_generate_dsym": starlark.False, "_dont_enable_host_nonhost": starlark.True,
+		"cxxopts":          stringList(a.opts.Cxxopts).list(),
+		"compilation_mode": constantBuiltin("compilation_mode", starlark.String(a.opts.Mode)),
+		"force_pic":        constantBuiltin("force_pic", starlark.False),
+		"fission_active_for_current_compilation_mode": constantBuiltin("fission_active_for_current_compilation_mode", starlark.False),
+		"process_headers_in_dependencies":             constantBuiltin("process_headers_in_dependencies", starlark.False),
+		"save_temps":                                  constantBuiltin("save_temps", starlark.False),
+		"should_generate_dotd_files":                  constantBuiltin("should_generate_dotd_files", starlark.True),
+		"grte_top":                                    constantBuiltin("grte_top", starlark.None),
+		"apple_generate_dsym":                         starlark.False, "_dont_enable_host_nonhost": starlark.True,
 		"fdo_instrument":            constantBuiltin("fdo_instrument", starlark.None),
 		"cs_fdo_instrument":         constantBuiltin("cs_fdo_instrument", starlark.None),
 		"_fdo_prefetch_hints_label": starlark.None,
@@ -194,10 +198,10 @@ func ccEnabled(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kw
 }
 
 type toolchainVariables struct {
-	source, output string
-	flags          stringList
-	pic, archive   bool
-	preprocessor   *ccPreprocessor
+	source, output, depfile string
+	flags                   stringList
+	pic, archive            bool
+	preprocessor            *ccPreprocessor
 }
 
 func (*toolchainVariables) Type() string         { return "CcToolchainVariables" }
@@ -350,18 +354,22 @@ func ccAction(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwa
 			flags = append(flags, v.output)
 		}
 	} else {
-		mode := "fastbuild"
-		if c.enabled("opt") {
-			mode = "opt"
-		} else if c.enabled("dbg") {
-			mode = "dbg"
-		}
-		flags = gccCompileFlags(flags, mode, c.features, action == "c++-compile", v.pic && c.enabled("pic"), v.output)
-		if v.preprocessor != nil {
-			flags = v.preprocessor.appendFlags(flags, c)
-		}
-		flags = append(flags, v.flags...)
-		flags = gccCompileFiles(flags, c.features, v.source, v.output)
+		flags = v.compileFlags(flags, c, action == "c++-compile")
 	}
 	return flags.list(), nil
+}
+
+func (v *toolchainVariables) compileFlags(flags stringList, c *featureConfiguration, cxx bool) stringList {
+	mode := "fastbuild"
+	if c.enabled("opt") {
+		mode = "opt"
+	} else if c.enabled("dbg") {
+		mode = "dbg"
+	}
+	flags = gccCompileFlags(flags, mode, c.features, cxx, v.pic && c.enabled("pic"), v.output, v.depfile)
+	if v.preprocessor != nil {
+		flags = v.preprocessor.appendFlags(flags, c)
+	}
+	flags = append(flags, v.flags...)
+	return gccCompileFiles(flags, c.features, v.source, v.output)
 }

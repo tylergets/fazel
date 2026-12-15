@@ -13,7 +13,8 @@ var linkerInput = &provider{key: "LinkerInput"}
 var emptyCompilationContext = record("CompilationContext", nil)
 
 func createLibraryToLink(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
-	var actions, cc *starlarkstruct.Struct
+	var actions *actionMethods
+	var cc *starlarkstruct.Struct
 	var config *featureConfiguration
 	var archive *ruleFile
 	var alwayslink bool
@@ -21,7 +22,7 @@ func createLibraryToLink(_ *starlark.Thread, fn *starlark.Builtin, args starlark
 		"cc_toolchain", &cc, "static_library", &archive, "alwayslink?", &alwayslink); err != nil {
 		return nil, err
 	}
-	if actions.Constructor() != starlark.String("actions") || config.toolchain != cc || archive.directory {
+	if config.toolchain != cc || archive.directory {
 		return nil, fmt.Errorf("expected a static library file and matching toolchain")
 	}
 	return starlarkstruct.FromStringDict(libraryToLink, starlark.StringDict{

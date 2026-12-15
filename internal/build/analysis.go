@@ -177,6 +177,10 @@ func (a *analyzer) materializeFiles(files []string) {
 				}
 			}
 			a.materializeFiles(act.Inputs)
+			if h := act.headers; h != nil && !h.emitted {
+				h.emitted = true
+				a.materializeFiles(h.names)
+			}
 			a.graph.Actions = append(a.graph.Actions, *act)
 		}
 	}
