@@ -383,7 +383,10 @@ func sequence(value starlark.Value) (starlark.Iterable, error) {
 	return nil, fmt.Errorf("expected list or depset, got %s", value.Type())
 }
 
-func (s *ruleActions) runShell(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+func (s *ruleActions) runShell(thread *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+	if err := checkSubruleAction(thread, kwargs); err != nil {
+		return nil, err
+	}
 	var outputs, arguments *starlark.List
 	var inputs, tools starlark.Value = starlark.Tuple{}, starlark.Tuple{}
 	var command, progress, group string
@@ -508,7 +511,10 @@ func environmentEntries(env *starlark.Dict) ([]string, error) {
 	return entries, nil
 }
 
-func (s *ruleActions) run(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+func (s *ruleActions) run(thread *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+	if err := checkSubruleAction(thread, kwargs); err != nil {
+		return nil, err
+	}
 	var executable starlark.Value
 	var inputs, tools starlark.Value = starlark.Tuple{}, starlark.Tuple{}
 	var outputs, arguments *starlark.List

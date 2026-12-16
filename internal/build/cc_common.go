@@ -12,6 +12,17 @@ import (
 var cppToolchainType = label{"external/bazel_tools/tools/cpp", "toolchain_type"}
 var ccToolchainInfo = &provider{key: "CcToolchainInfo"}
 
+// With the local GCC toolchain no custom allocator or profile was selected.
+func unsetCppLabel(field starlark.Value) bool {
+	name, _ := starlark.AsString(field)
+	switch name {
+	case "custom_malloc", "fdo_optimize", "xbinary_fdo", "fdo_profile", "cs_fdo_profile",
+		"fdo_prefetch_hints", "propeller_optimize", "memprof_profile", "proto_profile_path":
+		return true
+	}
+	return false
+}
+
 func (a *analyzer) cppFragment() starlark.Value {
 	return record("cpp", starlark.StringDict{
 		"copts": starlark.NewList(nil), "conlyopts": starlark.NewList(nil),
@@ -33,9 +44,14 @@ func (a *analyzer) cppFragment() starlark.Value {
 		"should_generate_dotd_files":                  constantBuiltin("should_generate_dotd_files", starlark.True),
 		"grte_top":                                    constantBuiltin("grte_top", starlark.None),
 		"apple_generate_dsym":                         starlark.False, "_dont_enable_host_nonhost": starlark.True,
-		"fdo_instrument":            constantBuiltin("fdo_instrument", starlark.None),
-		"cs_fdo_instrument":         constantBuiltin("cs_fdo_instrument", starlark.None),
-		"_fdo_prefetch_hints_label": starlark.None,
+		"fdo_instrument":                         constantBuiltin("fdo_instrument", starlark.None),
+		"cs_fdo_instrument":                      constantBuiltin("cs_fdo_instrument", starlark.None),
+		"fdo_path":                               constantBuiltin("fdo_path", starlark.None),
+		"cs_fdo_path":                            constantBuiltin("cs_fdo_path", starlark.None),
+		"proto_profile":                          constantBuiltin("proto_profile", starlark.True),
+		"propeller_optimize_absolute_cc_profile": constantBuiltin("propeller_optimize_absolute_cc_profile", starlark.None),
+		"propeller_optimize_absolute_ld_profile": constantBuiltin("propeller_optimize_absolute_ld_profile", starlark.None),
+		"_fdo_prefetch_hints_label":              starlark.None,
 	})
 }
 

@@ -138,6 +138,8 @@ and variable construction for `//examples/my_c_compile:foo`. `TestModernCC`
 compares the object, C++17 command line, platform labels and Make variables
 with Bazel 9.3.3 in `fastbuild` and `opt`. The optimized build disables
 `random_seed`, enables `treat_warnings_as_errors` and adds a `--cxxopt`.
+The action catalog calls upstream `create_fdo_context` in both modes,
+comparing all returned fields with Bazel when no profile is selected.
 Upstream `cc_helper` classifies sources and headers, expands compiler
 options, defines and include paths, and looks up the optional C++ runtime.
 That lookup traverses registrations from Java, Kotlin, Rust and Android
@@ -1213,6 +1215,7 @@ With this file in `docs/BUILD`, `fazel build //docs:manual` writes
 | `toolchains` with `TemplateVariableInfo` in genrules and C++ `copts`, `ctx.var` for `COMPILATION_MODE`, `TARGET_CPU`, `BINDIR` and `GENDIR` | Full Make variable expansion |
 | Computed private label and label-list defaults, `values` constraints for strings and integers, forward references in `select` | Configurable attributes as inputs to rule transitions |
 | `rule(outputs=...)` dictionaries and callbacks with typed attributes, `%{name}`, `%{dirname}`, `%{basename}` and single-valued string, label or output placeholders | Computed defaults as callback inputs |
+| `subrule()` calls from rules, aspects and other subrules, private file, target and executable dependencies, fragments and local toolchains | General execution-platform selection, custom transitions on subrule attributes and profile-guided builds |
 | Starlark rule and attribute transitions, `config.none()`, named splits including label dictionaries, `ctx.split_attr`, `ctx.build_setting_value`, `flag_values`, native `cpu`, `compilation_mode`, `platform_suffix`, `platforms` and `test_arg`, host settings and local host execution priority | Arbitrary execution platforms, command-line overrides for Starlark settings and changing native options other than `compilation_mode` inside exec configurations |
 | Custom `rule` implementations with label, label-keyed dictionary, output, string, string list, boolean and integer attributes, `allow_files` extension lists, `provider` fields and initializers, `DefaultInfo`, named output groups and transitive file, string or provider depsets (default, preorder, postorder and topological) | Arbitrary depset elements |
 | Aspects with list or callable `attr_aspects`, `apply_to_generating_rules`, configured `ctx.rule.attr`, `ctx.rule.file`, `ctx.rule.files` and `ctx.rule.executable`, private attributes, toolchains, actions, Make and location expansion, `required_providers`, `provides`, `requires`, `required_aspect_providers` and dynamic `toolchains_aspects` on genrules; `config_common.FeatureFlagInfo` in `flag_values` | Public aspect parameters and complete native rule attribute inspection |

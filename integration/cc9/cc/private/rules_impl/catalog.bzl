@@ -1,6 +1,8 @@
 load("//cc/toolchains:cc_toolchain_info.bzl", "ActionTypeSetInfo")
 load("@rules_cc//cc:cc_toolchain_config_lib.bzl", "feature", "flag_group", "flag_set", "with_feature_set")
 load("@rules_cc//cc:find_cc_toolchain.bzl", "use_cc_toolchain")
+load("@rules_cc//cc/common:cc_common.bzl", "cc_common")
+load("@rules_cc//cc/private/rules_impl/fdo:fdo_context.bzl", "create_fdo_context")
 load(":function_providing_rule.bzl", "proxy", "wrap_starlark_function")
 
 Settings = provider(fields = ["values"])
@@ -27,6 +29,15 @@ def _catalog(ctx):
     compiler = ctx.exec_groups["cpp_compile"].toolchains[_CPP]
     cc = getattr(compiler, "cc", compiler)
     lines.append(str((cc.compiler, cc.cpu, ctx.var["CC"])))
+    fdo = create_fdo_context(
+        llvm_profdata = None,
+        all_files = cc.all_files,
+        zipper = None,
+        cc_toolchain_config_info = None,
+        coverage_enabled = ctx.configuration.coverage_enabled,
+        feature_configuration = cc_common.configure_features(ctx = ctx, cc_toolchain = cc),
+    )
+    lines.append(repr(fdo))
     lines.append(str((_CPP in ctx.toolchains, _CPP in ctx.exec_groups["index"].toolchains)))
     for target in ctx.attr.actions:
         lines.append(str(target.label))
@@ -57,6 +68,8 @@ catalog_impl = wrap_starlark_function(_catalog)
 
 catalog = rule(
     implementation = proxy,
+    fragments = ["cpp"],
+    subrules = [create_fdo_context],
     exec_groups = {
         "cpp_compile": exec_group(
             toolchains = use_cc_toolchain(),

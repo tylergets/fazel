@@ -137,6 +137,7 @@ type aspect struct {
 	groups             execGroups
 	required, provides *starlark.List
 	requires           []*aspect
+	subrules           subruleList
 	aspectProviders    *starlark.List
 	tools              starlark.Callable
 	unsupported        string
@@ -185,6 +186,7 @@ func (p *loader) defineAspect(thread *starlark.Thread, _ *starlark.Builtin, args
 		"apply_to_generating_rules?", &def.generatingRules,
 		"fragments?", &fragments, "toolchains_aspects?", &propagated, "exec_groups?", &def.groups,
 		"required_aspect_providers?", &def.aspectProviders, "requires?", &requires,
+		"subrules?", &def.subrules,
 		"attrs?", &fields, "required_providers?", &def.required, "provides?", &def.provides, "toolchains?", &def.toolchains); err != nil {
 		return nil, err
 	}
@@ -839,6 +841,9 @@ func (a *analyzer) aspectProviders(l label, child target, scope aspectScope) (*a
 		}
 		value.attrs, value.configuredFiles = params.custom.values, ctx.configuredFiles
 	}
+	if err := def.subrules.configure(thread, ctx); err != nil {
+		return nil, err
+	}
 	result, err := starlark.Call(thread, def.impl, starlark.Tuple{dep, ctx}, nil)
 	if err != nil {
 		return nil, err
@@ -1144,6 +1149,8 @@ type filesToRun struct {
 	starlark.HasAttrs
 	dep *dependency
 }
+
+func (*filesToRun) Type() string { return "FilesToRunProvider" }
 
 // Keep manifest generation off the hot path for tools which only need
 // the executable. Multiple consumers may request the same file.

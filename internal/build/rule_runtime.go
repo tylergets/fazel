@@ -87,6 +87,7 @@ type ruleContext struct {
 	metadata   *metadataEdge
 	locations  map[label][]locationSource
 	toolchains starlark.Value
+	locked     bool
 }
 
 func (*ruleContext) Type() string          { return "ctx" }
@@ -103,6 +104,9 @@ func (c *ruleContext) AttrNames() []string {
 }
 
 func (c *ruleContext) Attr(name string) (starlark.Value, error) {
+	if c.locked {
+		return nil, fmt.Errorf("cannot access rule context from a subrule")
+	}
 	switch name {
 	case "rule":
 		if c.rule != nil {

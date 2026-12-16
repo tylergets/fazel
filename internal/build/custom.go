@@ -28,6 +28,7 @@ type customRule struct {
 	toolchains toolchainRequirements
 	defExec    execConstraintList
 	groups     execGroups
+	subrules   subruleList
 	provides   *starlark.List
 	impl       starlark.Callable
 	values     starlark.StringDict
@@ -511,9 +512,8 @@ func (p *loader) ruleFields(impl starlark.Callable, attrs *starlark.Dict, groups
 						return nil, err
 					}
 					f.def = labelValue{p.a.hostXcodes()}
-				} else if fragment == starlark.String("cpp") && field == starlark.String("custom_malloc") ||
+				} else if fragment == starlark.String("cpp") && unsetCppLabel(field) ||
 					fragment == starlark.String("coverage") && field == starlark.String("output_generator") {
-					// Neither custom malloc nor coverage is enabled.
 					f.def = starlark.None
 				} else {
 					f.unsupported = "configuration_field"
@@ -562,7 +562,7 @@ func (p *loader) defineRule(thread *starlark.Thread, _ *starlark.Builtin, args s
 	var cfg *transition
 	var setting *settingType
 	var initializer starlark.Callable
-	var subrules *starlark.List
+	var subrules subruleList
 	var groups execGroups
 	var outputs starlark.Value
 	if err := starlark.UnpackArgs("rule", args, kwargs, "implementation", &impl, "attrs?", &attrs, "doc?", &doc,
@@ -577,7 +577,7 @@ func (p *loader) defineRule(thread *starlark.Thread, _ *starlark.Builtin, args s
 	}
 	implicit, ok := outputs.(*starlark.Dict)
 	callback, _ := outputs.(*starlark.Function)
-	if outputs != nil && !ok && callback == nil || subrules != nil || cfg != nil && cfg != noneTransition && cfg.impl == nil {
+	if outputs != nil && !ok && callback == nil || cfg != nil && cfg != noneTransition && cfg.impl == nil {
 		return starlark.NewBuiltin(impl.Name(), p.unsupportedRule), nil
 	}
 	if attrs == nil {
@@ -638,6 +638,7 @@ func (p *loader) defineRule(thread *starlark.Thread, _ *starlark.Builtin, args s
 		}
 		c := &customRule{defPkg: defPkg, impl: impl, cfg: cfg, toolchains: toolchains, groups: groups, provides: provides, values: starlark.StringDict{}, inputs: map[string]inputAttr{}}
 		c.class = p.ruleNames[fn]
+		c.subrules = subrules
 		p, err := buildCaller(thread, fn)
 		if err != nil {
 			return nil, err
@@ -1504,6 +1505,9 @@ func (a *analyzer) resolveCustom(l label, r *rule) (target, error) {
 	var t target
 	for _, name := range r.outs {
 		t.files = append(t.files, a.binPrefix()+path.Join(l.pkg, name))
+	}
+	if err := c.subrules.configure(thread, ctx); err != nil {
+		return target{}, err
 	}
 	result, err := starlark.Call(thread, c.impl, starlark.Tuple{ctx}, nil)
 	if err != nil {

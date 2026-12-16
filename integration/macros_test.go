@@ -25,6 +25,103 @@ func writeWorkspace(t testing.TB, dir string, files map[string]string) {
 	}
 }
 
+// The nested formatter's private labels are relative to //tools, not the
+// owner in //app. Its aspect also declares a subrule that registers an action.
+func TestSubrules(t *testing.T) {
+	s := setup(t)
+	t.Setenv("USE_BAZEL_VERSION", "9.3.3")
+	module, err := os.ReadFile("cc9/MODULE.bazel")
+	if err != nil {
+		t.Fatal(err)
+	}
+	files := map[string]string{
+		"MODULE.bazel": string(module) + `register_toolchains("//tools:registered")`,
+		"tools/BUILD": `load(":defs.bzl", "settings")
+exports_files(["prefix", "format"])
+toolchain_type(name = "kind")
+settings(name = "impl")
+toolchain(name = "registered", toolchain_type = ":kind", toolchain = ":impl")`,
+		"tools/prefix": "prefix:",
+		"tools/format": "#!" + os.Getenv("EXAMPLES_SHELL") + "\nprintf '%s%s\\n' \"$(<\"$1\")\" \"$2\" > \"$3\"\n",
+		"tools/defs.bzl": `def _settings(ctx):
+    return [platform_common.ToolchainInfo(tag = "checked")]
+settings = rule(implementation = _settings)
+_TYPE = Label(":kind")
+def _format(ctx, text, *, _prefix, _tool):
+    if type(ctx) != "subrule_ctx" or hasattr(ctx, "attr") or type(_tool) != "FilesToRunProvider":
+        fail("wrong subrule context")
+    out = ctx.actions.declare_file(ctx.label.name + ".txt")
+    ctx.actions.run(executable = _tool, inputs = [_prefix], outputs = [out],
+        arguments = [_prefix.path, ctx.toolchains[_TYPE].tag + ":" + text, out.path])
+    return out
+format_file = subrule(implementation = _format, toolchains = [_TYPE], attrs = {
+    "_prefix": attr.label(default = ":prefix", allow_single_file = True),
+    "_tool": attr.label(default = ":format", executable = True, cfg = "exec", allow_files = True),
+})`,
+		"app/BUILD": `load(":defs.bzl", "report", "leaf")
+leaf(name = "dep")
+report(name = "summary", dep = ":dep")
+report(name = "bypass", dep = ":dep")
+report(name = "override", dep = ":dep")`,
+		"app/defs.bzl": `load("//tools:defs.bzl", "format_file")
+def _nested(ctx, *, _prefix):
+    return format_file(ctx.label.name + ":" + _prefix.label.name)
+nested = subrule(implementation = _nested, subrules = [format_file],
+    attrs = {"_prefix": attr.label(default = ":BUILD", allow_files = True)})
+def _leaf(ctx):
+    return []
+leaf = rule(implementation = _leaf)
+Data = provider()
+def _write(ctx):
+    out = ctx.actions.declare_file(ctx.label.name + ".txt")
+    ctx.actions.write(out, ctx.label.name)
+    return out
+write_file = subrule(implementation = _write)
+def _inspect(target, ctx):
+    return [Data(file = write_file())]
+inspect = aspect(implementation = _inspect, subrules = [write_file])
+def _report(ctx):
+    if hasattr(ctx.attr, "_prefix"):
+        fail("leaked attribute")
+    if ctx.label.name == "bypass":
+        format_file("bad")
+    if ctx.label.name == "override":
+        nested(_prefix = None)
+    return [DefaultInfo(files = depset([nested(), ctx.attr.dep[Data].file]))]
+report = rule(implementation = _report, subrules = [nested],
+    attrs = {"dep": attr.label(aspects = [inspect]), "_use_auto_exec_groups": attr.bool(default = True)})`,
+	}
+	checkout := func() string {
+		dir := t.TempDir()
+		writeWorkspace(t, dir, files)
+		if err := os.Chmod(filepath.Join(dir, "tools/format"), 0755); err != nil {
+			t.Fatal(err)
+		}
+		return dir
+	}
+	ref, dir, disk := checkout(), checkout(), t.TempDir()
+	const target = "//app:summary"
+	run(t, ref, os.Getenv("BAZEL_9"), bazel9Args(t.TempDir(), "build", target)...)
+	p := project{name: "nested subrules", count: 2}
+	want := p.products(t, filepath.Join(ref, "bazel-bin"))
+	s.build(t, dir, disk, target)
+	compareProducts(t, want, p.products(t, filepath.Join(dir, "fazel-bin")))
+	remote := httptest.NewServer(cache.Store{Dir: disk}.Handler())
+	defer remote.Close()
+	worker, local := checkout(), t.TempDir()
+	if st := s.build(t, worker, local, "--remote-cache="+remote.URL, target); !st.Hit || st.Evaluations != 0 || st.Restored != 2 || st.Executed != 0 {
+		t.Fatalf("fresh worker: %+v", st)
+	}
+	compareProducts(t, want, p.products(t, filepath.Join(worker, "fazel-bin")))
+	for name, msg := range map[string]string{"bypass": "must declare", "override": "cannot be overridden"} {
+		cmd := exec.Command(s.binary, "build", "--cache-dir="+disk, "//app:"+name)
+		cmd.Dir = dir
+		if log, err := cmd.CombinedOutput(); err == nil || !strings.Contains(string(log), msg) {
+			t.Fatalf("%s: %v: %s", name, err, log)
+		}
+	}
+}
+
 // Like rules_android's library outputs, add resource products conditionally.
 // Request them by filename so package indexing must run before analysis.
 func TestImplicitOutputs(t *testing.T) {

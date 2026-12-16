@@ -338,16 +338,7 @@ func (a *analyzer) newLoader(pkg string) *loader {
 		env["android_common"] = record("android_common", nil)
 	}
 	env["cc_proto_aspect"] = record("aspect", nil)
-	env["subrule"] = starlark.NewBuiltin("subrule", func(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
-		var impl starlark.Callable
-		var attrs *starlark.Dict
-		var fragments stringList
-		var tools toolchainRequirements
-		if err := starlark.UnpackArgs(fn.Name(), args, kwargs, "implementation", &impl, "attrs?", &attrs, "fragments?", &fragments, "toolchains?", &tools); err != nil {
-			return nil, err
-		}
-		return starlark.NewBuiltin("subrule", unsupportedBuiltin), nil
-	})
+	env["subrule"] = starlark.NewBuiltin("subrule", p.defineSubrule)
 	env["proto_common_do_not_use"] = record("proto_common", starlark.StringDict{
 		"ProtoLangToolchainInfo":                         &provider{key: "ProtoLangToolchainInfo"},
 		"INCOMPATIBLE_ENABLE_PROTO_TOOLCHAIN_RESOLUTION": starlark.Bool(strings.HasPrefix(a.bazelVersion, "9.")),
@@ -782,6 +773,9 @@ func (p *loader) load(parent, text string) (starlark.StringDict, error) {
 		}
 		if def, ok := globals[symbol].(*aspect); ok && def.key == "" {
 			def.key = name + "%" + symbol
+		}
+		if def, ok := globals[symbol].(*subrule); ok && def.name == "" {
+			def.name = symbol
 		}
 	}
 	globals.Freeze()
