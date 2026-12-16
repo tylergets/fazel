@@ -77,7 +77,39 @@ func TestJSImageLayer(t *testing.T) {
 		}
 		compareProducts(t, want, p.products(t, filepath.Join(dir, "fazel-bin")))
 		t.Logf("%s: %d products match Bazel: %+v", state.name, len(want), st)
+		if state.name == "fresh HTTP" {
+			// Run from the assembled layers without access to the checkout's
+			// node_modules. The Nix shebang patch bypasses the image preamble
+			// that normally sets BAZEL_BINDIR.
+			root := t.TempDir()
+			for _, layer := range []string{"node", "package_store_3p", "package_store_1p", "node_modules", "app"} {
+				run(t, root, "tar", "-xf", filepath.Join(dir, "fazel-bin/app/layers_"+layer+".tar"))
+			}
+			cmd := exec.CommandContext(t.Context(), filepath.Join(root, "opt/app/service"))
+			cmd.Dir = filepath.Join(root, "opt/app/service.runfiles/_main")
+			cmd.Env = append(os.Environ(), "BAZEL_BINDIR=.")
+			if log, err := cmd.CombinedOutput(); err != nil || !bytes.Contains(log, []byte("sum.test.mjs")) {
+				t.Fatalf("layered Vitest: %v\n%s", err, log)
+			}
+		}
 	}
+}
+
+func BenchmarkJSLayer(b *testing.B) {
+	benchmarkProjects(b, []project{jsLayerProject}, `- Reproduce with `+"`./scripts/benchmark.sh --js-layer 3`"+`. Upstream js_image_layer
+  packages a js_binary, Vitest 3.2.6 and its pnpm-linked dependencies.
+  The Node executable is a wrapper around Nix Node, so the layers depend
+  on that store path at runtime. Compare all five uncompressed tar files,
+  their mtree and unused-input lists, npm trees, links and repository mapping.
+- Bazel consumes the splitter's own unused-inputs list in memory on fresh
+  disk and HTTP hits. Those rows count the 823 shared outputs. Compare each
+  against the cold Bazel build and all 824 Fazel outputs against that build.
+- Eight jobs, pinned offline inputs and alternating tool order. Bazel runs in
+  batch mode with a pre-extracted installation. Checkout and comparisons are
+  untimed. HTTP workers start with empty local caches.
+- The entry-point edit changes the Vitest worker count. Only the source copy
+  and app archive should rerun. The benchmark checks that the app tar changes.
+`)
 }
 
 // js_run_binary uses bazel_lib's map_each callback to pass --bazel-bindir

@@ -1628,6 +1628,7 @@ func benchmarkProjects(b *testing.B, projects []project, scope string) {
 	images := projects[0].src == imageProject.src
 	imageIndex := projects[0].name == imageIndexProject.name
 	pyImage := projects[0].name == pyImageProject.name
+	jsLayer := projects[0].name == jsLayerProject.name
 	modernCC := projects[0].src == modernConversionProject.src
 	modern := descriptors || pyProto || goTool || images || modernCC || projects[0].src == vitestProject.src || projects[0].src == npmProject.src || projects[0].name == tarProject.name || projects[0].usesVenv() || projects[0].src == lintProject.src
 	if modern {
@@ -1658,6 +1659,11 @@ func benchmarkProjects(b *testing.B, projects []project, scope string) {
 	strategy := "local"
 	if len(projects) == 1 {
 		switch projects[0].src {
+		case vitestProject.src:
+			if jsLayer {
+				editSource, changedProduct, rerun = editJSLayer, "app/layers_app.tar", 2
+				cacheableActions = 60 // 52 package trees, two copies, splitter and five tar actions
+			}
 		case imageProject.src:
 			editSource, changedProduct = editImage, "maestro/otel_collector/image_oci_layout.tar"
 			cacheableActions = 8 // the shared labels file is an internal write
@@ -1769,9 +1775,11 @@ func benchmarkProjects(b *testing.B, projects []project, scope string) {
 			tiers = append(tiers, buildTier{name: "Package version edit", edit: editNpm, rerun: 2, changed: true, reanalyze: true},
 				buildTier{name: "Original versions", changed: true})
 		case vitestProject.src:
-			tiers = append(tiers, buildTier{name: "Test source edit", edit: editVitest, rerun: 1, changed: true},
-				buildTier{name: "Coreutils version edit", edit: editCoreutils, rerun: 10, changed: true, reanalyze: true},
-				buildTier{name: "Original toolchain"})
+			if !jsLayer {
+				tiers = append(tiers, buildTier{name: "Test source edit", edit: editVitest, rerun: 1, changed: true},
+					buildTier{name: "Coreutils version edit", edit: editCoreutils, rerun: 10, changed: true, reanalyze: true},
+					buildTier{name: "Original toolchain"})
+			}
 		case starlarkProject.src:
 			tiers = append(tiers, buildTier{name: "JUnit implementation edit", edit: editJUnit, rerun: 1},
 				buildTier{name: "Processor edit", edit: editJavaProcessor, rerun: 5, changed: true})
@@ -1882,6 +1890,20 @@ func benchmarkProjects(b *testing.B, projects []project, scope string) {
 						row.inputs = append(row.inputs, time.Duration(st.Inputs)*time.Microsecond)
 						row.execution = append(row.execution, time.Duration(st.Execution)*time.Microsecond)
 					}
+					// Bazel consumes the splitter's unused-inputs list in memory on
+					// disk and HTTP hits. Its five downstream lists are ordinary files.
+					if jsLayer && tool == "bazel" && tier != 0 && !state.sameDir {
+						cached := p
+						cached.count--
+						got := cached.products(b, filepath.Join(dir, "bazel-bin"))
+						const list = "app/layers_splitter_unused_inputs.txt"
+						if _, present := got[list]; present {
+							b.Fatalf("expected only %s to be absent", list)
+						}
+						compareProducts(b, got, seed)
+						b.Logf("%s tier=%d %s %s: %d artifacts", p.name, tier, tool, elapsed, len(got))
+						continue
+					}
 					got := p.productsWithCache(b, filepath.Join(dir, tool+"-bin"), local)
 					if state.changed && changedProduct != "" && got[changedProduct] == seed[changedProduct] {
 						b.Fatalf("source edit did not change %s", changedProduct)
@@ -1945,6 +1967,10 @@ func benchmarkProjects(b *testing.B, projects []project, scope string) {
 			title = "Starlark compilation and archive linking with rules_cc 0.0.14"
 		}
 		workspace = "builds the upstream " + projects[0].targets[0] + " target"
+	} else if jsLayer {
+		title = "JavaScript image layers with rules_js and Bazel 9"
+		inputs = "Both tools use the [same fixture](../integration/node_test.go), rules_js 3.6.1 and tar.bzl 0.10.4."
+		workspace = "builds five image layers for a Vitest runner"
 	} else if images {
 		title = "OCI image builds with rules_img and Bazel 9"
 		inputs = "Both tools use the [same fixture](../integration/image_test.go), upstream rules_img 0.3.28 and its pinned Linux tool."
@@ -2006,6 +2032,9 @@ executable bits and any symlink targets after every build.
 	for i, p := range projects {
 		for tier, cacheName := range tiers {
 			p := p
+			if jsLayer && tier != 0 && !cacheName.sameDir {
+				p.count-- // products materialized by both tools
+			}
 			if cacheName.edit != nil && p.translatesLock() {
 				p, _ = p.editedLock()
 			}

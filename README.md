@@ -253,6 +253,17 @@ generator. Those two actions need just coreutils, `spawn_binary` and the
 patched `rules_js` archive. [Paired measurements](benchmarks/FRESH_WORKER_BENCHMARKS.md#repository-tools-and-patched-rules)
 cover both Vitest and linked TypeScript.
 
+`TestJSImageLayer` builds five uncompressed tar layers from `js_binary`
+and Vitest's pnpm dependencies with upstream `js_image_layer`. It compares
+824 Bazel 9 products, including the repository mapping, npm links, layer
+manifests and tar bytes. A fresh HTTP worker restores 144 actions without
+evaluating BUILD files. The test unpacks the restored layers together and
+runs Vitest with `BAZEL_BINDIR=.` and the Nix store available. Editing the
+entry point reruns its copy and the app archive, leaving the splitter and
+four other tar actions cached. The [five-state benchmark](benchmarks/JS-LAYER_BENCHMARKS.md)
+compares the 823 products Bazel writes on fresh disk and HTTP hits, and
+all 824 when Bazel also writes the splitter's own unused-inputs list.
+
 `TestPatchedVite` also loads `@npm//:vite/package_json.bzl` and patches
 Vite 7.3.8 through `npm_translate_lock`. The upstream `aspect_rules_ts`
 3.9.2 extension reads TypeScript 7.0.2's extracted `package.json`, adds
@@ -1158,7 +1169,7 @@ With this file in `docs/BUILD`, `fazel build //docs:manual` writes
 | Starlark `executable` and `test` rules, `ctx.outputs.executable`, `args`, `DefaultInfo`, `ctx.runfiles` with `collect_data` and `collect_default`, workspace and root symlinks, `merge`, `merge_all` and `ctx.expand_location` with predeclared outputs, `srcs`, `deps`, `implementation_deps`, `tools`, aliases and explicit targets | Full test attributes and runfiles conflict policies |
 | `ctx.bin_dir.path`, `ctx.configuration.default_shell_env`, `ctx.actions.write`, `expand_template`, `declare_file`, `run_shell`, `run`, `FilesToRunProvider` tools and rule or aspect `_validation` outputs | Resource-aware scheduling and full action APIs |
 | `Args.use_param_file`, `set_param_file_format` and `ctx.actions.write` with `Args`, including generated directory inputs | Custom `--min_param_file_size` and persistent workers |
-| `Args.add`, `add_all` and `add_joined` with labels, scalar values, formatting, deduplication, automatic tree expansion, `map_each` with analysis-time closures and `DirectoryExpander.expand` | Closures and complex captured globals in tree callbacks |
+| `Args.add`, `add_all` and `add_joined` with labels, scalar values, formatting, deduplication, automatic tree expansion, `map_each` with scalar captures and `DirectoryExpander.expand` | Lambdas and complex captures in tree callbacks |
 | `declare_directory` alongside files and other trees in one action, tree members linking relatively to declared regular generated inputs, `declare_symlink` with an absolute or relative in-tree `target_path`, `symlink(target_file=…)` for files | Other tree links and arbitrary relative links outside the output tree |
 | Linux `rules_go` 0.65.0 `go_library`, `go_binary` and embedded `go_test`, Go generators as exec tools and cgo with local GCC and `cc_library` dependencies | Mandatory LLVM toolchains and general cgo support |
 | Native `py_binary`, `py_library` and `py_test` with local Python 3, Bazel 7's launcher, the `rules_python` 0.25.0 `py_binary` macro and `rules_python` 2.5.2 libraries and executables with runtime environment or pinned `interpreter_path` toolchains | Arbitrary Python runtimes, zip launchers and full `rules_python` support |
@@ -1177,6 +1188,12 @@ With this file in `docs/BUILD`, `fazel build //docs:manual` writes
 For rules that rely on a shell wrapper, use `--shell_executable=/absolute/path`
 with `build`, `run` or `test`. Changing the wrapper invalidates `genrule`
 and `run_shell` actions without forcing unrelated actions to rerun.
+
+`ctx.actions.run` accepts an `unused_inputs_list` file produced by the
+action or supplied as an input. Fazel uses the listed execution paths to
+skip content checks in the action key. Tools and the list itself remain
+dependencies. A cache miss still stages every declared input, so the tool
+can select a different set of files on the next run.
 
 `test` runs tests and their shards concurrently up to `--jobs`. Each has
 its own runfiles and temporary directory. Fazel prints buffered logs in
@@ -1543,8 +1560,9 @@ partial snapshot and verifies a fresh copy from the cache. `Args.add_all` and
 `add_joined` expand declared directory inputs into sorted file paths at
 that point. Use `expand_directories = False` to pass the directory itself.
 Tree callbacks can read `File.tree_relative_path` or expand the directory
-explicitly. The action key includes the callback source, the top-level
-helpers it references and their string, integer, boolean or `None` constants.
+explicitly. With `allow_closure = True`, a nested `def` can capture
+strings, integers, booleans and `None`. The callback source, referenced
+helpers and captured values all participate in the action key.
 Fazel compiles these functions on action misses without loading BUILD files
 or fetching the rules again.
 
@@ -1624,6 +1642,7 @@ nix develop -c go test -count=1 -v ./...          # Run tests with verbose outpu
 ./scripts/benchmark.sh --otel 3                   # Gazelle and OpenTelemetry Go OTLP/HTTP exporter
 ./scripts/benchmark.sh --go-oci 3                 # Cross-compiled Go binaries and multi-platform OCI index
 ./scripts/benchmark.sh --py-oci 3                 # Python executable, runfiles and OCI exports
+./scripts/benchmark.sh --js-layer 3               # Five rules_js layers with linked Vitest
 ./scripts/benchmark.sh --oci 3                    # rules_img layers, manifests and OCI tarballs
 ./scripts/benchmark.sh --oci-index 3              # AMD64 and ARM64 OCI index, layout and tarball
 ./scripts/benchmark.sh --glop 3                   # OR-Tools GLOP solver and objective edit
