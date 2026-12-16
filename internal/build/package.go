@@ -293,10 +293,10 @@ func (a *analyzer) newLoader(pkg string) *loader {
 	// rules_python and rules_cc compatibility modules re-export the full
 	// native rule family even for consumers loading only a provider.
 	env["cc_toolchain_alias"] = starlark.NewBuiltin("cc_toolchain_alias", p.declare)
-	for _, name := range []string{"cc_toolchain", "cc_libc_top_alias"} {
+	for _, name := range []string{"cc_toolchain", "cc_libc_top_alias", "cc_import"} {
 		env[name] = starlark.NewBuiltin(name, p.unsupportedRule)
 	}
-	for _, name := range []string{"py_runtime", "cc_import", "cc_shared_library", "objc_import", "objc_library", "fdo_prefetch_hints", "fdo_profile", "memprof_profile", "propeller_optimize"} {
+	for _, name := range []string{"py_runtime", "cc_shared_library", "objc_import", "objc_library", "fdo_prefetch_hints", "fdo_profile", "memprof_profile", "propeller_optimize"} {
 		env[name] = starlark.NewBuiltin(name, unsupportedBuiltin)
 	}
 	env["bazel_version"] = starlark.String(a.bazelVersion)

@@ -150,11 +150,23 @@ func TestPyOCI(t *testing.T) {
 // flag advertises "install_only" via FeatureFlagInfo, even though its raw
 // BuildSettingInfo value remains "auto".
 func TestHermeticPythonRuntime(t *testing.T) {
+	t.Run("default", func(t *testing.T) { checkPythonRuntime(t, "") })
+	t.Run("3.15", func(t *testing.T) {
+		checkPythonRuntime(t, `
+python = use_extension("@rules_python//python/extensions:python.bzl", "python")
+python.defaults(python_version="3.15")
+python.toolchain(python_version="3.15")
+use_repo(python, "python_3_15", "pythons_hub")
+register_toolchains("@pythons_hub//:all")`)
+	})
+}
+
+func checkPythonRuntime(t *testing.T, registration string) {
 	s := setup(t)
 	t.Setenv("USE_BAZEL_VERSION", "9.3.3")
 	dir := t.TempDir()
 	writeWorkspace(t, dir, map[string]string{
-		"MODULE.bazel": imageModule(t),
+		"MODULE.bazel": imageModule(t) + registration,
 		"tools/oci/hermetic_python/BUILD": `load(":runtime.bzl", "runtime")
 runtime(name="jammy")`,
 		"tools/oci/hermetic_python/runtime.bzl": `TYPE = "@bazel_tools//tools/python:toolchain_type"
@@ -179,6 +191,30 @@ runtime = rule(implementation=_impl, toolchains=[TYPE],
 	run(t, oracle, os.Getenv("BAZEL_9"), bazel9Args(t.TempDir(), "build", "--repo_env=RULES_PYTHON_PYCACHE_DIR=/dev/null", p.targets[1])...)
 	want := p.products(t, filepath.Join(oracle, "bazel-bin"))
 	s.checkProjectCaches(t, p, want)
+	if registration == "" {
+		return
+	}
+	// Bazel 7 can't parse rules_python 2.5.2's flag_alias. Check Fazel's
+	// legacy native-rule mode against Bazel 9 with the old repo separator.
+	// The Windows cc_import targets in the SDK must stay unconfigured.
+	t.Setenv("USE_BAZEL_VERSION", "7.6.0")
+	legacy := p.checkout(t)
+	s.build(t, legacy, t.TempDir(), p.targets...)
+	const pkg = "tools/oci/hermetic_python"
+	report := filepath.Join(oracle, "bazel-bin", pkg, "jammy.files")
+	data, err := os.ReadFile(report)
+	if err != nil || !strings.Contains(string(data), "rules_python++python+python_3_15_") {
+		t.Fatalf("expected the Python 3.15 runtime: %v", err)
+	}
+	expected := strings.ReplaceAll(string(data), "rules_python++python+", "rules_python~~python~")
+	got, err := os.ReadFile(filepath.Join(legacy, "fazel-bin", pkg, "jammy.files"))
+	if err != nil || string(got) != expected {
+		t.Fatalf("legacy Python 3.15 runtime file list differs: %v", err)
+	}
+	digest := pkg + "/jammy.sha256"
+	if p.products(t, filepath.Join(legacy, "fazel-bin"))[digest] != want[digest] {
+		t.Fatal("legacy Python 3.15 interpreter differs")
+	}
 }
 
 func jammyWorkspace(t testing.TB) {

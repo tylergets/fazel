@@ -121,6 +121,8 @@
           "sha256-DwvRGTUJpZhinX+nRcSwttX6ZxngyUwB7w8g5GbYAac=")
         (download "https://github.com/astral-sh/python-build-standalone/releases/download/20261026/cpython-3.14.10+20261026-x86_64-unknown-linux-gnu-install_only.tar.gz"
           "sha256-GzgCSSTrf0zwyrRde4cdHxmRNUGQ/M0mJax1KaQ3huI=")
+        (download "https://github.com/astral-sh/python-build-standalone/releases/download/20261026/cpython-3.15.2+20261026-x86_64-unknown-linux-gnu-install_only.tar.gz"
+          "sha256-CNSukCSnz707cOVZJBr6JXHNMgjXvV+W+I4AgN1Akqo=")
         (download "https://github.com/bazelbuild/rules_fuzzing/archive/v0.5.3.tar.gz"
           "sha256-CCdEIsQ4NBbfX5gpQ+QNWBQfdJwJAIu3gEQO7OaxE+Q=")
         (download "https://dl.google.com/go/go1.27.4.linux-amd64.tar.gz"
