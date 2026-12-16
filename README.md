@@ -501,7 +501,7 @@ depsets cut median cold build time from 2.254 s to 693 ms across 11 pairs.
 The [five-state comparison](benchmarks/LICENSES_BENCHMARKS.md) adds a
 checksum action and changes one nested filegroup's license assignment.
 
-At `72eea08`, the cold and shared-disk comparisons covered **51 workloads and 6,294
+At `3edaecd`, the cold and shared-disk comparisons covered **51 workloads and 6,294
 products per cache state**: 30 Bazel 7 workloads and 21 Bazel 9 workloads.
 The cold builds ran 2,408 actions. The shared-disk builds
 restored 2,402 and reran only the six copies Skylib marks `no-cache`.
@@ -1256,8 +1256,11 @@ tuple. Target attributes also accept `Label` values. Host and target
 constraints apply `constraint_setting` defaults independently. Starlark
 rules can inspect `ConstraintSettingInfo.has_default_constraint_value` and
 pass `ConstraintValueInfo` to `ctx.target_platform_has_constraint`. Aliases
-of settings and values resolve to the same providers, including after a
-platform transition. The C++ toolchain only targets Linux x86-64.
+of settings, values and platforms resolve to the same hashable providers,
+including after a platform transition. `PlatformInfo` preserves the parent
+chain and declaration order in its printed constraints. Bazel 7 mode exposes
+the legacy `to_json()` and `to_proto()` methods on these providers.
+The C++ toolchain only targets Linux x86-64.
 
 `ctx.actions.run` passes arguments directly to the executable. Tool runfiles
 participate in the action cache key and are staged on a cache miss. Both

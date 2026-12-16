@@ -574,7 +574,7 @@ func (a *analyzer) configured(settings starlark.StringDict) (*analyzer, error) {
 	if value := settings[platformsOption]; value != nil {
 		l := value.(*starlark.List).Index(0).(labelValue)
 		var err error
-		cfg.platform, err = a.base.platformConstraints(l.label, map[label]bool{})
+		cfg.platform, err = a.base.platformConstraints(l.label, map[label]bool{}, nil)
 		if err != nil {
 			return nil, err
 		}

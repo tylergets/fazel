@@ -180,7 +180,7 @@ func (s *fileSet) flatten() starlark.Tuple {
 				name = v.dest + "\x00" + v.file.name
 			case starlark.String:
 				name = string(v)
-			case *ccLinkerInput, constraintInfo:
+			case *ccLinkerInput, constraintInfo, platformValue:
 				if native == nil {
 					native = starlark.NewSet(0)
 				}

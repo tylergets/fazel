@@ -210,9 +210,11 @@ def _report(ctx):
     cpus = [dep[platform_common.ConstraintValueInfo] for dep in ctx.attr.cpus]
     active = [cpu for cpu in depset(cpus).to_list() if ctx.target_platform_has_constraint(cpu)]
     setting = ctx.attr.setting[platform_common.ConstraintSettingInfo]
-    ctx.actions.write(out, "%s %s %s %s %s %s %s\n" % (
+    platforms = [dep[platform_common.PlatformInfo] for dep in ctx.attr.platforms]
+    ctx.actions.write(out, "%s %s %s %s %s %s %s %s %s %s\n" % (
         ctx.toolchains["//:kind"].which, ctx.var["BINDIR"], ctx.var["TARGET_CPU"], ctx.attr.goarch,
-        active, setting, setting.has_default_constraint_value))
+        active, setting, setting.has_default_constraint_value, depset(platforms).to_list(),
+        dir(platforms[0]), json.encode([platforms[0], setting, cpus[0]])))
     return [DefaultInfo(files = depset([out]))]
 report = rule(
     implementation = _report,
@@ -221,6 +223,7 @@ report = rule(
     exec_groups = {"tools": exec_group(exec_compatible_with = ["@io_bazel_rules_go//go/toolchain:linux"])},
     attrs = {
         "goarch": attr.string(),
+        "platforms": attr.label_list(providers = [platform_common.PlatformInfo]),
         "setting": attr.label(default = "@host_constraints//cpu:cpu", providers = [platform_common.ConstraintSettingInfo]),
         "cpus": attr.label_list(default = ["@io_bazel_rules_go//go/toolchain:amd64", "@io_bazel_rules_go//go/toolchain:arm64", ":host_cpu"]),
     },
@@ -240,7 +243,11 @@ toolchain(name = "arm", toolchain_type = ":kind", toolchain = ":cross_arm",
 toolchain(name = "intel", toolchain_type = ":kind", toolchain = ":cross_intel",
           exec_compatible_with = ["@host_constraints//cpu:x86_64"], target_compatible_with = ["@io_bazel_rules_go//go/toolchain:amd64"])
 toolchain(name = "zz_fallback", toolchain_type = ":kind", toolchain = ":host")
-report(name = "generate", target_compatible_with = [":selected_cpu"], exec_compatible_with = [":host_cpu"], goarch = select({
+alias(name = "go_arm", actual = "@io_bazel_rules_go//go/toolchain:linux_arm64")
+platform(name = "derived", parents = [":go_arm"], constraint_values = [":standard", ":host_cpu"])
+report(name = "generate", target_compatible_with = [":selected_cpu"], exec_compatible_with = [":host_cpu"],
+       platforms = ["@io_bazel_rules_go//go/toolchain:linux_arm64", ":go_arm", ":derived", "@host_constraints//host"],
+       goarch = select({
     "@io_bazel_rules_go//go/platform:linux_amd64": "amd64",
     "@io_bazel_rules_go//go/platform:linux_arm64": "arm64",
 }))
@@ -303,8 +310,11 @@ constraint_value(name = "server", constraint_setting = ":mode")
 alias(name = "remote", actual = ":server")
 platform(name = "base", constraint_values = [":remote"])
 platform(name = "worker", parents = [":base"])
+alias(name = "worker_alias", actual = ":worker")
+platform(name = "nested", parents = [":worker_alias"], constraint_values = [":desktop"])
 config_setting(name = "selected", flag_values = {":names": "b", ":flag": "true"})
 info(name = "info", flag = ":flag", names = ":names", count = ":count",
+    platforms = [":worker", ":worker_alias", ":nested"],
     tiers = [":desktop", ":remote", ":server"], setting = ":mode", exec_compatible_with = [":desktop"],
     selected = select({":selected": "yes", ":server": "server", "//conditions:default": "no"}))
 collect(name = "report", dep = ":info")`,
@@ -320,10 +330,15 @@ def _info(ctx):
     values = [dep[platform_common.ConstraintValueInfo] for dep in ctx.attr.tiers]
     active = {v: ctx.target_platform_has_constraint(v) for v in values}
     active = [type(setting), setting, setting.has_default_constraint_value, type(values[0]), hasattr(values[0], "label"), active]
+    platforms = [dep[platform_common.PlatformInfo] for dep in ctx.attr.platforms]
+    active.append({p: type(p) for p in platforms})
+    for p in [platforms[0], setting, values[0]]:
+        active.append([dir(p), hasattr(p, "label"), p.to_json(), p.to_proto(), json.encode(p)])
     return [Info(value = "%s %s %s %s %s %s %s" % (ctx.var["BINDIR"], ctx.var["TARGET_CPU"],
         ctx.attr.flag[Info].value, ctx.attr.count[Info].value, ctx.attr.names[Info].value, ctx.attr.selected, active))]
 info = rule(implementation = _info, attrs = {
     "tiers": attr.label_list(),
+    "platforms": attr.label_list(providers = [platform_common.PlatformInfo]),
     "setting": attr.label(),
     "flag": attr.label(), "count": attr.label(), "names": attr.label(), "selected": attr.string(),
 })

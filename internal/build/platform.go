@@ -21,9 +21,76 @@ var (
 	osConstraint          = label{"external/platforms/os", "os"}
 )
 
+// These native providers expose no labels. In Bazel 7 the serialization
+// methods appear in dir(), but only data fields go into the encoding.
+type platformFields struct {
+	legacy     bool
+	hasDefault starlark.Value // nil except on ConstraintSettingInfo
+}
+
+func (a *analyzer) platformFields() platformFields {
+	return platformFields{legacy: !strings.HasPrefix(a.bazelVersion, "9.")}
+}
+
+func (f platformFields) AttrNames() []string {
+	var names []string
+	if f.hasDefault != nil {
+		names = append(names, "has_default_constraint_value")
+	}
+	if f.legacy {
+		names = append(names, "to_json", "to_proto")
+	}
+	return names
+}
+
+func (f platformFields) MarshalJSON() ([]byte, error) {
+	if f.hasDefault == nil {
+		return []byte("{}"), nil
+	}
+	return fmt.Appendf(nil, `{"has_default_constraint_value":%t}`, f.hasDefault), nil
+}
+
+func (f platformFields) Attr(name string) (starlark.Value, error) {
+	if name == "has_default_constraint_value" {
+		return f.hasDefault, nil
+	}
+	if !f.legacy || name != "to_json" && name != "to_proto" {
+		return nil, nil
+	}
+	return starlark.NewBuiltin(name, func(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+		if err := starlark.UnpackArgs(name, args, kwargs); err != nil {
+			return nil, err
+		}
+		if name == "to_json" {
+			data, err := f.MarshalJSON()
+			return starlark.String(data), err
+		}
+		if f.hasDefault == nil {
+			return starlark.String(""), nil
+		}
+		return starlark.String(fmt.Sprintf("has_default_constraint_value: %t\n", f.hasDefault)), nil
+	}), nil
+}
+
+type platformValue struct {
+	platformFields
+	name        label
+	constraints string
+}
+
+func (platformValue) Constructor() starlark.Value { return platformInfo }
+func (platformValue) Type() string                { return platformInfo.key }
+func (platformValue) Freeze()                     {}
+func (platformValue) Truth() starlark.Bool        { return true }
+func (p platformValue) Hash() (uint32, error)     { return labelValue{p.name}.Hash() }
+func (p platformValue) String() string {
+	return "PlatformInfo(" + p.name.settingKey() + ", constraints=" + p.constraints + ")"
+}
+
 // Native constraint providers are opaque, hashable values. Keep the resolved
 // setting with the value so ctx queries don't need to load its package again.
 type constraintInfo struct {
+	platformFields
 	setting, defaultValue, value label
 }
 
@@ -51,18 +118,6 @@ func (c constraintInfo) String() string {
 		setting += ", default_constraint_value=" + c.defaultValue.settingKey()
 	}
 	return "ConstraintSettingInfo(" + setting + ")"
-}
-func (c constraintInfo) AttrNames() []string {
-	if c.value.name == "" {
-		return []string{"has_default_constraint_value"}
-	}
-	return nil
-}
-func (c constraintInfo) Attr(name string) (starlark.Value, error) {
-	if c.value.name == "" && name == "has_default_constraint_value" {
-		return starlark.Bool(c.defaultValue.name != ""), nil
-	}
-	return nil, nil
 }
 
 func (a *analyzer) matchesConstraint(c constraintInfo) bool {
@@ -112,7 +167,7 @@ func (p *loader) constraintValue(value label, rule *rule) (constraintInfo, error
 }
 
 func (a *analyzer) constraintSetting(setting label, def *rule) (constraintInfo, error) {
-	info := constraintInfo{setting: setting}
+	info := constraintInfo{platformFields: a.platformFields(), setting: setting}
 	var err error
 	if def.actual != "" {
 		// The default is a label, not a dependency. Bazel preserves even
@@ -159,16 +214,48 @@ func constraintLabel(l label) label {
 	return l
 }
 
-func (a *analyzer) platformConstraints(l label, seen map[label]bool) (map[label]label, error) {
+// PlatformInfo renders each level's own constraints in declaration order,
+// including values overridden by a child. Transitions need only the map.
+type platformLevels [][]label
+
+func (levels platformLevels) String() string {
+	var b strings.Builder
+	for i := range levels {
+		b.WriteByte('<')
+		if i+1 < len(levels) {
+			b.WriteString("parent: ")
+		}
+	}
+	for i := len(levels) - 1; i >= 0; i-- {
+		b.WriteByte('[')
+		for j, value := range levels[i] {
+			if j > 0 {
+				b.WriteString(", ")
+			}
+			b.WriteString(value.settingKey())
+		}
+		b.WriteString("]>")
+		if i > 0 {
+			b.WriteString(", ")
+		}
+	}
+	return b.String()
+}
+
+func (a *analyzer) platformConstraints(l label, seen map[label]bool, levels *platformLevels) (map[label]label, error) {
 	if seen[l] {
 		return nil, fmt.Errorf("platform cycle at %s", l)
 	}
 	seen[l] = true
 	if l == hostPlatform || constraintLabel(l) == (label{"external/platforms/host", "host"}) {
-		return map[label]label{
+		values := map[label]label{
 			cpuConstraint: {cpuConstraint.pkg, "x86_64"},
 			osConstraint:  {osConstraint.pkg, "linux"},
-		}, nil
+		}
+		if levels != nil {
+			*levels = append(*levels, []label{values[cpuConstraint], values[osConstraint]})
+		}
+		return values, nil
 	}
 	f, err := a.load(l.pkg)
 	if err != nil {
@@ -180,7 +267,7 @@ func (a *analyzer) platformConstraints(l label, seen map[label]bool) (map[label]
 		if err != nil {
 			return nil, err
 		}
-		return a.platformConstraints(actual, seen)
+		return a.platformConstraints(actual, seen, levels)
 	}
 	if r == nil || r.platform == nil {
 		return nil, fmt.Errorf("%s is not a platform", l)
@@ -188,8 +275,13 @@ func (a *analyzer) platformConstraints(l label, seen map[label]bool) (map[label]
 	if r.selectErr != nil {
 		return nil, r.selectErr
 	}
+	var direct []label
+	if levels != nil {
+		direct = make([]label, len(r.platform.values))
+		*levels = append(*levels, direct)
+	}
 	values := make(map[label]label)
-	for _, text := range r.platform.values {
+	for i, text := range r.platform.values {
 		value, err := a.parseLabel(l.pkg, text)
 		if err != nil {
 			return nil, err
@@ -216,6 +308,9 @@ func (a *analyzer) platformConstraints(l label, seen map[label]bool) (map[label]
 			return nil, fmt.Errorf("%s: conflicting constraints %s and %s", l, prev, value)
 		}
 		values[setting] = constraintLabel(value)
+		if levels != nil {
+			direct[i] = value
+		}
 	}
 	if len(r.platform.parents) > 1 {
 		return nil, fmt.Errorf("%s: expected at most one platform parent", l)
@@ -225,7 +320,7 @@ func (a *analyzer) platformConstraints(l label, seen map[label]bool) (map[label]
 		if err != nil {
 			return nil, err
 		}
-		inherited, err := a.platformConstraints(parent, seen)
+		inherited, err := a.platformConstraints(parent, seen, levels)
 		if err != nil {
 			return nil, err
 		}

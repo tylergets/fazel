@@ -567,7 +567,7 @@ func analyze(targets []string, store cache.Store, stats *Stats, opts Options) (g
 	if err != nil {
 		return graph{}, err
 	}
-	keyParts := []string{"graph-v149", runtime.GOOS, runtime.GOARCH, version, opts.Mode, opts.Command, os.Getenv("FAZEL_SCRIPT_SHELL"), ignoreDigest}
+	keyParts := []string{"graph-v150", runtime.GOOS, runtime.GOARCH, version, opts.Mode, opts.Command, os.Getenv("FAZEL_SCRIPT_SHELL"), ignoreDigest}
 	// Worktrees often build identical labels with different SDK versions.
 	// Keep their analysis records side by side rather than overwriting the
 	// last graph whenever a checkout changes the root module.
@@ -1114,12 +1114,14 @@ func (a *analyzer) resolveRule(l label, r *rule) (target, error) {
 		if err != nil {
 			return target{}, err
 		}
+		info.hasDefault = starlark.Bool(info.defaultValue.name != "")
 		return target{providers: starlark.StringDict{constraintSettingInfo.key: info}}, nil
 	case "platform":
-		if _, err := a.platformConstraints(l, make(map[label]bool)); err != nil {
+		var levels platformLevels
+		if _, err := a.platformConstraints(l, make(map[label]bool), &levels); err != nil {
 			return target{}, err
 		}
-		info := starlarkstruct.FromStringDict(platformInfo, starlark.StringDict{"label": labelValue{l}})
+		info := platformValue{a.platformFields(), l, levels.String()}
 		return target{providers: starlark.StringDict{platformInfo.key: info}}, nil
 	case "cc_toolchain_alias":
 		selected, err := a.requiredToolchain(cppToolchainType)
