@@ -554,7 +554,7 @@ func (p *loader) defineRule(thread *starlark.Thread, _ *starlark.Builtin, args s
 	var impl starlark.Callable
 	var attrs *starlark.Dict
 	var doc string
-	var genfiles, executable, test, analysisTest bool
+	var genfiles, executable, test, analysisTest, skylarkTestable bool
 	var provides *starlark.List
 	var toolchains toolchainRequirements
 	var fragments stringList
@@ -567,7 +567,7 @@ func (p *loader) defineRule(thread *starlark.Thread, _ *starlark.Builtin, args s
 	var outputs starlark.Value
 	if err := starlark.UnpackArgs("rule", args, kwargs, "implementation", &impl, "attrs?", &attrs, "doc?", &doc,
 		"initializer??", &initializer, "exec_groups?", &groups, "exec_compatible_with?", &execConstraints, "outputs?", &outputs, "subrules?", &subrules,
-		"cfg??", &cfg, "build_setting?", &setting,
+		"cfg??", &cfg, "build_setting?", &setting, "_skylark_testable?", &skylarkTestable,
 		"output_to_genfiles?", &genfiles, "toolchains?", &toolchains, "fragments?", &fragments,
 		"executable?", &executable, "test?", &test, "analysis_test?", &analysisTest, "provides?", &provides); err != nil {
 		return nil, err
@@ -632,6 +632,18 @@ func (p *loader) defineRule(thread *starlark.Thread, _ *starlark.Builtin, args s
 	// on ctx.attr, separate from toolchain types declared by rule().
 	_, declaresTools, _ := attrs.Get(starlark.String("toolchains"))
 	requested, supported := parseFragments(fragments)
+	// Legacy macros pass metadata via **kwargs using Bazel's native $
+	// spelling. Don't add every private attribute to every call's argument
+	// list. Computed dependencies and transition allowlists stay implicit.
+	var private map[string]int
+	for i, f := range fields {
+		if strings.HasPrefix(f.name, "_") && f.compute == nil && f.name != "_allowlist_function_transition" {
+			if private == nil {
+				private = make(map[string]int)
+			}
+			private["$"+f.name[1:]] = i
+		}
+	}
 	ruleFn := starlark.NewBuiltin(impl.Name(), func(thread *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 		if len(args) != 0 {
 			return nil, fmt.Errorf("rules require named arguments")
@@ -677,6 +689,12 @@ func (p *loader) defineRule(thread *starlark.Thread, _ *starlark.Builtin, args s
 		// Built-in attributes such as args are unpacked directly, unlike
 		// user fields which keep selects until after the incoming transition.
 		for _, pair := range kwargs {
+			if key := string(pair[0].(starlark.String)); strings.HasPrefix(key, "$") {
+				if i, ok := private[key]; ok {
+					params = append(params, key+"??", &values[i])
+					continue
+				}
+			}
 			if !declaresTools && pair[0] == starlark.String("toolchains") {
 				// Avoid creating an empty input edge for every custom rule.
 				params = append(params, "toolchains??", (*labelList)(&r.templateDeps))
@@ -728,7 +746,7 @@ func (p *loader) defineRule(thread *starlark.Thread, _ *starlark.Builtin, args s
 		// validation targets. Only requested targets need their fragments.
 		if !supported {
 			r.selectErr = fmt.Errorf("unsupported rule fragments %v", fragments)
-			return starlark.None, p.add(r.name, r)
+			return p.addRule(r)
 		}
 		c.fragments = requested
 		if r.executable {
@@ -859,7 +877,7 @@ func (init *ruleInitializer) apply(p *loader, thread *starlark.Thread, r *rule, 
 	}
 	call := []starlark.Tuple{{starlark.String("name"), starlark.String(r.name)}}
 	for i, value := range values {
-		if value != nil {
+		if value != nil && !strings.HasPrefix(init.fields[i].name, "_") {
 			v, err := convert(p.pkg, &init.fields[i], value)
 			if err != nil {
 				return err

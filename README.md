@@ -504,6 +504,13 @@ depsets cut median cold build time from 2.254 s to 693 ms across 11 pairs.
 The [five-state comparison](benchmarks/LICENSES_BENCHMARKS.md) adds a
 checksum action and changes one nested filegroup's license assignment.
 
+`TestAndroidManifests` runs the manifest helpers from `rules_android` 0.7.1
+and checks that `android_library_macro` reserves its conditional `R.txt`
+output at package load. The [Android benchmark](benchmarks/ANDROID_BENCHMARKS.md)
+compares 256 generated manifests and their checksum index with Bazel 9.
+Changing one minimum SDK version reruns only that manifest and the index.
+This covers manifest generation, not Android SDK compilation or APK packaging.
+
 At `3edaecd`, the cold and shared-disk comparisons covered **51 workloads and 6,294
 products per cache state**: 30 Bazel 7 workloads and 21 Bazel 9 workloads.
 The cold builds ran 2,408 actions. The shared-disk builds
@@ -1120,6 +1127,11 @@ with a shared tree and **22.250 s** with a shared tree and deferred cleanup.
 All three produced identical files. These are single samples.
 Run `nix develop -c python3 scripts/benchmark_staging.py --rounds 3` to
 compare isolated and shared staging, then measure deferred cleanup separately.
+
+[Packing the catalog graph](benchmarks/BENCHMARKS.md#compact-genrule-graphs)
+cut the record from 35.0 MB to 2.47 MB. Median unchanged build time fell
+from 827 to 665 ms over nine pairs. The single cold build used 161 MiB less
+peak memory but took 6.37 s longer.
 
 The [recursive discovery benchmark](integration/discovery_test.go) builds
 `//...` across 128 packages and 4,096 non-package leaf directories. Fazel

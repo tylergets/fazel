@@ -192,6 +192,12 @@ func (p project) usesVenv() bool {
 	return p.src == venvProject.src || p.src == ruffProject.src
 }
 
+// These projects generate metadata with Starlark writes and run one
+// cacheable checksum command in the five-state comparison.
+func (p project) metadataBenchmark() bool {
+	return p.src == "MODULE_LICENSE_SRC" || p.src == "MODULE_ANDROID_SRC"
+}
+
 func (p project) buildArgs() []string {
 	if p.name == javaResources.name {
 		return append([]string{"--jobs=8"}, p.targets...)
@@ -206,7 +212,7 @@ func (p project) buildArgs() []string {
 		// Protobuf's compiler validation uses grep in run_shell.
 		return append([]string{"--jobs=8", "--repository_disable_download", "--shell_executable=" + os.Getenv("EXAMPLES_SHELL")}, p.targets...)
 	}
-	if p.src == ccAPIProject.src || p.src == goGenerator.src || p.src == imageProject.src || p.src == lintProject.src || p.usesVenv() || p.name == jsLayerProject.name || p.src == "MODULE_LICENSE_SRC" {
+	if p.src == ccAPIProject.src || p.src == goGenerator.src || p.src == imageProject.src || p.src == lintProject.src || p.usesVenv() || p.name == jsLayerProject.name || p.metadataBenchmark() {
 		return append([]string{"--jobs=8", "--repository_disable_download"}, p.targets...)
 	}
 	if p.src == conversionProject.src {
@@ -1638,9 +1644,9 @@ func benchmarkProjects(b *testing.B, projects []project, scope string) {
 	imageIndex := projects[0].name == imageIndexProject.name
 	pyImage := projects[0].name == pyImageProject.name
 	jsLayer := projects[0].name == jsLayerProject.name
-	licenses := projects[0].src == "MODULE_LICENSE_SRC"
+	metadata := projects[0].metadataBenchmark()
 	modernCC := projects[0].src == modernConversionProject.src
-	modern := descriptors || pyProto || goTool || images || modernCC || licenses || projects[0].src == vitestProject.src || projects[0].src == npmProject.src || projects[0].name == tarProject.name || projects[0].usesVenv() || projects[0].src == lintProject.src
+	modern := descriptors || pyProto || goTool || images || modernCC || metadata || projects[0].src == vitestProject.src || projects[0].src == npmProject.src || projects[0].name == tarProject.name || projects[0].usesVenv() || projects[0].src == lintProject.src
 	if modern {
 		bazel, version = os.Getenv("BAZEL_9"), "9.3.3"
 	}
@@ -1677,6 +1683,9 @@ func benchmarkProjects(b *testing.B, projects []project, scope string) {
 		case "MODULE_LICENSE_SRC":
 			editSource, changedProduct, rerun = editLicense, "manifest.json", 2
 			cacheableActions = 1 // Bazel writes the JSON internally.
+		case "MODULE_ANDROID_SRC":
+			editSource, changedProduct, rerun = editAndroid, "app/manifests.sha256", 2
+			cacheableActions = 1 // Bazel writes the XML internally.
 		case vitestProject.src:
 			if jsLayer {
 				editSource, changedProduct, rerun = editJSLayer, "app/layers_app.tar", 2
@@ -1762,7 +1771,7 @@ func benchmarkProjects(b *testing.B, projects []project, scope string) {
 			same = fmt.Sprintf("%d action cache hit", count)
 		}
 		edit := buildTier{name: "Source edit", sameDir: true, edit: editSource, rerun: rerun, changed: true, summary: fmt.Sprintf("%d %s", rerun, strategy)}
-		if licenses {
+		if metadata {
 			edit.name, edit.reanalyze, edit.summary = "Metadata edit", true, "1 local"
 		}
 		tiers = []buildTier{
@@ -1994,7 +2003,11 @@ func benchmarkProjects(b *testing.B, projects []project, scope string) {
 	} else if projects[0].name == javaResources.name {
 		title = "Java test resources with rules_java and Bazel 7"
 		workspace = "builds Bazel's Starlark annotation processor test"
-	} else if licenses {
+	} else if projects[0].src == "MODULE_ANDROID_SRC" {
+		title = "Android manifest generation with Bazel 9"
+		inputs = "Both tools run the [same fixture](../integration/android_test.go) with unmodified rules_android 0.7.1."
+		workspace = "builds Android manifests and their checksum index"
+	} else if projects[0].src == "MODULE_LICENSE_SRC" {
 		title = "License reports with rules_license and Bazel 9"
 		inputs = "Both tools use the [same graph](../integration/providers_test.go) and unmodified rules_license 1.0.0."
 		workspace = "builds a license inventory and its checksum"
@@ -2072,7 +2085,7 @@ executable bits and any symlink targets after every build.
 			row := results[i][tier]
 			faz, baz := medianSeconds(row.faz), medianSeconds(row.baz)
 			precision := 3
-			if p.src == ccAPIProject.src || p.usesVenv() || p.src == lintProject.src || licenses {
+			if p.src == ccAPIProject.src || p.usesVenv() || p.src == lintProject.src || metadata {
 				precision = 6 // A warm build takes only a few milliseconds.
 			}
 			fmt.Fprintf(&report, "| %s | %d | %s | %.*f | %.*f | %.2f× |\n", p.name, p.count, cacheName.name, precision, faz, precision, baz, baz/faz)

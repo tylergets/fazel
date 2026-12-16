@@ -333,10 +333,7 @@ func (a *analyzer) newLoader(pkg string) *loader {
 		env[name] = &provider{key: name}
 	}
 	env["py_internal"] = pythonInternal(env["PackageSpecificationInfo"])
-	if !strings.HasPrefix(a.bazelVersion, "9.") {
-		// rules_java's legacy proxy probes optional Android compatibility APIs.
-		env["android_common"] = record("android_common", nil)
-	}
+	env["android_common"] = androidCommon
 	env["cc_proto_aspect"] = record("aspect", nil)
 	env["subrule"] = starlark.NewBuiltin("subrule", p.defineSubrule)
 	env["proto_common_do_not_use"] = record("proto_common", starlark.StringDict{
