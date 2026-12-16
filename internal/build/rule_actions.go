@@ -119,6 +119,7 @@ func defaultInfo(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, k
 }
 
 type ruleActions struct {
+	inspection   *actionInspection
 	analyzer     *analyzer
 	owner        label
 	outputs      map[string]declaredOutput
@@ -275,6 +276,14 @@ func (s *ruleActions) declareFile(_ *starlark.Thread, fn *starlark.Builtin, args
 }
 
 func (s *ruleActions) register(act *action, outputs starlark.Iterable, progress string) error {
+	return s.registerAction(act, outputs, progress, nil)
+}
+
+func (s *ruleActions) registerAction(act *action, outputs starlark.Iterable, progress string, arguments *starlark.List) error {
+	fixed := len(act.Args)
+	if err := act.addArguments(arguments); err != nil {
+		return err
+	}
 	var previous *action
 	for value := range starlark.Elements(outputs) {
 		f, ok := value.(*ruleFile)
@@ -332,6 +341,9 @@ func (s *ruleActions) register(act *action, outputs starlark.Iterable, progress 
 	if progress != "" {
 		s.analyzer.graph.actionMessage(s.owner, act, progress)
 	}
+	if s.inspection != nil {
+		s.inspectAction(act, fixed, arguments)
+	}
 	return nil
 }
 
@@ -367,6 +379,9 @@ func (s *ruleActions) inputPaths(inputs starlark.Iterable) ([]string, error) {
 }
 
 func (s *ruleActions) available(f *ruleFile) bool {
+	if s.inspection != nil {
+		s.inspection.files[f.name] = f
+	}
 	out, local := s.outputs[f.name]
 	return !local || out.producer != nil
 }
@@ -427,10 +442,7 @@ func (s *ruleActions) runShell(thread *starlark.Thread, _ *starlark.Builtin, arg
 	if arguments != nil && arguments.Len() > 0 {
 		act.Args = append(act.Args, "")
 	}
-	if err := act.addArguments(arguments); err != nil {
-		return nil, err
-	}
-	return starlark.None, s.register(&act, outputs, progress)
+	return starlark.None, s.registerAction(&act, outputs, progress, arguments)
 }
 
 // Both run and run_shell snapshot their environment during analysis. Keep
@@ -576,10 +588,7 @@ func (s *ruleActions) run(thread *starlark.Thread, _ *starlark.Builtin, args sta
 		act.Run.UnusedInputs = &unusedInputsList{unusedInputs.name, slices.Clone(act.Inputs[numInputs:])}
 	}
 	act.Inputs = unique(act.Inputs)
-	if err := act.addArguments(arguments); err != nil {
-		return nil, err
-	}
-	return starlark.None, s.register(&act, outputs, progress)
+	return starlark.None, s.registerAction(&act, outputs, progress, arguments)
 }
 
 func (s *ruleActions) addTool(act *action, item starlark.Value) (string, error) {

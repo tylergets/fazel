@@ -328,6 +328,7 @@ func (a *analyzer) newLoader(pkg string) *loader {
 	env["coverage_common"] = coverageCommon
 	env["InstrumentedFilesInfo"] = instrumentedFilesInfo
 	env["RunEnvironmentInfo"] = runEnvironmentInfo
+	env["Actions"] = actionsProvider
 	env["CcInfo"] = ccInfoProvider
 	for _, name := range []string{"AnalysisFailureInfo", "AnalysisTestResultInfo", "PyInfo", "PyRuntimeInfo", "PyCcLinkParamsProvider", "JavaInfo", "JavaPluginInfo", "ProtoInfo", "OutputGroupInfo", "CcToolchainConfigInfo", "CcSharedLibraryInfo", "CcSharedLibraryHintInfo", "PackageSpecificationInfo", "DebugPackageInfo"} {
 		env[name] = &provider{key: name}

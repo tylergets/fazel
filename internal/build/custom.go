@@ -18,6 +18,7 @@ import (
 // contains ordinary actions with fully resolved, workspace-relative paths.
 type customRule struct {
 	configuredFiles
+	testable   bool
 	fragments  ruleFragments
 	features   featureRequests
 	class      string
@@ -650,6 +651,7 @@ func (p *loader) defineRule(thread *starlark.Thread, _ *starlark.Builtin, args s
 		}
 		c := &customRule{defPkg: defPkg, impl: impl, cfg: cfg, toolchains: toolchains, groups: groups, provides: provides, values: starlark.StringDict{}, inputs: map[string]inputAttr{}}
 		c.class = p.ruleNames[fn]
+		c.testable = skylarkTestable
 		c.subrules = subrules
 		p, err := buildCaller(thread, fn)
 		if err != nil {
@@ -1515,6 +1517,9 @@ func (a *analyzer) resolveCustom(l label, r *rule) (target, error) {
 		fragments: c.fragments, features: a.featureRequests(l.pkg, c.features),
 		actions: &ruleActions{analyzer: a, owner: l},
 	}
+	if c.testable {
+		ctx.actions.inspection = &actionInspection{files: make(map[string]*ruleFile)}
+	}
 	thread := a.thread(l.String())
 	dataLabels, err := a.configureContext(thread, l, r, ctx)
 	if err != nil {
@@ -1536,6 +1541,11 @@ func (a *analyzer) resolveCustom(l label, r *rule) (target, error) {
 	}
 	if err := t.acceptProviders(result, false); err != nil {
 		return target{}, err
+	}
+	if c.testable {
+		if err := t.acceptProviders(ctx.actions.inspection.snapshot(), false); err != nil {
+			return target{}, err
+		}
 	}
 	a.materializeValidations(t.providers)
 	if c.provides != nil {

@@ -96,7 +96,7 @@ func (*ruleContext) Freeze()               {}
 func (*ruleContext) Truth() starlark.Bool  { return true }
 func (*ruleContext) Hash() (uint32, error) { return 0, fmt.Errorf("unhashable: ctx") }
 func (c *ruleContext) AttrNames() []string {
-	names := []string{"actions", "attr", "bin_dir", "build_file_path", "build_setting_value", "configuration", "coverage_instrumented", "disabled_features", "exec_groups", "executable", "expand_location", "expand_make_variables", "features", "file", "files", "fragments", "genfiles_dir", "info_file", "label", "outputs", "runfiles", "split_attr", "target_platform_has_constraint", "toolchains", "var", "version_file", "workspace_name"}
+	names := []string{"actions", "attr", "bin_dir", "build_file_path", "build_setting_value", "configuration", "coverage_instrumented", "created_actions", "disabled_features", "exec_groups", "executable", "expand_location", "expand_make_variables", "features", "file", "files", "fragments", "genfiles_dir", "info_file", "label", "outputs", "runfiles", "split_attr", "target_platform_has_constraint", "toolchains", "var", "version_file", "workspace_name"}
 	if c.rule != nil {
 		names = append(names, "rule")
 	}
@@ -250,6 +250,8 @@ func (c *ruleContext) Attr(name string) (starlark.Value, error) {
 			c.methods = &actionMethods{c.actions.builtins(), c}
 		}
 		return c.methods, nil
+	case "created_actions":
+		return starlark.NewBuiltin(name, c.actions.createdActions), nil
 	case "runfiles":
 		return starlark.NewBuiltin(name, c.makeRunfiles), nil
 	case "expand_location":

@@ -604,10 +604,7 @@ func (e *executor) runAction(ctx context.Context, a *action, dir string) error {
 			if err != nil {
 				return err
 			}
-			content = string(data)
-			for _, pair := range text.Substitutions {
-				content = strings.ReplaceAll(content, pair[0], pair[1])
-			}
+			content = text.expandTemplate(string(data))
 		}
 		return os.WriteFile(filepath.Join(dir, a.Outputs[0]), []byte(content), 0555)
 	}

@@ -74,6 +74,86 @@ func editAndroid(t testing.TB, dir string) {
 	editArchiveSource(t, filepath.Join(dir, "app/BUILD"), `"32" if`, `"34" if`)
 }
 
+// The upstream resource tests inspect actions without building the SDK.
+// Deliberately use an unavailable packager: only the report should execute.
+func TestActionInspection(t *testing.T) {
+	s := setup(t)
+	p := androidWorkspace(t, 1)
+	p.targets, p.count = []string{"//inspect:report"}, 1
+	writeWorkspace(t, os.Getenv(p.src), map[string]string{
+		"inspect/BUILD": `load(":actions.bzl", "package_resources", "inspect")
+package_resources(name = "resources", template = "values.in")
+inspect(name = "report", dep = ":resources")`,
+		"inspect/values.in": `<string name="title">@TITLE@</string>`,
+		"inspect/actions.bzl": `load("@rules_android//test/utils:asserts.bzl", "asserts")
+
+def _package(ctx):
+    values = ctx.actions.declare_file("values.xml")
+    ctx.actions.expand_template(template = ctx.file.template, output = values, substitutions = {"@TITLE@": "Fazel"})
+    before = ctx.created_actions()
+    manifest = ctx.actions.declare_file("manifest")
+    ctx.actions.write(manifest, "example")
+    apk = ctx.actions.declare_file("resources.ap_")
+    symbols = ctx.actions.declare_file("R.txt")
+    args = ctx.actions.args()
+    args.add("--manifest", manifest)
+    args.use_param_file("@%s", use_always = True)
+    ctx.actions.run(
+        executable = "unavailable-packager",
+        inputs = [manifest, values],
+        outputs = [apk, symbols],
+        mnemonic = "AndroidPackage",
+        arguments = ["link", args, "--auto-add-overlay"],
+        env = {"LANG": "C"},
+    )
+    args.add("too late")
+    if len(before.by_file) != 1 or len(ctx.created_actions().by_file) != 4:
+        fail("expected independent snapshots")
+    return [DefaultInfo(files = depset([apk, symbols]))]
+
+package_resources = rule(implementation = _package, attrs = {
+    "template": attr.label(allow_single_file = True),
+}, _skylark_testable = True)
+
+def _inspect(ctx):
+    if ctx.created_actions() != None:
+        fail("inspection must be opt-in")
+    dep = ctx.attr.dep
+    info = dep[Actions]
+    asserts.actions.check_actions({"AndroidPackage": ["link", "--manifest", "/manifest", "--auto-add-overlay"]}, info)
+    apk, symbols = dep.files.to_list()
+    action = info.by_file[apk]
+    if action != info.by_file[symbols] or len(dep.actions) != 3:
+        fail("grouped outputs should have one producer")
+    lines = [str([v.mnemonic for v in dep.actions]), type(action), str(action.argv), str(len(action.args)), str(action.env)]
+    lines.append(str([f.short_path for f in action.outputs.to_list()]))
+    for f in action.inputs.to_list():
+        producer = info.by_file[f]
+        lines.extend([f.short_path, producer.content, str(producer.substitutions)])
+    ctx.actions.write(ctx.outputs.out, "\n".join(lines))
+
+inspect = rule(implementation = _inspect, attrs = {"dep": attr.label()}, outputs = {"out": "%{name}.txt"})`,
+	})
+	ref, root := p.checkout(t), t.TempDir()
+	build := func() map[string]fingerprint {
+		run(t, ref, os.Getenv("BAZEL_9"), bazel9Args(root, "build", p.targets...)...)
+		return p.products(t, filepath.Join(ref, "bazel-bin"))
+	}
+	want := build()
+	dir, disk, _ := s.checkProjectCaches(t, p, want)
+	for _, d := range []string{dir, ref} {
+		editArchiveSource(t, filepath.Join(d, "inspect/values.in"), "title", "label")
+	}
+	edited := build()
+	if edited["inspect/report.txt"] == want["inspect/report.txt"] {
+		t.Fatal("template edit did not affect inspection")
+	}
+	if st := s.build(t, dir, disk, p.buildArgs()...); st.Hit || st.Executed != 1 {
+		t.Fatalf("inspected template edit: %+v", st)
+	}
+	compareProducts(t, edited, p.products(t, filepath.Join(dir, "fazel-bin")))
+}
+
 func TestAndroidManifests(t *testing.T) {
 	s := setup(t)
 	p := androidWorkspace(t, 4)
