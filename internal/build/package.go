@@ -1212,6 +1212,12 @@ func (p *loader) matchCondition(l label, constraintOnly bool) (bool, error) {
 			seen = map[label]bool{}
 		}
 		seen[l] = true
+		if r.pendingSelect != nil && !p.configured {
+			return false, errPendingFlag
+		}
+		if err := p.a.resolvePending(l.pkg, r); err != nil {
+			return false, err
+		}
 		next, err := p.a.parseLabel(l.pkg, r.actual)
 		if err != nil {
 			return false, err
@@ -1379,7 +1385,7 @@ func (p *loader) builtin(thread *starlark.Thread, fn *starlark.Builtin, args sta
 						strip = "always"
 					}
 					match = match && value == strip
-				case "force_pic", "stamp", "experimental_proto_descriptor_sets_include_source_info":
+				case "force_pic", "stamp", "collect_code_coverage", "experimental_proto_descriptor_sets_include_source_info":
 					match = match && (value == "0" || value == "false")
 				case "strict_proto_deps":
 					match = match && value == "error"

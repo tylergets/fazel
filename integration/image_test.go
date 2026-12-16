@@ -141,6 +141,41 @@ func TestPyOCI(t *testing.T) {
 	checkImageEdit(t, pyImageProject, editPyImage, "tools/oci/hermetic_python/image_digest", 4)
 }
 
+// Let the upstream hub select its default hermetic distribution. The "auto"
+// flag advertises "install_only" via FeatureFlagInfo, even though its raw
+// BuildSettingInfo value remains "auto".
+func TestHermeticPythonRuntime(t *testing.T) {
+	s := setup(t)
+	t.Setenv("USE_BAZEL_VERSION", "9.3.3")
+	dir := t.TempDir()
+	writeWorkspace(t, dir, map[string]string{
+		"MODULE.bazel": imageModule(t),
+		"tools/oci/hermetic_python/BUILD": `load(":runtime.bzl", "runtime")
+runtime(name="jammy")`,
+		"tools/oci/hermetic_python/runtime.bzl": `TYPE = "@bazel_tools//tools/python:toolchain_type"
+def _impl(ctx):
+    rt = ctx.toolchains[TYPE].py3_runtime
+    paths = sorted([f.short_path for f in rt.files.to_list()])
+    ctx.actions.write(ctx.outputs.files, "\n".join([rt.python_version, rt.interpreter.short_path] + paths))
+    ctx.actions.run_shell(
+        inputs = [rt.interpreter],
+        outputs = [ctx.outputs.digest],
+        command = "sha256sum < %s > %s" % (rt.interpreter.path, ctx.outputs.digest.path),
+        use_default_shell_env = True,
+    )
+runtime = rule(implementation=_impl, toolchains=[TYPE],
+               outputs={"files":"%{name}.files", "digest":"%{name}.sha256"})`,
+	})
+	p := project{"rules_python hermetic runtime", "PY_RUNTIME_SRC", []string{
+		"--repository_disable_download", "//tools/oci/hermetic_python:jammy",
+	}, 2}
+	t.Setenv(p.src, dir)
+	oracle := p.checkout(t)
+	run(t, oracle, os.Getenv("BAZEL_9"), bazel9Args(t.TempDir(), "build", "--repo_env=RULES_PYTHON_PYCACHE_DIR=/dev/null", p.targets[1])...)
+	want := p.products(t, filepath.Join(oracle, "bazel-bin"))
+	s.checkProjectCaches(t, p, want)
+}
+
 // Exercise the upstream images extension and its sync-oci-ref-graph tool,
 // including generated hub labels and the platform alias on image_import.
 func TestOCIPull(t *testing.T) {

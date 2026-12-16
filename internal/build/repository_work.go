@@ -32,6 +32,7 @@ type repoWork struct {
 	dirs          map[string]bool // parent directories of buffered files
 	archive       *archiveSource
 	probe         *archiveProbe
+	walk          *os.Root
 	snapshots     map[string]bool
 	commandTree   *archiveCommand
 	metadata      map[string]metadataFile
@@ -99,6 +100,7 @@ func (w *repoWork) scratchDir() (string, error) {
 
 func (w *repoWork) close() {
 	w.transfers.Wait()
+	w.closeWalk()
 	for _, dir := range w.workdirs {
 		os.RemoveAll(dir)
 	}
@@ -235,6 +237,7 @@ func (w *repoWork) downloadAndExtract(_ *starlark.Thread, fn *starlark.Builtin, 
 		if output == "" || len(w.archive.Files) != 0 || len(w.archive.Deleted) != 0 {
 			return nil, fmt.Errorf("additional archives require a new output directory before file writes")
 		}
+		w.closeWalk()
 		w.archive.Additional = append(w.archive.Additional, src)
 	}
 	return downloadResult(src.SHA256, src.Integrity), nil
@@ -274,6 +277,9 @@ func (w *repoWork) symlink(_ *starlark.Thread, fn *starlark.Builtin, args starla
 			return nil, fmt.Errorf("repository entry %s already exists", name)
 		}
 		w.archive.Files[name] = repoFile{Link: link}
+		if w.walk != nil {
+			return starlark.None, repoLink(w.walk, name, link)
+		}
 		return starlark.None, nil
 	}
 	if err := w.open(); err != nil {
@@ -349,6 +355,15 @@ func (w *repoWork) writeFile(value starlark.Value, content string, executable bo
 	}
 	if w.archive != nil {
 		w.archive.Files[name] = file
+		if w.walk != nil {
+			if err := w.walk.MkdirAll(path.Dir(name), 0755); err != nil {
+				return nil, err
+			}
+			if err := w.walk.Remove(name); err != nil && !os.IsNotExist(err) {
+				return nil, err
+			}
+			return starlark.None, w.walk.WriteFile(name, file.Data, 0644|file.Exec)
+		}
 		return starlark.None, nil
 	}
 	if w.root == nil {
@@ -508,7 +523,7 @@ func (p repoPath) Freeze()               {}
 func (p repoPath) Truth() starlark.Bool  { return true }
 func (p repoPath) Hash() (uint32, error) { return starlark.String(filepath.Join(p.dir, p.name)).Hash() }
 func (p repoPath) AttrNames() []string {
-	return []string{"basename", "dirname", "exists", "get_child", "is_dir"}
+	return []string{"basename", "dirname", "exists", "get_child", "is_dir", "readdir"}
 }
 func (p repoPath) Attr(name string) (starlark.Value, error) {
 	switch name {
@@ -525,9 +540,15 @@ func (p repoPath) Attr(name string) (starlark.Value, error) {
 		return p, nil
 	case "get_child":
 		return starlark.NewBuiltin(name, getChild).BindReceiver(p), nil
+	case "readdir":
+		return starlark.NewBuiltin(name, p.readDir), nil
 	case "exists", "is_dir":
 		if p.name == "" {
 			return starlark.True, nil
+		}
+		if p.work.walk != nil {
+			kind, err := pathKind(p.work.walk.Stat(p.name))
+			return kind.matches(name), err
 		}
 		if p.work.archive != nil {
 			data, err := p.work.inspectArchive(p.name, "kind")
@@ -540,6 +561,32 @@ func (p repoPath) Attr(name string) (starlark.Value, error) {
 		return kind.matches(name), err
 	}
 	return nil, nil
+}
+
+func (p repoPath) readDir(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+	watch := "auto"
+	if err := starlark.UnpackArgs(fn.Name(), args, kwargs, "watch?", &watch); err != nil {
+		return nil, err
+	}
+	if watch != "auto" && watch != "no" {
+		return nil, fmt.Errorf("cannot watch a directory inside the repository")
+	}
+	root := p.work.root
+	if p.work.archive != nil {
+		if err := p.work.beginWalk(); err != nil {
+			return nil, err
+		}
+		root = p.work.walk
+	}
+	entries, err := fs.ReadDir(root.FS(), path.Clean(p.name))
+	if err != nil {
+		return nil, err
+	}
+	children := make([]starlark.Value, len(entries))
+	for i, entry := range entries {
+		children[i] = repoPath{p.work, p.dir, path.Join(p.name, entry.Name())}
+	}
+	return starlark.NewList(children), nil
 }
 
 func validRepoFile(name string) bool {
@@ -1007,6 +1054,20 @@ func (w *repoWork) finish() (*repository, error) {
 	if w.archive != nil {
 		w.referenceMetadata(w.archive.Files)
 		repo := &repository{Archive: w.archive}
+		if w.walk != nil {
+			defer w.closeWalk()
+			if repo.archiveReady(w.a.store.Dir) {
+				return repo, nil
+			}
+			for name, file := range w.archive.Files {
+				if file.Link != "" {
+					if info, err := w.walk.Stat(name); err != nil || !info.Mode().IsRegular() {
+						return nil, fmt.Errorf("invalid repository link %q -> %q", name, file.Link)
+					}
+				}
+			}
+			return repo, repo.publish(w.walk.Name())
+		}
 		if p := w.probe; p != nil && p.temp != "" {
 			defer p.discard()
 			if repo.archiveReady(w.a.store.Dir) {

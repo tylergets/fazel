@@ -295,5 +295,12 @@ func (w *repoWork) lookupEnv(key string) (string, bool) {
 	digest := environmentKey(key)
 	w.a.graph.RepoEnv[key] = digest
 	w.inputs.Env[key] = digest
-	return os.LookupEnv(key)
+	value, ok := os.LookupEnv(key)
+	// Immutable SDK repositories cannot point into a particular worker's
+	// home directory. Use rules_python's documented no-bytecode mode unless
+	// the caller explicitly configured its cache.
+	if key == "RULES_PYTHON_PYCACHE_DIR" && !ok {
+		return os.DevNull, true
+	}
+	return value, ok
 }

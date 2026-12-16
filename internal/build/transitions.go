@@ -287,9 +287,6 @@ func (p *loader) flagValue(match flagMatch) (starlark.Value, error) {
 	if err != nil {
 		return nil, err
 	}
-	if v := p.a.settings[l.settingKey()]; v != nil {
-		return v, nil
-	}
 	rules := p.rules
 	if l.pkg != p.pkg {
 		f, err := p.a.load(l.pkg)
@@ -302,6 +299,9 @@ func (p *loader) flagValue(match flagMatch) (starlark.Value, error) {
 	if r == nil {
 		return nil, errForwardCondition
 	}
+	if v := p.a.settings[l.settingKey()]; r.custom == nil && v != nil {
+		return v, nil
+	}
 	if r.flag != nil {
 		if r.selectErr != nil {
 			return nil, r.selectErr
@@ -311,7 +311,10 @@ func (p *loader) flagValue(match flagMatch) (starlark.Value, error) {
 		}
 		return r.flag.value, nil
 	}
-	if r.custom != nil && r.custom.setting == nil {
+	// A build setting may also export FeatureFlagInfo. config_setting
+	// matches the provider's effective value, even when a transition sets
+	// the underlying option. The implementation still sees the raw value.
+	if r.custom != nil {
 		if !p.configured {
 			return nil, errPendingFlag
 		}
@@ -319,9 +322,12 @@ func (p *loader) flagValue(match flagMatch) (starlark.Value, error) {
 		if err != nil {
 			return nil, err
 		}
-		if info, ok := flag.providers["FeatureFlagInfo"].(starlark.HasAttrs); ok {
+		if info, ok := flag.providers[featureFlagInfo.key].(starlark.HasAttrs); ok {
 			return info.Attr("value")
 		}
+	}
+	if v := p.a.settings[l.settingKey()]; v != nil {
+		return v, nil
 	}
 	return p.a.buildSetting(l, r)
 }

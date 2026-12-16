@@ -19,6 +19,7 @@ type archiveCommand struct {
 }
 
 func (w *repoWork) prepareArchiveCommand() error {
+	w.closeWalk()
 	// Never let an arbitrary command mutate an inspection snapshot.
 	if p := w.probe; p != nil && p.temp != "" {
 		if err := p.publishBase(w.a.repositoryCache); err != nil {

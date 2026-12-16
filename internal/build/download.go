@@ -252,6 +252,9 @@ func (w *repoWork) delete(_ *starlark.Thread, fn *starlark.Builtin, args starlar
 			}
 		}
 		w.archive.Deleted = append(w.archive.Deleted, name)
+		if w.walk != nil {
+			return starlark.True, w.walk.RemoveAll(name)
+		}
 		return starlark.True, nil
 	}
 	if err := w.open(); err != nil {

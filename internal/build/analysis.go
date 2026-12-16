@@ -567,7 +567,7 @@ func analyze(targets []string, store cache.Store, stats *Stats, opts Options) (g
 	if err != nil {
 		return graph{}, err
 	}
-	keyParts := []string{"graph-v161", runtime.GOOS, runtime.GOARCH, version, opts.Mode, opts.Command, os.Getenv("FAZEL_SCRIPT_SHELL"), ignoreDigest}
+	keyParts := []string{"graph-v162", runtime.GOOS, runtime.GOARCH, version, opts.Mode, opts.Command, os.Getenv("FAZEL_SCRIPT_SHELL"), ignoreDigest}
 	// Worktrees often build identical labels with different SDK versions.
 	// Keep their analysis records side by side rather than overwriting the
 	// last graph whenever a checkout changes the root module.
@@ -950,15 +950,22 @@ func (a *analyzer) resolveConfigured(l label, r *rule) (target, error) {
 	return t, nil
 }
 
-func (a *analyzer) resolveRule(l label, r *rule) (target, error) {
+// Registration scans and config_setting_group aliases read native attributes
+// directly, without necessarily visiting the rule as a configured target.
+func (a *analyzer) resolvePending(pkg string, r *rule) error {
 	if r.pendingSelect != nil {
-		f := a.files[l.pkg]
-		p := loader{a: a, pkg: l.pkg, conditions: f.conditions, rules: f.rules, configured: true}
+		if r.selectErr != nil {
+			return r.selectErr
+		}
+		r.selectErr = fmt.Errorf("cyclic select at //%s:%s", pkg, r.name)
+		f := a.files[pkg]
+		p := loader{a: a, pkg: pkg, conditions: f.conditions, rules: f.rules, configured: true}
 		for _, pair := range *r.pendingSelect {
 			if expr, ok := pair[1].(*selectExpr); ok {
 				value, err := expr.resolve(&p)
 				if err != nil {
-					return target{}, err
+					r.selectErr = err
+					return err
 				}
 				pair[1] = value
 			}
@@ -971,12 +978,17 @@ func (a *analyzer) resolveRule(l label, r *rule) (target, error) {
 		}
 		resolved := rule{kind: r.kind}
 		if err := p.unpackNative(&resolved, *r.pendingSelect); err != nil {
-			return target{}, err
+			r.selectErr = err
+			return err
 		}
 		*r = resolved
 	}
-	if r.selectErr != nil {
-		return target{}, r.selectErr
+	return r.selectErr
+}
+
+func (a *analyzer) resolveRule(l label, r *rule) (target, error) {
+	if err := a.resolvePending(l.pkg, r); err != nil {
+		return target{}, err
 	}
 	// An alias in target_compatible_with may select a constraint in a
 	// different package, or refer forward in this one. Resolve it only

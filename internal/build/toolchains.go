@@ -418,6 +418,9 @@ func (a *analyzer) followAliases(l label) (label, error) {
 			return label{}, fmt.Errorf("alias cycle at %s", l)
 		}
 		seen = append(seen, l)
+		if err := a.resolvePending(l.pkg, r); err != nil {
+			return label{}, err
+		}
 		l, err = a.parseLabel(l.pkg, r.actual)
 		if err != nil {
 			return label{}, err
@@ -577,6 +580,9 @@ type registrationIndex struct {
 }
 
 func (a *analyzer) registrationType(pkg string, r *rule) (label, error) {
+	if err := a.resolvePending(pkg, r); err != nil {
+		return label{}, err
+	}
 	typ, err := a.parseLabel(pkg, r.toolchainType)
 	if err != nil {
 		return label{}, err
