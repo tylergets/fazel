@@ -110,3 +110,37 @@ nix develop -c go test -run '^$' -bench '^BenchmarkOpenTelemetryWarm$' \
 nix develop -c go test -run '^$' -bench '^BenchmarkFreshWorker$/^OpenTelemetry' \
   -benchtime=11x -timeout=20m -count=1 -v ./integration
 ```
+
+## Streaming Go output groups
+
+Go compilation produces archives, export data and import lists together.
+`340bae1` streams large groups and verifies files already in the checkout
+against their shared action checksum. The [128 MiB fixture](../README.md)
+isolates the peak memory effect. Here the comparison uses the real exporter
+and its upstream `rules_go` compiles.
+
+Median milliseconds over 11 alternating pairs per state, eight jobs. All
+66 builds matched all 920 Bazel 9.3.3 products with zero BUILD evaluations.
+Warm and HTTP builds restored 182 actions; each edit changed a comment,
+reran the consumer compilation and restored 181 actions.
+
+| State | Revision | Wall | Analysis | Inputs | Execution |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Warm repeat | `afff9d8` | 58.44 | 19.85 | 1.873 | 29.02 |
+| Warm repeat | `340bae1` | 56.95 | 18.69 | 1.832 | 26.92 |
+| Fresh worker, HTTP | `afff9d8` | 794.4 | 31.41 | 1.981 | 752.9 |
+| Fresh worker, HTTP | `340bae1` | 745.6 | 30.44 | 1.830 | 707.0 |
+| Consumer edit | `afff9d8` | 288.2 | 25.77 | 2.324 | 248.3 |
+| Consumer edit | `340bae1` | 263.3 | 26.42 | 2.266 | 220.3 |
+
+Streaming finished faster in eight warm pairs, six HTTP pairs and six edit
+pairs. Other builds shared the host. The HTTP and edit results were close
+enough that the lower medians may reflect host load.
+
+```sh
+export FAZEL_BENCHMARK_BASELINE=/absolute/path/to/afff9d8/fazel
+nix develop -c go test -run '^$' -bench '^BenchmarkFreshWorker$/^OpenTelemetry' \
+  -benchtime=11x -timeout=30m -count=1 -v ./integration
+nix develop -c go test -run '^$' -bench '^BenchmarkOpenTelemetry(Warm|Edits)$' \
+  -benchtime=11x -timeout=30m -count=1 -v ./integration
+```
