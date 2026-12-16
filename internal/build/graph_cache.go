@@ -339,6 +339,7 @@ type graphRecord struct {
 	CompileHeaders map[int]int               `json:",omitempty"`
 	Literals       [][2]int                  `json:",omitempty"` // action index, byte count
 	RepoFiles      []rawRepoFile             `json:",omitempty"`
+	Genrules       *packedGenrules           `json:",omitempty"`
 }
 
 // The Sources vector already identifies every member of a deferred archive
@@ -626,13 +627,17 @@ func encodeGraph(g graph, jobs int) ([]byte, error) {
 		record.HeaderSets = append(record.HeaderSets, buf)
 		record.HeaderDigests = append(record.HeaderDigests, headers.digest)
 	}
+	actions := record.Actions
+	genrules := record.packGenrules()
+	rawSize += len(genrules)
 	data, err := json.Marshal(record)
 	if err != nil || rawSize == 0 {
 		return data, err
 	}
 	data = append(slices.Grow(data, rawSize+1), 0)
+	data = append(data, genrules...)
 	for _, literal := range record.Literals {
-		if packed := record.Actions[literal[0]].Text.Packed; packed != nil {
+		if packed := actions[literal[0]].Text.Packed; packed != nil {
 			data = append(data, packed.data...)
 		} else {
 			data = append(data, g.Actions[literal[0]].Text.Content...)
@@ -653,6 +658,12 @@ func decodeGraph(data []byte) (graph, bool) {
 	metadata, raw, _ := bytes.Cut(data, []byte{0})
 	if json.Unmarshal(metadata, &record) != nil {
 		return graph{}, false
+	}
+	if p := record.Genrules; p != nil {
+		if p.Size <= 0 || p.Size > len(raw) || !record.unpackGenrules(raw[:p.Size]) {
+			return graph{}, false
+		}
+		raw = raw[p.Size:]
 	}
 	if len(record.ArchiveMembers) != 0 && !record.unpackArchiveMembers() {
 		return graph{}, false

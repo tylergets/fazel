@@ -3,10 +3,61 @@ package integration_test
 import (
 	"bytes"
 	"fmt"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
 )
+
+// Repeated command text exceeds the HTTP entry limit unless the graph is
+// compact. Keep a literal write between two batches and consume its output
+// again after an offline edit, exercising both record indexes and staging.
+func TestGenruleGraph(t *testing.T) {
+	s := setup(t)
+	files := map[string]string{
+		"WORKSPACE":    "",
+		"bundle/input": "original\n",
+		"bundle/write.bzl": `def _write(ctx):
+    ctx.actions.write(ctx.outputs.out, "header\n" * 3000)
+header = rule(implementation = _write, attrs = {"out": attr.output()})`,
+		"bundle/BUILD": `load(":write.bzl", "header")
+header(name = "header", out = "header.txt")
+genrule(name = "seed", outs = ["one", "two"], cmd = "echo 1 > $(@D)/one; echo 2 > $(@D)/two")
+[genrule(name = "p%d" % i, srcs = [":seed"], outs = ["%d.txt" % i],
+    cmd = "cat $(SRCS) > $@; echo %d >> $@ # " % i + "padding" * 1300) for i in range(150)]
+genrule(name = "bundle", outs = ["bundle.txt"], cmd = "cat $(SRCS) > $@",
+    srcs = [":p%d" % i for i in range(75)] + [":header", "input"] + [":p%d" % i for i in range(75, 150)])`,
+	}
+	checkout := func() string {
+		dir := t.TempDir()
+		writeWorkspace(t, dir, files)
+		return dir
+	}
+	const target = "//bundle:bundle"
+	ref, dir, local := checkout(), checkout(), t.TempDir()
+	remote := smallEntryCache(t)
+	s.build(t, checkout(), t.TempDir(), remote, "--remote-upload", target)
+	if st := s.build(t, dir, local, remote, target); !st.Hit || st.Evaluations != 0 || st.Executed != 0 || st.Restored != 153 {
+		t.Fatalf("fresh worker: %+v", st)
+	}
+	compare(t, s.bazel(t, ref, target), dir, "bundle")
+	for _, root := range []string{ref, dir} {
+		editArchiveSource(t, filepath.Join(root, "bundle/input"), "original", "edited")
+	}
+	if st := s.build(t, dir, local, target); !st.Hit || st.Executed != 1 || st.Restored != 152 {
+		t.Fatalf("offline edit: %+v", st)
+	}
+	compare(t, s.bazel(t, ref, target), dir, "bundle")
+}
+
+// Use the same eight-worker, paired RSS and stage measurements as the large
+// file benchmarks. Each round includes cold, unchanged and fresh disk builds.
+func BenchmarkCatalogFootprint(b *testing.B) {
+	const departments = 1000
+	benchmarkFootprint(b, "//catalog:build", departments*100+1, func(dir string) {
+		run(b, "..", "python3", "scripts/generate_catalog.py", dir, "--departments", fmt.Sprint(departments))
+	})
+}
 
 // BenchmarkCatalog builds 99,000 product records, 1,000 department bundles
 // and the final catalog. The cold builds seed each tool's own disk cache.
