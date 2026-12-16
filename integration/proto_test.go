@@ -337,7 +337,7 @@ func BenchmarkProto(b *testing.B) {
 
 func TestProtoImports(t *testing.T) {
 	s := setup(t)
-	p := project{"Virtual proto imports", "MODULE_PROTO_IMPORTS", []string{"//lib:cc", "//lib:api", "//lib:other"}, 11}
+	p := project{"Virtual proto imports", "MODULE_PROTO_IMPORTS", []string{"//lib:cc", "//lib:api", "//lib:other", "//lib:encode"}, 13}
 	module, err := os.ReadFile(filepath.Join(os.Getenv(protoProject.src), "MODULE.bazel"))
 	if err != nil {
 		t.Fatal(err)
@@ -348,15 +348,34 @@ func TestProtoImports(t *testing.T) {
 			"MODULE.bazel": string(module),
 			"lib/BUILD": `load("@rules_proto//proto:defs.bzl", "proto_library")
 load("@rules_cc//cc:defs.bzl", "cc_proto_library")
+load(":message.bzl", "message")
 proto_library(name="leaf", srcs=["src/leaf.proto"], strip_import_prefix="src", import_prefix="wire")
 proto_library(name="alias", deps=[":leaf"])
 proto_library(name="api", srcs=["api.proto"], deps=[":alias"])
 cc_proto_library(name="cc", deps=[":api"])
 cc_proto_library(name="other", deps=[":api"])
+message(name="request")
+genrule(
+    name="encode", srcs=[":api", ":leaf", ":request"], tools=["@com_google_protobuf//:protoc"],
+    outs=["request.bin"],
+    cmd="$(location @com_google_protobuf//:protoc) --encode=Api --descriptor_set_in=$(location :api):$(location :leaf) < $(location :request) > $@",
+)
 proto_library(name="bad", srcs=["bad.proto"], deps=[":api"])`,
+			"lib/message.bzl": `def _message(ctx):
+    out = ctx.actions.declare_file("request.textproto")
+    msg = struct(
+        tags = {7: "worker"},
+        weights = (1.0, 1e6, 1e-8, -0.0),
+        leaf = struct(value = "first\n\"second\"\\third"),
+        unused = None,
+    )
+    ctx.actions.write(out, proto.encode_text(msg))
+    return [DefaultInfo(files=depset([out]))]
+message = rule(implementation=_message)`,
 			"lib/src/leaf.proto": `syntax="proto3"; message Leaf { string value = 1; }`,
-			"lib/api.proto":      `syntax="proto3"; import "wire/leaf.proto"; message Api { Leaf leaf = 1; }`,
-			"lib/bad.proto":      `syntax="proto3"; import "wire/leaf.proto"; message Bad { Leaf leaf = 1; }`,
+			"lib/api.proto": `syntax="proto3"; import "wire/leaf.proto";
+message Api { Leaf leaf = 1; repeated double weights = 2; map<int32,string> tags = 3; }`,
+			"lib/bad.proto": `syntax="proto3"; import "wire/leaf.proto"; message Bad { Leaf leaf = 1; }`,
 		})
 		return dir
 	}

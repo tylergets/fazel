@@ -34,6 +34,7 @@ type mapperFunction struct {
 var mapperEnv = starlark.StringDict{
 	"struct": starlark.NewBuiltin("struct", starlarkstruct.Make),
 	"json":   json.Module,
+	"proto":  protoModule,
 }
 
 func (a *analyzer) treeMapper(fn *starlark.Function, manual bool) (*treeMapper, error) {

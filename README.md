@@ -162,7 +162,8 @@ The [action catalog](integration/cc9/cc/private/rules_impl) uses the
 upstream delegated implementation and `config.none()` rules to enumerate
 the full and filtered toolchain action sets. Its `cpp_compile` execution
 group selects GCC and supplies `CC`. A separate `index` group writes the
-catalog. Changing one action name regenerates only the catalog.
+catalog, including `rules_cc` feature and flag-set providers serialized by
+`proto.encode_text`. Changing one action name regenerates only the catalog.
 
 The [rules_cc benchmark](benchmarks/CCAPI_BENCHMARKS.md) runs the archive
 example in five cache states. Editing `foo.c` changes only `object.o`,
@@ -619,6 +620,12 @@ chmod u+w "$demo/ortools"
 (cd "$demo/ortools" && "$fazel" build --stats //ortools/math_opt:rpc_cc_proto)
 (cd "$demo/ortools" && "$fazel" run //:roundtrip)
 ```
+
+`TestProtoImports` feeds a Starlark-generated textproto to `protoc --encode`
+using the descriptor sets from a schema and its virtual import. It checks
+both the text and the binary request against Bazel 7. `proto.encode_text`
+supports nested structs and providers, repeated scalars and messages,
+and maps with string or integer keys.
 
 The [Bazel 9 descriptor benchmark](benchmarks/DESCRIPTORS_BENCHMARKS.md)
 uses Protobuf 36.2's `proto_library` and `proto_descriptor_set` rules.

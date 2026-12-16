@@ -333,7 +333,7 @@ def _info(ctx):
     platforms = [dep[platform_common.PlatformInfo] for dep in ctx.attr.platforms]
     active.append({p: type(p) for p in platforms})
     for p in [platforms[0], setting, values[0]]:
-        active.append([dir(p), hasattr(p, "label"), p.to_json(), p.to_proto(), json.encode(p)])
+        active.append([dir(p), hasattr(p, "label"), p.to_json(), p.to_proto(), json.encode(p), proto.encode_text(p)])
     return [Info(value = "%s %s %s %s %s %s %s" % (ctx.var["BINDIR"], ctx.var["TARGET_CPU"],
         ctx.attr.flag[Info].value, ctx.attr.count[Info].value, ctx.attr.names[Info].value, ctx.attr.selected, active))]
 info = rule(implementation = _info, attrs = {

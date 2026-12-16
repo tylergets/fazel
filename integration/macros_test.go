@@ -556,7 +556,8 @@ echo 'export type T = number;' > "$4/main.d.ts"
 def _describe(f):
     if f.basename.endswith(_SKIP):
         return None
-    return [f.short_path, f.tree_relative_path, f.extension, f.owner.name]
+    metadata = struct(paths=(f.short_path, f.tree_relative_path), fields={"owner": f.owner.name, "ext": f.extension})
+    return [f.short_path, proto.encode_text(metadata)]
 
 def _inspect(ctx):
     prefix = ctx.label.name + ":child="

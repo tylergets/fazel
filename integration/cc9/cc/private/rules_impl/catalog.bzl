@@ -1,4 +1,5 @@
 load("//cc/toolchains:cc_toolchain_info.bzl", "ActionTypeSetInfo")
+load("@rules_cc//cc:cc_toolchain_config_lib.bzl", "feature", "flag_group", "flag_set", "with_feature_set")
 load("@rules_cc//cc:find_cc_toolchain.bzl", "use_cc_toolchain")
 load(":function_providing_rule.bzl", "proxy", "wrap_starlark_function")
 
@@ -29,7 +30,20 @@ def _catalog(ctx):
     lines.append(str((_CPP in ctx.toolchains, _CPP in ctx.exec_groups["index"].toolchains)))
     for target in ctx.attr.actions:
         lines.append(str(target.label))
-        lines.extend([str(action.label) + " " + action.name for action in target[ActionTypeSetInfo].actions.to_list()])
+        actions = target[ActionTypeSetInfo].actions.to_list()
+        lines.extend([str(action.label) + " " + action.name for action in actions])
+        # Compare nested feature providers as textproto, as rules_cc does
+        # when checking the conversion of rule-based toolchains.
+        flags = feature(
+            name = target.label.name,
+            enabled = True,
+            flag_sets = [flag_set(
+                actions = [a.name for a in actions],
+                flag_groups = [flag_group(flags = ["-DNAME=\"two words\"", "-I%{include_paths}"], iterate_over = "include_paths")],
+                with_features = [with_feature_set(not_features = ["opt"])],
+            )],
+        )
+        lines.append(proto.encode_text(flags))
     out = ctx.actions.declare_file(ctx.label.name + ".txt")
     ctx.actions.run_shell(
         outputs = [out],

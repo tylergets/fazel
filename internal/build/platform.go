@@ -65,10 +65,9 @@ func (f platformFields) Attr(name string) (starlark.Value, error) {
 			data, err := f.MarshalJSON()
 			return starlark.String(data), err
 		}
-		if f.hasDefault == nil {
-			return starlark.String(""), nil
-		}
-		return starlark.String(fmt.Sprintf("has_default_constraint_value: %t\n", f.hasDefault)), nil
+		var enc textEncoder
+		err := enc.platform("", f)
+		return starlark.String(enc.String()), err
 	}), nil
 }
 

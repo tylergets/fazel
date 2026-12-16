@@ -360,6 +360,7 @@ func (a *analyzer) newLoader(pkg string) *loader {
 	})
 	env["struct"] = starlark.NewBuiltin("struct", starlarkstruct.Make)
 	env["json"] = json.Module
+	env["proto"] = protoModule
 	env["rule"] = starlark.NewBuiltin("rule", p.defineRule)
 	env["visibility"] = starlark.NewBuiltin("visibility", p.loadVisibility)
 	// A .bzl can export helpers used by BUILD files alongside its extension.
