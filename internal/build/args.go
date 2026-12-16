@@ -328,17 +328,17 @@ func (a *commandArgs) add(thread *starlark.Thread, fn *starlark.Builtin, args st
 	return a, nil
 }
 
-func (act *action) addArguments(arguments *starlark.List) error {
-	if arguments == nil {
+func (reg *registeredAction) addArguments(arguments *starlark.List) error {
+	if arguments == nil || arguments.Len() == 0 {
 		return nil
 	}
+	act := reg.act
 	var inputs map[string]bool
-	chunks := 1 // executable and its fixed arguments
 	var inStrings, maySpill bool
 	for v := range arguments.Elements() {
 		if arg, ok := starlark.AsString(v); ok {
 			if !inStrings {
-				chunks++
+				reg.starts = append(reg.starts, len(act.Args))
 				inStrings = true
 			}
 			act.Args = append(act.Args, arg)
@@ -348,7 +348,6 @@ func (act *action) addArguments(arguments *starlark.List) error {
 		if !ok {
 			return fmt.Errorf("expected string or Args")
 		}
-		chunks++
 		inStrings = false
 		for _, group := range obj.Expansions {
 			if inputs == nil {
@@ -365,15 +364,17 @@ func (act *action) addArguments(arguments *starlark.List) error {
 		}
 		chunk := obj.snapshot()
 		if chunk.Param == nil && len(chunk.Expansions) == 0 {
+			reg.starts = append(reg.starts, len(act.Args))
 			act.Args = append(act.Args, chunk.Values...)
 			continue
 		}
 		chunk.At = len(act.Args)
+		reg.starts = append(reg.starts, -1)
 		act.Run.Deferred = append(act.Run.Deferred, chunk)
 		maySpill = maySpill || chunk.Param != nil && !chunk.Param.Always
 	}
 	if maySpill {
-		act.Run.ParamLimit = paramLimit(chunks)
+		act.Run.ParamLimit = paramLimit(1 + len(reg.starts))
 	}
 	return nil
 }

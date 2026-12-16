@@ -918,6 +918,14 @@ func (p *provider) CallInternal(thread *starlark.Thread, args starlark.Tuple, kw
 }
 
 func (p *provider) construct(args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+	if p.key == "AnalysisTestResultInfo" {
+		var success bool
+		var message string
+		if err := starlark.UnpackArgs(p.Name(), args, kwargs, "success", &success, "message", &message); err != nil {
+			return nil, err
+		}
+		return starlarkstruct.FromStringDict(p, starlark.StringDict{"success": starlark.Bool(success), "message": starlark.String(message)}), nil
+	}
 	if p == actionsProvider {
 		return nil, fmt.Errorf("Actions cannot be constructed directly")
 	}
@@ -1228,7 +1236,7 @@ func (d *dependency) defaultInfo() *starlarkstruct.Struct {
 func (*dependency) Type() string { return "Target" }
 func (d *dependency) AttrNames() []string {
 	names := []string{"data_runfiles", "default_runfiles", "files", "files_to_run", "label"}
-	if d.providers[actionsProvider.key] != nil {
+	if d.cfg != nil {
 		names = append(names, "actions")
 	}
 	return names
@@ -1238,6 +1246,9 @@ func (d *dependency) Attr(name string) (starlark.Value, error) {
 	case "actions":
 		if info, ok := d.providers[actionsProvider.key].(*actionsInfo); ok {
 			return info.actions, nil
+		}
+		if d.cfg != nil {
+			return d.targetActions()
 		}
 	case "files":
 		return d.files, nil

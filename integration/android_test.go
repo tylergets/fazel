@@ -74,6 +74,99 @@ func editAndroid(t testing.TB, dir string) {
 	editArchiveSource(t, filepath.Join(dir, "app/BUILD"), `"32" if`, `"34" if`)
 }
 
+// Use rules_android's own launcher assertion and Skylib's action-retrieving
+// aspect. Neither the launcher nor the command it describes should execute.
+func TestAnalysisTests(t *testing.T) {
+	s := setup(t)
+	p := androidWorkspace(t, 1)
+	p.targets = []string{"//checks:launcher_test", "//checks:mode_test", "//checks:gen_test", "//checks:board_test", "//checks:missing_test"}
+	p.count = len(p.targets)
+	writeWorkspace(t, os.Getenv(p.src), map[string]string{
+		"checks/BUILD": `load("@rules_android//test/rules/android_local_test:java_launcher_test.bzl", "android_local_test_default_launcher_test")
+load(":checks.bzl", "launcher", "mode_test", "gen_test", "board", "board_test")
+board(name = "missing_board")
+board_test(name = "board_test", target_under_test = ":missing_board")
+launcher(name = "app")
+android_local_test_default_launcher_test(name = "launcher_test", target_under_test = ":app", expected_runfile = "checks/start")
+android_local_test_default_launcher_test(name = "missing_test", target_under_test = ":app", expected_runfile = "checks/missing $(echo expanded)")
+mode_test(name = "mode_test", target_under_test = ":app")
+genrule(name = "unused", srcs = ["BUILD"], outs = ["result.dat"], cmd = "exit 42")
+gen_test(name = "gen_test", target_under_test = ":unused")`,
+		"checks/checks.bzl": `load("@bazel_skylib//lib:unittest.bzl", "analysistest", "asserts")
+
+def _launcher(ctx):
+    start = ctx.actions.declare_file("start")
+    ctx.actions.write(start, ctx.var["COMPILATION_MODE"], is_executable = True)
+    out = ctx.actions.declare_file("compiled")
+    args = ctx.actions.args()
+    args.add("--mode", ctx.var["COMPILATION_MODE"])
+    args.use_param_file("@%s", use_always = True)
+    ctx.actions.run(executable = "unavailable", inputs = [start], outputs = [out], arguments = [args, "end"])
+    return [DefaultInfo(files = depset([out]), runfiles = ctx.runfiles(files = [start]))]
+
+launcher = rule(implementation = _launcher)
+
+def _mode(ctx):
+    env = analysistest.begin(ctx)
+    write, compile = analysistest.target_actions(env)
+    asserts.equals(env, "opt", write.content)
+    asserts.equals(env, ["unavailable", "--mode", "opt", "end"], compile.argv)
+    asserts.equals(env, 3, len(compile.args))
+    asserts.equals(env, "fastbuild", ctx.var["COMPILATION_MODE"])
+    return analysistest.end(env)
+
+mode_test = analysistest.make(_mode, config_settings = {"//command_line_option:compilation_mode": "opt"})
+
+def _gen(ctx):
+    env = analysistest.begin(ctx)
+    action = analysistest.target_actions(env)[0]
+    asserts.equals(env, "Genrule", action.mnemonic)
+    asserts.true(env, action.argv[-1].endswith("; exit 42"))
+    asserts.equals(env, ["BUILD", "genrule-setup.sh"], [f.basename for f in action.inputs.to_list()])
+    return analysistest.end(env)
+
+gen_test = analysistest.make(_gen)
+
+def _board(ctx):
+    fail("no board defined")
+
+board = rule(implementation = _board)
+
+def _board_test(ctx):
+    env = analysistest.begin(ctx)
+    asserts.expect_failure(env, "no board defined")
+    dep = analysistest.target_under_test(env)
+    cause = dep[AnalysisFailureInfo].causes.to_list()[0]
+    asserts.equals(env, dep.label, cause.label)
+    return analysistest.end(env)
+
+board_test = analysistest.make(_board_test, expect_failure = True)`,
+	})
+	ref, root := p.checkout(t), t.TempDir()
+	run(t, ref, os.Getenv("BAZEL_9"), bazel9Args(root, "build", p.targets...)...)
+	want := p.products(t, filepath.Join(ref, "bazel-bin"))
+	dir, local, _ := s.checkProjectCaches(t, p, want)
+	pass := p.targets[:len(p.targets)-1]
+	run(t, ref, os.Getenv("BAZEL_9"), bazel9Args(root, "test", pass...)...)
+	run(t, dir, s.binary, append([]string{"test", "--cache-dir=" + local}, pass...)...)
+	cmd := exec.CommandContext(t.Context(), s.binary, "build", "--cache-dir="+local, "//checks:missing_board")
+	cmd.Dir = dir
+	if out, err := cmd.CombinedOutput(); err == nil || !bytes.Contains(out, []byte("no board defined")) {
+		t.Fatalf("ordinary build should fail: %v: %s", err, out)
+	}
+	for _, tool := range []string{s.binary, os.Getenv("BAZEL_9")} {
+		base, args := dir, []string{"test", "--cache-dir=" + local, "//checks:missing_test"}
+		if tool != s.binary {
+			base, args = ref, bazel9Args(root, "test", "--test_output=errors", "//checks:missing_test")
+		}
+		cmd := exec.CommandContext(t.Context(), tool, args...)
+		cmd.Dir = base
+		if out, err := cmd.CombinedOutput(); err == nil || !bytes.Contains(out, []byte("checks/missing $(echo expanded)")) {
+			t.Fatalf("expected literal assertion failure: %v: %s", err, out)
+		}
+	}
+}
+
 // The upstream resource tests inspect actions without building the SDK.
 // Deliberately use an unavailable packager: only the report should execute.
 func TestActionInspection(t *testing.T) {

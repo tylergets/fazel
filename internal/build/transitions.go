@@ -27,6 +27,7 @@ const (
 	suffixOption         = "//command_line_option:platform_suffix"
 	platformsOption      = "//command_line_option:platforms"
 	testArgOption        = "//command_line_option:test_arg"
+	allowFailuresOption  = "//command_line_option:allow_analysis_failures"
 )
 
 var noneTransition = &transition{Struct: record("none_transition", nil)}
@@ -54,19 +55,23 @@ func (a *analyzer) noConfig() *analyzer {
 	return a.none
 }
 
-// Skylib defines analysis tests alongside ordinary toolchains. These
-// transitions belong to analysis tests only, never to a build action.
-func analysisTestTransition(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+// Analysis test settings are constant, single-branch changes. Apply them
+// through the same configuration cache and validation as Starlark transitions.
+func analysisTestTransition(thread *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 	var settings *starlark.Dict
 	if err := starlark.UnpackArgs(fn.Name(), args, kwargs, "settings", &settings); err != nil {
 		return nil, err
 	}
+	t := &transition{Struct: record(fn.Name(), starlark.StringDict{"settings": settings})}
+	t.pkg, _ = thread.Local("package").(string)
 	for _, key := range settings.Keys() {
-		if _, ok := starlark.AsString(key); !ok {
+		text, ok := starlark.AsString(key)
+		if !ok {
 			return nil, fmt.Errorf("expected string analysis test setting, got %s", key.Type())
 		}
+		t.outputs = append(t.outputs, text)
 	}
-	return &transition{Struct: record(fn.Name(), starlark.StringDict{"settings": settings})}, nil
+	return t, nil
 }
 
 var config = func() starlark.Value {
@@ -227,7 +232,7 @@ func (a *analyzer) settingDefault(key string) (starlark.Value, error) {
 		return starlark.True, nil
 	case runfilesOption:
 		return autoRunfiles{}, nil
-	case stampOption, coverageOption:
+	case stampOption, coverageOption, allowFailuresOption:
 		return starlark.False, nil
 	}
 	l, err := a.parseLabelMode("", key, true)
@@ -328,6 +333,13 @@ type branch struct {
 }
 
 func (a *analyzer) transition(t *transition, attrs starlark.StringDict, incoming bool) ([]branch, error) {
+	if t.impl == nil {
+		settings, err := t.Attr("settings")
+		if err != nil {
+			return nil, err
+		}
+		return a.transitionBranches(t, settings.(*starlark.Dict), incoming)
+	}
 	settings := starlark.NewDict(len(t.inputs))
 	for _, text := range t.inputs {
 		key, err := a.transitionKey(t, text)
@@ -354,6 +366,10 @@ func (a *analyzer) transition(t *transition, attrs starlark.StringDict, incoming
 	if !ok {
 		return nil, fmt.Errorf("transition %s must return a dictionary", t.impl.Name())
 	}
+	return a.transitionBranches(t, d, incoming)
+}
+
+func (a *analyzer) transitionBranches(t *transition, d *starlark.Dict, incoming bool) ([]branch, error) {
 	items := d.Items()
 	if len(items) == 0 {
 		return []branch{{key: starlark.None, cfg: a}}, nil
@@ -387,6 +403,18 @@ func (a *analyzer) transition(t *transition, attrs starlark.StringDict, incoming
 				return nil, err
 			}
 			switch key {
+			case allowFailuresOption:
+				if t.impl != nil {
+					return nil, fmt.Errorf("%s requires an analysis test transition", key)
+				}
+				switch value {
+				case starlark.String("True"), starlark.String("true"), starlark.True:
+					value = starlark.True
+				case starlark.String("False"), starlark.String("false"), starlark.False:
+					value = starlark.False
+				default:
+					return nil, fmt.Errorf("invalid %s: %s", key, value)
+				}
 			case platformsOption:
 				value, err = a.platformOption(value)
 				if err != nil {

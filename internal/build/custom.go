@@ -18,24 +18,26 @@ import (
 // contains ordinary actions with fully resolved, workspace-relative paths.
 type customRule struct {
 	configuredFiles
-	testable   bool
-	fragments  ruleFragments
-	features   featureRequests
-	class      string
-	defPkg     string
-	cfg        *transition
-	incoming   *ruleTransition
-	setting    starlark.Value
-	toolchains toolchainRequirements
-	defExec    execConstraintList
-	groups     execGroups
-	subrules   subruleList
-	provides   *starlark.List
-	impl       starlark.Callable
-	values     starlark.StringDict
-	inputs     map[string]inputAttr
-	outputs    map[string][]string
-	deferred   []pendingAttr
+	testable     bool
+	analysisTest bool
+	registered   []registeredAction
+	fragments    ruleFragments
+	features     featureRequests
+	class        string
+	defPkg       string
+	cfg          *transition
+	incoming     *ruleTransition
+	setting      starlark.Value
+	toolchains   toolchainRequirements
+	defExec      execConstraintList
+	groups       execGroups
+	subrules     subruleList
+	provides     *starlark.List
+	impl         starlark.Callable
+	values       starlark.StringDict
+	inputs       map[string]inputAttr
+	outputs      map[string][]string
+	deferred     []pendingAttr
 }
 
 // A rule declaration belongs to one incoming configuration. All its
@@ -442,9 +444,6 @@ func (p *loader) ruleFields(impl starlark.Callable, attrs *starlark.Dict, groups
 			}
 		}
 		if tr, _ := attr.Attr("transition"); tr != nil {
-			if tr != noneTransition && tr.(*transition).impl == nil {
-				f.unsupported = "analysis_test_transition outside an analysis test"
-			}
 			f.cfg = tr.(*transition)
 		}
 		if allowed, _ := attr.Attr("values"); allowed != nil {
@@ -573,9 +572,7 @@ func (p *loader) defineRule(thread *starlark.Thread, _ *starlark.Builtin, args s
 		"executable?", &executable, "test?", &test, "analysis_test?", &analysisTest, "provides?", &provides); err != nil {
 		return nil, err
 	}
-	if analysisTest {
-		return starlark.NewBuiltin("analysis_test", p.unsupportedRule), nil
-	}
+	test = test || analysisTest
 	implicit, ok := outputs.(*starlark.Dict)
 	callback, _ := outputs.(*starlark.Function)
 	if outputs != nil && !ok && callback == nil || cfg != nil && cfg != noneTransition && cfg.impl == nil {
@@ -652,6 +649,7 @@ func (p *loader) defineRule(thread *starlark.Thread, _ *starlark.Builtin, args s
 		c := &customRule{defPkg: defPkg, impl: impl, cfg: cfg, toolchains: toolchains, groups: groups, provides: provides, values: starlark.StringDict{}, inputs: map[string]inputAttr{}}
 		c.class = p.ruleNames[fn]
 		c.testable = skylarkTestable
+		c.analysisTest = analysisTest
 		c.subrules = subrules
 		p, err := buildCaller(thread, fn)
 		if err != nil {
@@ -784,6 +782,10 @@ func (p *loader) defineRule(thread *starlark.Thread, _ *starlark.Builtin, args s
 		}
 		for i := range fields {
 			f := &fields[i]
+			if !analysisTest && f.cfg != nil && f.cfg != noneTransition && f.cfg.impl == nil {
+				r.selectErr = fmt.Errorf("%s: analysis_test_transition outside an analysis test", f.name)
+				continue
+			}
 			if f.unsupported != "" {
 				r.selectErr = fmt.Errorf("%s: unsupported %s", f.name, f.unsupported)
 				continue
@@ -1534,12 +1536,20 @@ func (a *analyzer) resolveCustom(l label, r *rule) (target, error) {
 	}
 	result, err := starlark.Call(thread, c.impl, starlark.Tuple{ctx}, nil)
 	if err != nil {
-		return target{}, err
-	}
-	if err := ctx.actions.finish(); err != nil {
+		if a.settings[allowFailuresOption] == starlark.True {
+			return failedAnalysis(l, err)
+		}
 		return target{}, err
 	}
 	if err := t.acceptProviders(result, false); err != nil {
+		return target{}, err
+	}
+	if c.analysisTest {
+		if err := ctx.analysisTestScript(t.providers["AnalysisTestResultInfo"]); err != nil {
+			return target{}, err
+		}
+	}
+	if err := ctx.actions.finish(); err != nil {
 		return target{}, err
 	}
 	if c.testable {
@@ -1577,7 +1587,7 @@ func (a *analyzer) resolveCustom(l label, r *rule) (target, error) {
 	}
 	// Later aspects need the selected, transitioned edges, not the original
 	// labels. Share the frozen attributes and lazy file sets with them.
-	*c = customRule{class: c.class, cfg: c.cfg, incoming: c.incoming, setting: c.setting, provides: c.provides, values: c.values, configuredFiles: ctx.configuredFiles}
+	*c = customRule{class: c.class, cfg: c.cfg, incoming: c.incoming, setting: c.setting, provides: c.provides, values: c.values, configuredFiles: ctx.configuredFiles, registered: ctx.actions.registered}
 	return t, nil
 }
 

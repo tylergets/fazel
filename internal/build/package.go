@@ -318,6 +318,8 @@ func (a *analyzer) newLoader(pkg string) *loader {
 	env["native"] = starlarkstruct.FromStringDict(starlark.String("native"), env)
 	env["sh_binary"], env["sh_library"], env["sh_test"] = shBinary, shLibrary, shTest
 	delete(env, "bazel_version")
+	env["str"] = starlark.NewBuiltin("str", p.formatValue)
+	env["repr"] = starlark.NewBuiltin("repr", p.formatValue)
 	env["macro"] = starlark.NewBuiltin("macro", p.defineMacro)
 	env["exec_group"] = starlark.NewBuiltin("exec_group", defineExecGroup)
 	env["aspect"] = starlark.NewBuiltin("aspect", p.defineAspect)
@@ -381,6 +383,21 @@ func (a *analyzer) newLoader(pkg string) *loader {
 	env["config_common"] = configCommon
 	p.env = env
 	return p
+}
+
+// Bazel includes the defining module in a function's display name. Skylib
+// uses this in assertion failures, which become part of the test executable.
+func (p *loader) formatValue(thread *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+	if len(args) == 1 && len(kwargs) == 0 {
+		if f, ok := args[0].(*starlark.Function); ok {
+			file := f.Position().Filename()
+			if pkg, ok := p.a.modulePkgs[file]; ok {
+				l := label{pkg, strings.TrimPrefix(file, pkg+"/")}
+				return starlark.String("<function " + f.Name() + " from " + l.settingKey() + ">"), nil
+			}
+		}
+	}
+	return starlark.Universe[fn.Name()].(*starlark.Builtin).CallInternal(thread, args, kwargs)
 }
 
 // Read REPO.bazel before looking for BUILD files, including recursive

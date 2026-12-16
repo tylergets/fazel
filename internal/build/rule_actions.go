@@ -120,6 +120,7 @@ func defaultInfo(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, k
 
 type ruleActions struct {
 	inspection   *actionInspection
+	registered   []registeredAction
 	analyzer     *analyzer
 	owner        label
 	outputs      map[string]declaredOutput
@@ -280,8 +281,8 @@ func (s *ruleActions) register(act *action, outputs starlark.Iterable, progress 
 }
 
 func (s *ruleActions) registerAction(act *action, outputs starlark.Iterable, progress string, arguments *starlark.List) error {
-	fixed := len(act.Args)
-	if err := act.addArguments(arguments); err != nil {
+	reg := registeredAction{act: act}
+	if err := reg.addArguments(arguments); err != nil {
 		return err
 	}
 	var previous *action
@@ -342,7 +343,9 @@ func (s *ruleActions) registerAction(act *action, outputs starlark.Iterable, pro
 		s.analyzer.graph.actionMessage(s.owner, act, progress)
 	}
 	if s.inspection != nil {
-		s.inspectAction(act, fixed, arguments)
+		s.inspectAction(reg)
+	} else {
+		s.registered = append(s.registered, reg)
 	}
 	return nil
 }
