@@ -69,6 +69,42 @@ The earlier `4035ab4` sample with isolated execution took 109.993 s cold and
 warm times varied between runs. These are separate measurements, not a
 controlled estimate of the effect of changing the executor.
 
+### Compact genrule graphs
+
+Compared with `a449e60`, the packed genrules in `0c714ed` reduced the
+catalog analysis record from 34,987,388 to 2,466,270 bytes. The timed
+prototype preceded the final decoder bounds checks. Each client primed
+its own disk cache. All 26 builds matched the 100,001 regular files from
+Bazel 7.6.0 by relative path, executable bits and SHA-256. Every warm
+build restored all actions without evaluating BUILD files.
+
+Eight jobs, alternating client order within each repeated state. Times in
+milliseconds, peak RSS in MiB. The first two rows are single samples.
+
+| State | Graph | Wall | Analysis | Inputs | Execution | Peak RSS |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Cold | JSON | 31,565 | 1,526 | 2.27 | 30,002 | 574 |
+| Cold | Packed | 37,940 | 1,371 | 2.78 | 36,529 | 413 |
+| Same checkout, 9 pairs | JSON | 827 | 297 | 2.31 | 492 | 237 |
+| Same checkout, 9 pairs | Packed | 665 | 136 | 3.97 | 498 | 201 |
+| Fresh checkout, 3 pairs | JSON | 7,436 | 387 | 2.55 | 7,016 | 234 |
+| Fresh checkout, 3 pairs | Packed | 5,297 | 131 | 4.11 | 5,132 | 195 |
+
+Packed graphs reduced analysis time and peak RSS in every pair. Every
+warm build also finished sooner, despite slower source input checks in
+the same checkout. The cold build took 6.37 s longer overall. Execution
+varied substantially on the shared host, especially while creating
+100,001 files, so the fresh-checkout wall difference cannot be attributed
+to graph loading alone.
+
+To run an equal number of rounds per state, set `FAZEL_BENCHMARK_BASELINE`
+to an absolute path to the `a449e60` binary and run:
+
+```sh
+nix develop -c go test -run '^$' -bench '^BenchmarkCatalogFootprint$' \
+  -benchtime=3x -timeout=30m -count=1 -v ./integration
+```
+
 ## Execution tree staging
 
 One cold round on 2026-12-14 using the same Fazel binary for all three

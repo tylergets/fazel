@@ -144,3 +144,22 @@ nix develop -c go test -run '^$' -bench '^BenchmarkFreshWorker$/^OpenTelemetry' 
 nix develop -c go test -run '^$' -bench '^BenchmarkOpenTelemetry(Warm|Edits)$' \
   -benchtime=11x -timeout=30m -count=1 -v ./integration
 ```
+
+## HTTP graph transfer
+
+`52fe02c` returns the bytes already verified on download for in-memory
+records with a known length up to 64 MiB. This avoids reopening and hashing
+the same local record. Action outputs with a streaming destination still
+use the 1 MiB threshold.
+
+For each exporter graph above, 31 alternating pairs measured one
+`Store.GetOutput` call against a loopback `Store.Handler`, starting with
+an empty worker directory. The measurement includes checksum verification
+and atomic disk publication, and excludes graph decoding and action
+restoration. Each run checked the returned bytes and digest and read back
+the disk copy offline. Both graphs transferred faster in all 31 pairs.
+
+| Record size | Median before | Median after |
+| ---: | ---: | ---: |
+| 5,664,252 bytes | 17.81 ms | 12.09 ms |
+| 14,586,157 bytes | 40.92 ms | 24.98 ms |
