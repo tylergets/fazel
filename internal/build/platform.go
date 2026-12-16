@@ -2,6 +2,7 @@ package build
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"go.starlark.net/starlark"
@@ -12,11 +13,114 @@ type platformAttrs struct {
 }
 
 var (
-	platformInfo  = &provider{key: "PlatformInfo"}
-	hostPlatform  = label{"external/bazel_tools/tools", "host_platform"}
-	cpuConstraint = label{"external/platforms/cpu", "cpu"}
-	osConstraint  = label{"external/platforms/os", "os"}
+	constraintSettingInfo = &provider{key: "ConstraintSettingInfo"}
+	constraintValueInfo   = &provider{key: "ConstraintValueInfo"}
+	platformInfo          = &provider{key: "PlatformInfo"}
+	hostPlatform          = label{"external/bazel_tools/tools", "host_platform"}
+	cpuConstraint         = label{"external/platforms/cpu", "cpu"}
+	osConstraint          = label{"external/platforms/os", "os"}
 )
+
+// Native constraint providers are opaque, hashable values. Keep the resolved
+// setting with the value so ctx queries don't need to load its package again.
+type constraintInfo struct {
+	setting, defaultValue, value label
+}
+
+func (c constraintInfo) Constructor() starlark.Value {
+	if c.value.name == "" {
+		return constraintSettingInfo
+	}
+	return constraintValueInfo
+}
+func (c constraintInfo) Type() string       { return c.Constructor().(*provider).key }
+func (constraintInfo) Freeze()              {}
+func (constraintInfo) Truth() starlark.Bool { return true }
+func (c constraintInfo) Hash() (uint32, error) {
+	if c.value.name != "" {
+		return labelValue{c.value}.Hash()
+	}
+	return labelValue{c.setting}.Hash()
+}
+func (c constraintInfo) String() string {
+	setting := c.setting.settingKey()
+	if c.value.name != "" {
+		return "ConstraintValueInfo(setting=" + setting + ", " + c.value.settingKey() + ")"
+	}
+	if c.defaultValue.name != "" {
+		setting += ", default_constraint_value=" + c.defaultValue.settingKey()
+	}
+	return "ConstraintSettingInfo(" + setting + ")"
+}
+func (c constraintInfo) AttrNames() []string {
+	if c.value.name == "" {
+		return []string{"has_default_constraint_value"}
+	}
+	return nil
+}
+func (c constraintInfo) Attr(name string) (starlark.Value, error) {
+	if c.value.name == "" && name == "has_default_constraint_value" {
+		return starlark.Bool(c.defaultValue.name != ""), nil
+	}
+	return nil, nil
+}
+
+func (a *analyzer) matchesConstraint(c constraintInfo) bool {
+	setting, value := constraintLabel(c.setting), constraintLabel(c.value)
+	if a.platform == nil && (setting == cpuConstraint || setting == osConstraint) {
+		return hostHas(value)
+	}
+	if selected, ok := a.platform[setting]; ok {
+		return selected == value
+	}
+	return constraintLabel(c.defaultValue) == value
+}
+
+// During select evaluation the declaring package can still be in progress.
+// Follow aliases using its current rules and defer forward references.
+func (p *loader) constraintValue(value label, rule *rule) (constraintInfo, error) {
+	setting, err := p.a.parseLabel(value.pkg, rule.actual)
+	var seen []label
+	for err == nil {
+		rules := p.rules
+		if setting.pkg != p.pkg || rules == nil {
+			f, err := p.a.load(setting.pkg)
+			if err != nil {
+				return constraintInfo{}, err
+			}
+			rules = f.rules
+		}
+		def := rules[setting.name]
+		if def == nil {
+			return constraintInfo{}, fmt.Errorf("%w %s", errForwardCondition, setting)
+		}
+		if def.kind == "constraint_setting" {
+			info, err := p.a.constraintSetting(setting, def)
+			info.value = value
+			return info, err
+		}
+		if def.kind != "alias" {
+			return constraintInfo{}, fmt.Errorf("%s is not a constraint setting", setting)
+		}
+		if slices.Contains(seen, setting) {
+			return constraintInfo{}, fmt.Errorf("alias cycle at %s", setting)
+		}
+		seen = append(seen, setting)
+		setting, err = p.a.parseLabel(setting.pkg, def.actual)
+	}
+	return constraintInfo{}, err
+}
+
+func (a *analyzer) constraintSetting(setting label, def *rule) (constraintInfo, error) {
+	info := constraintInfo{setting: setting}
+	var err error
+	if def.actual != "" {
+		// The default is a label, not a dependency. Bazel preserves even
+		// an alias here instead of following it to the underlying value.
+		info.defaultValue, err = a.parseLabelMode(setting.pkg, def.actual, true)
+	}
+	return info, err
+}
 
 // The native option accepts a string flag, but a transition reading it
 // receives a list of Labels. Keep the actual platform name (even for an
@@ -102,11 +206,12 @@ func (a *analyzer) platformConstraints(l label, seen map[label]bool) (map[label]
 		if rule == nil || rule.kind != "constraint_value" {
 			return nil, fmt.Errorf("%s is not a constraint value", value)
 		}
-		setting, err := a.parseLabelMode(value.pkg, rule.actual, true)
+		p := loader{a: a, pkg: value.pkg, rules: file.rules}
+		info, err := p.constraintValue(value, rule)
 		if err != nil {
 			return nil, err
 		}
-		setting = constraintLabel(setting)
+		setting := constraintLabel(info.setting)
 		if prev, ok := values[setting]; ok {
 			return nil, fmt.Errorf("%s: conflicting constraints %s and %s", l, prev, value)
 		}

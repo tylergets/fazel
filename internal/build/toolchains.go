@@ -13,7 +13,6 @@ import (
 )
 
 var templateVariableInfo = &provider{key: "TemplateVariableInfo"}
-var constraintValueInfo = &provider{key: "ConstraintValueInfo"}
 var toolchainInfo = &provider{key: "ToolchainInfo"}
 var featureFlagInfo = &provider{key: "FeatureFlagInfo", fields: map[string]bool{"value": true}}
 var testToolchainType = label{"external/bazel_tools/tools/test", "default_test_toolchain_type"}
@@ -76,10 +75,11 @@ func constantBuiltin(name string, value starlark.Value) *starlark.Builtin {
 }
 
 var platformCommon = record("platform_common", starlark.StringDict{
-	"PlatformInfo":         platformInfo,
-	"ConstraintValueInfo":  constraintValueInfo,
-	"TemplateVariableInfo": templateVariableInfo,
-	"ToolchainInfo":        toolchainInfo,
+	"PlatformInfo":          platformInfo,
+	"ConstraintSettingInfo": constraintSettingInfo,
+	"ConstraintValueInfo":   constraintValueInfo,
+	"TemplateVariableInfo":  templateVariableInfo,
+	"ToolchainInfo":         toolchainInfo,
 })
 
 // A toolchain type resolves to a configured implementation. Keep its

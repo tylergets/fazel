@@ -907,9 +907,9 @@ func (p *loader) unpackNative(r *rule, kwargs []starlark.Tuple) error {
 		params = append(params, "src", &r.actual, "deps?", &deps, "symbol_names?", &symbols)
 		r.selectErr = fmt.Errorf("%s is unsupported", r.kind)
 	case "constraint_value":
-		params = append(params, "constraint_setting", &r.actual)
+		params = append(params, "constraint_setting", (*labelText)(&r.actual))
 	case "constraint_setting":
-		params = append(params, "default_constraint_value?", &r.actual)
+		params = append(params, "default_constraint_value?", (*labelText)(&r.actual))
 	case "toolchain_type":
 		params = append(params, "no_match_error?", &r.message)
 	case "toolchain":
@@ -1176,29 +1176,11 @@ func (p *loader) matchCondition(l label, constraintOnly bool) (bool, error) {
 			return false, fmt.Errorf("%w %s", errForwardCondition, l)
 		}
 		if r != nil && r.kind == "constraint_value" {
-			setting, err := p.a.parseLabel(l.pkg, r.actual)
+			info, err := p.constraintValue(l, r)
 			if err != nil {
 				return false, err
 			}
-			if selected, ok := p.a.platform[setting]; ok {
-				return selected == l, nil
-			}
-			if setting.pkg != l.pkg {
-				f, err := p.a.load(setting.pkg)
-				if err != nil {
-					return false, err
-				}
-				rules = f.rules
-			}
-			def := rules[setting.name]
-			if def == nil || def.kind != "constraint_setting" {
-				return false, fmt.Errorf("%w %s", errForwardCondition, setting)
-			}
-			if def.actual == "" {
-				return false, nil
-			}
-			value, err := p.a.parseLabel(setting.pkg, def.actual)
-			return value == l, err
+			return p.a.matchesConstraint(info), nil
 		}
 		if r == nil || r.kind != "alias" || seen[l] {
 			return false, fmt.Errorf("unknown or cyclic select condition %s", l)

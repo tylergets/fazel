@@ -1243,10 +1243,11 @@ can use `rules_go` CPU aliases in both execution and target constraints.
 Fazel checks `exec_compatible_with` against the host, including when the
 target is ARM64. `rule()` and `exec_group()` take strings in a list or
 tuple. Target attributes also accept `Label` values. Host and target
-constraints apply `constraint_setting` defaults independently. Platforms
-can inherit aliased constraint values, and `ctx.target_platform_has_constraint`
-reports the selected value after transitions. The C++ toolchain only targets
-Linux x86-64.
+constraints apply `constraint_setting` defaults independently. Starlark
+rules can inspect `ConstraintSettingInfo.has_default_constraint_value` and
+pass `ConstraintValueInfo` to `ctx.target_platform_has_constraint`. Aliases
+of settings and values resolve to the same providers, including after a
+platform transition. The C++ toolchain only targets Linux x86-64.
 
 `ctx.actions.run` passes arguments directly to the executable. Tool runfiles
 participate in the action cache key and are staged on a cache miss. Both

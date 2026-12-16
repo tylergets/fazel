@@ -567,7 +567,7 @@ func analyze(targets []string, store cache.Store, stats *Stats, opts Options) (g
 	if err != nil {
 		return graph{}, err
 	}
-	keyParts := []string{"graph-v146", runtime.GOOS, runtime.GOARCH, version, opts.Mode, opts.Command, os.Getenv("FAZEL_SCRIPT_SHELL"), ignoreDigest}
+	keyParts := []string{"graph-v147", runtime.GOOS, runtime.GOARCH, version, opts.Mode, opts.Command, os.Getenv("FAZEL_SCRIPT_SHELL"), ignoreDigest}
 	// Worktrees often build identical labels with different SDK versions.
 	// Keep their analysis records side by side rather than overwriting the
 	// last graph whenever a checkout changes the root module.
@@ -1104,8 +1104,14 @@ func (a *analyzer) resolveRule(l label, r *rule) (target, error) {
 		}
 	}
 	switch r.kind {
-	case "constraint_setting", "toolchain_type", "toolchain":
+	case "toolchain_type", "toolchain":
 		return target{}, nil
+	case "constraint_setting":
+		info, err := a.constraintSetting(l, r)
+		if err != nil {
+			return target{}, err
+		}
+		return target{providers: starlark.StringDict{constraintSettingInfo.key: info}}, nil
 	case "platform":
 		if _, err := a.platformConstraints(l, make(map[label]bool)); err != nil {
 			return target{}, err
@@ -1119,7 +1125,11 @@ func (a *analyzer) resolveRule(l label, r *rule) (target, error) {
 		}
 		return selected.target, nil
 	case "constraint_value":
-		info := starlarkstruct.FromStringDict(constraintValueInfo, starlark.StringDict{"label": labelValue{l}})
+		p := loader{a: a}
+		info, err := p.constraintValue(l, r)
+		if err != nil {
+			return target{}, err
+		}
 		return target{providers: starlark.StringDict{constraintValueInfo.key: info}}, nil
 	case "proto_library", "cc_proto_library":
 		return a.resolveProto(l, r, srcs)

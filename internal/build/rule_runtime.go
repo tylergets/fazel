@@ -175,21 +175,14 @@ func (c *ruleContext) Attr(name string) (starlark.Value, error) {
 		}), nil
 	case "target_platform_has_constraint":
 		return starlark.NewBuiltin(name, func(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
-			var info *starlarkstruct.Struct
+			var info constraintInfo
 			if err := starlark.UnpackArgs(fn.Name(), args, kwargs, "constraintValue", &info); err != nil {
 				return nil, err
 			}
 			if info.Constructor() != constraintValueInfo {
 				return nil, fmt.Errorf("expected ConstraintValueInfo")
 			}
-			v, _ := info.Attr("label")
-			l, ok := v.(labelValue)
-			if !ok {
-				return nil, fmt.Errorf("expected constraint label")
-			}
-			p := loader{a: c.actions.analyzer, configured: true}
-			match, err := p.matchCondition(l.label, true)
-			return starlark.Bool(match), err
+			return starlark.Bool(c.actions.analyzer.matchesConstraint(info)), nil
 		}), nil
 	case "expand_make_variables":
 		return starlark.NewBuiltin(name, c.actions.expandMakeVariables), nil

@@ -207,14 +207,23 @@ register_toolchains("//:local", "//:all")`,
 impl = rule(implementation = _impl)
 def _report(ctx):
     out = ctx.actions.declare_file("selected")
-    ctx.actions.write(out, "%s %s %s %s\n" % (ctx.toolchains["//:kind"].which, ctx.var["BINDIR"], ctx.var["TARGET_CPU"], ctx.attr.goarch))
+    cpus = [dep[platform_common.ConstraintValueInfo] for dep in ctx.attr.cpus]
+    active = [cpu for cpu in depset(cpus).to_list() if ctx.target_platform_has_constraint(cpu)]
+    setting = ctx.attr.setting[platform_common.ConstraintSettingInfo]
+    ctx.actions.write(out, "%s %s %s %s %s %s %s\n" % (
+        ctx.toolchains["//:kind"].which, ctx.var["BINDIR"], ctx.var["TARGET_CPU"], ctx.attr.goarch,
+        active, setting, setting.has_default_constraint_value))
     return [DefaultInfo(files = depset([out]))]
 report = rule(
     implementation = _report,
     toolchains = ["//:kind"],
     exec_compatible_with = ["@io_bazel_rules_go//go/toolchain:amd64"],
     exec_groups = {"tools": exec_group(exec_compatible_with = ["@io_bazel_rules_go//go/toolchain:linux"])},
-    attrs = {"goarch": attr.string()},
+    attrs = {
+        "goarch": attr.string(),
+        "setting": attr.label(default = "@host_constraints//cpu:cpu", providers = [platform_common.ConstraintSettingInfo]),
+        "cpus": attr.label_list(default = ["@io_bazel_rules_go//go/toolchain:amd64", "@io_bazel_rules_go//go/toolchain:arm64", ":host_cpu"]),
+    },
 )`,
 			"BUILD": `load("@libtools//lib:transitions.bzl", "platform_transition_filegroup")
 load(":types.bzl", "impl", "report")
@@ -283,33 +292,39 @@ func TestSplitSettings(t *testing.T) {
 		"WORKSPACE": "",
 		// Like rules_rust, use the rule repository's own transition allowlist.
 		"tools/allowlists/function_transition_allowlist/BUILD": `package_group(name = "function_transition_allowlist", packages = ["//..."])`,
-		"BUILD": `load(":defs.bzl", "flag", "names", "count", "info", "collect")
+		"BUILD": `load(":defs.bzl", "DESKTOP", "flag", "names", "count", "info", "collect")
 flag(name = "flag", build_setting_default = False)
 names(name = "names", build_setting_default = [])
 count(name = "count", build_setting_default = 7)
-constraint_setting(name = "tier", default_constraint_value = ":desktop")
+constraint_setting(name = "tier", default_constraint_value = DESKTOP)
+alias(name = "mode", actual = ":tier")
 constraint_value(name = "desktop", constraint_setting = ":tier")
-constraint_value(name = "server", constraint_setting = ":tier")
+constraint_value(name = "server", constraint_setting = ":mode")
 alias(name = "remote", actual = ":server")
 platform(name = "base", constraint_values = [":remote"])
 platform(name = "worker", parents = [":base"])
 config_setting(name = "selected", flag_values = {":names": "b", ":flag": "true"})
 info(name = "info", flag = ":flag", names = ":names", count = ":count",
-    tiers = [":desktop", ":remote"], exec_compatible_with = [":desktop"],
+    tiers = [":desktop", ":remote", ":server"], setting = ":mode", exec_compatible_with = [":desktop"],
     selected = select({":selected": "yes", ":server": "server", "//conditions:default": "no"}))
 collect(name = "report", dep = ":info")`,
-		"defs.bzl": `Info = provider(fields = ["value"])
+		"defs.bzl": `DESKTOP = Label(":desktop")
+Info = provider(fields = ["value"])
 def _value(ctx):
     return [Info(value = ctx.build_setting_value)]
 flag = rule(implementation = _value, build_setting = config.bool())
 names = rule(implementation = _value, build_setting = config.string_list())
 count = rule(implementation = _value, build_setting = config.int())
 def _info(ctx):
-    active = [ctx.target_platform_has_constraint(dep[platform_common.ConstraintValueInfo]) for dep in ctx.attr.tiers]
+    setting = ctx.attr.setting[platform_common.ConstraintSettingInfo]
+    values = [dep[platform_common.ConstraintValueInfo] for dep in ctx.attr.tiers]
+    active = {v: ctx.target_platform_has_constraint(v) for v in values}
+    active = [type(setting), setting, setting.has_default_constraint_value, type(values[0]), hasattr(values[0], "label"), active]
     return [Info(value = "%s %s %s %s %s %s %s" % (ctx.var["BINDIR"], ctx.var["TARGET_CPU"],
         ctx.attr.flag[Info].value, ctx.attr.count[Info].value, ctx.attr.names[Info].value, ctx.attr.selected, active))]
 info = rule(implementation = _info, attrs = {
     "tiers": attr.label_list(),
+    "setting": attr.label(),
     "flag": attr.label(), "count": attr.label(), "names": attr.label(), "selected": attr.string(),
 })
 def _split(settings, attr):
