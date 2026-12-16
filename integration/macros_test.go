@@ -558,10 +558,11 @@ def _describe(f):
         return None
     return [f.short_path, f.tree_relative_path, f.extension, f.owner.name]
 
-def _children(f, expander):
-    return ["child=" + e.tree_relative_path for e in expander.expand(f)]
-
 def _inspect(ctx):
+    prefix = ctx.label.name + ":child="
+    def _children(f, expander):
+        return [prefix + e.tree_relative_path for e in expander.expand(f)]
+
     manifest, assets, types, empty = ctx.files.srcs
     if manifest.is_directory or not assets.is_directory or not types.is_directory:
         fail("incorrect file types")
@@ -573,7 +574,7 @@ def _inspect(ctx):
     paths.add_joined("--joined", ctx.files.srcs, join_with = ":", format_each = "/%s")
     paths.add_all([assets], expand_directories = False)
     paths.add_joined("--mapped", [assets, types], map_each = _describe, join_with = ":")
-    paths.add_all("--manual", [assets, empty], map_each = _children, expand_directories = False)
+    paths.add_all("--manual", [assets, empty], map_each = _children, allow_closure = True, expand_directories = False)
     ctx.actions.run(
         executable = "bash",
         inputs = ctx.files.srcs + [ctx.file.extra],

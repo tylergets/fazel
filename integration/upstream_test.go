@@ -149,6 +149,9 @@ func (p project) actions() int {
 	if p.src == lintProject.src {
 		return 8 // tool, two lint invocations and SARIF for each linter
 	}
+	if p.name == jsLayerProject.name {
+		return 144 // 52 package trees, 79 links and 13 application and layer actions
+	}
 	if p.src == vitestProject.src || p.src == vitestSDKProject.src {
 		return 149 // 52 package trees, 79 relative links, ten copies and eight launchers
 	}
@@ -194,7 +197,7 @@ func (p project) buildArgs() []string {
 		// Protobuf's compiler validation uses grep in run_shell.
 		return append([]string{"--jobs=8", "--repository_disable_download", "--shell_executable=" + os.Getenv("EXAMPLES_SHELL")}, p.targets...)
 	}
-	if p.src == ccAPIProject.src || p.src == goGenerator.src || p.src == imageProject.src || p.src == lintProject.src || p.usesVenv() {
+	if p.src == ccAPIProject.src || p.src == goGenerator.src || p.src == imageProject.src || p.src == lintProject.src || p.usesVenv() || p.name == jsLayerProject.name {
 		return append([]string{"--jobs=8", "--repository_disable_download"}, p.targets...)
 	}
 	if p.src == conversionProject.src {
@@ -281,6 +284,9 @@ func (p project) checkout(t testing.TB) string {
 	if p.name == pyToolProject.name {
 		editArchiveSource(t, filepath.Join(dir, "MODULE.bazel"), `"//:lang_toolchain",`, `"//:lang_toolchain", "//:nix_python",`)
 	}
+	if p.name == jsLayerProject.name {
+		jsLayerCheckout(t, dir)
+	}
 	return dir
 }
 
@@ -350,7 +356,7 @@ func (p project) scanWithRepositories(t testing.TB, root, workspace, repositorie
 	t.Helper()
 	files := map[string]fingerprint{}
 	// Image layers can include a binary's repository mapping.
-	compareMapping := p.src == imageProject.src || p.name == goImageProject.name || p.name == otelProject.name
+	compareMapping := p.src == imageProject.src || p.name == goImageProject.name || p.name == otelProject.name || p.name == jsLayerProject.name
 	err := fs.WalkDir(os.DirFS(root), ".", func(name string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			return err

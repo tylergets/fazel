@@ -13,62 +13,70 @@ import (
 	"fazel/internal/cache"
 )
 
+var jsLayerProject = project{"rules_js 3.6.1 + Vitest layers", vitestProject.src, []string{"//app:layers"}, 824}
+
+func jsLayerCheckout(t testing.TB, dir string) {
+	t.Helper()
+	// js_image_layer needs NodeInfo.node as an executable File.
+	wrapper, err := os.ReadFile(filepath.Join(dir, "nix_tools/npm"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeWorkspace(t, dir, map[string]string{
+		"nix_tools/BUILD": `load("@rules_nodejs//nodejs:toolchain.bzl", "nodejs_toolchain")
+nodejs_toolchain(name="toolchain", node="bin/nodejs/node", npm="npm", visibility=["//visibility:public"])`,
+		"nix_tools/bin/nodejs/node": strings.Replace(string(wrapper), "/bin/npm", "/bin/node", 1),
+		"app/BUILD": `load("@aspect_rules_js//js:defs.bzl", "js_binary", "js_image_layer")
+js_binary(name="service", entry_point="main.mjs", data=["sum.test.mjs", "//:node_modules/vitest"])
+js_image_layer(name="layers", binary=":service", root="/opt", compression="none")`,
+		"app/main.mjs": `process.argv.push("run", "--globals", "--maxWorkers=1");
+await import("../node_modules/vitest/dist/cli.js");`,
+		"app/sum.test.mjs": `test("sum", () => expect(13 + 29).toBe(42));`,
+	})
+	if err := os.Chmod(filepath.Join(dir, "nix_tools/bin/nodejs/node"), 0755); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func editJSLayer(t testing.TB, dir string) {
+	editArchiveSource(t, filepath.Join(dir, "app/main.mjs"), "--maxWorkers=1", "--maxWorkers=2")
+}
+
 // rules_js writes one unused-inputs list for the splitter itself and one
 // for each tar action. Editing the entry point should leave the splitter, Node
 // runtime and package layers cached, even across independent worktrees.
 func TestJSImageLayer(t *testing.T) {
 	s := setup(t)
 	t.Setenv("USE_BAZEL_VERSION", "9.3.3")
-	p := vitestProject
-	wrapper, err := os.ReadFile(filepath.Join(os.Getenv(p.src), "nix_tools/npm"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	checkout := func(version string) string {
-		dir := p.checkout(t)
-		// js_image_layer needs NodeInfo.node as an executable File.
-		writeWorkspace(t, dir, map[string]string{
-			"nix_tools/BUILD": `load("@rules_nodejs//nodejs:toolchain.bzl", "nodejs_toolchain")
-nodejs_toolchain(name="toolchain", node="bin/nodejs/node", npm="npm", visibility=["//visibility:public"])`,
-			"nix_tools/bin/nodejs/node": strings.Replace(string(wrapper), "/bin/npm", "/bin/node", 1),
-			"app/BUILD": `load("@aspect_rules_js//js:defs.bzl", "js_binary", "js_image_layer")
-js_binary(name="service", entry_point="main.mjs", data=["version.txt"])
-js_image_layer(name="layers", binary=":service", root="/opt", compression="none")`,
-			"app/main.mjs": `import {readFileSync} from "node:fs";
-console.log("` + version + `", readFileSync(new URL("./version.txt", import.meta.url), "utf8"));`,
-			"app/version.txt": "1.0\n",
-		})
-		if err := os.Chmod(filepath.Join(dir, "nix_tools/bin/nodejs/node"), 0755); err != nil {
-			t.Fatal(err)
-		}
-		return dir
-	}
-	const target = "//app:layers"
+	p := jsLayerProject
 	local := t.TempDir()
 	remote := httptest.NewServer(cache.Store{Dir: local}.Handler())
 	defer remote.Close()
 	var want map[string]fingerprint
-	for i, version := range []string{"one", "one", "two"} {
-		if i != 1 {
-			ref := checkout(version)
-			run(t, ref, os.Getenv("BAZEL_9"), bazel9Args(t.TempDir(), "build", target)...)
-			want = p.scan(t, filepath.Join(ref, "bazel-bin"), ref)
-		}
-		dir := checkout(version)
-		args := []string{"--repository_disable_download", target}
-		if i == 1 {
+	for _, state := range []struct {
+		name string
+		runs int
+	}{{"cold", p.actions()}, {"fresh HTTP", 0}, {"entry point edit", 2}} {
+		dir := p.checkout(t)
+		args := p.buildArgs()
+		if state.name == "fresh HTTP" {
 			local = t.TempDir()
 			args = append([]string{"--remote-cache=" + remote.URL}, args...)
+		} else {
+			ref := p.checkout(t)
+			if state.name == "entry point edit" {
+				editJSLayer(t, ref)
+				editJSLayer(t, dir)
+			}
+			run(t, ref, os.Getenv("BAZEL_9"), bazel9Args(t.TempDir(), "build", p.targets...)...)
+			want = p.products(t, filepath.Join(ref, "bazel-bin"))
 		}
 		st := s.build(t, dir, local, args...)
-		got := p.scan(t, filepath.Join(dir, "fazel-bin"), dir)
-		compareProducts(t, want, got)
-		compareProducts(t, got, want)
-		t.Logf("version %s: %d products match Bazel: %+v", version, len(want), st)
-		if st.Hit != (i != 0) || st.Hit && st.Evaluations != 0 || st.Restored+st.Executed != 13 ||
-			st.Executed != []int{13, 0, 2}[i] {
-			t.Fatalf("version %s: %+v", version, st)
+		if st.Hit != (state.name != "cold") || st.Hit && st.Evaluations != 0 || st.Restored+st.Executed != p.actions() || st.Executed != state.runs {
+			t.Fatalf("%s: %+v", state.name, st)
 		}
+		compareProducts(t, want, p.products(t, filepath.Join(dir, "fazel-bin")))
+		t.Logf("%s: %d products match Bazel: %+v", state.name, len(want), st)
 	}
 }
 

@@ -39,7 +39,7 @@ var mapperEnv = starlark.StringDict{
 func (a *analyzer) treeMapper(fn *starlark.Function, manual bool) (*treeMapper, error) {
 	m := &treeMapper{Manual: manual}
 	seen := map[*starlark.Function]int{}
-	sources := map[string]map[string]string{}
+	sources := map[string]map[int32]string{}
 	var capture func(*starlark.Function) (int, error)
 	capture = func(fn *starlark.Function) (int, error) {
 		if i, ok := seen[fn]; ok {
@@ -50,9 +50,6 @@ func (a *analyzer) treeMapper(fn *starlark.Function, manual bool) (*treeMapper, 
 		}
 		seen[fn] = -1
 		globals := fn.Globals()
-		if fn.Position().Col != 1 || globals[fn.Name()] != fn {
-			return 0, fmt.Errorf("tree map_each requires a top-level function, got %s", fn)
-		}
 		file := fn.Position().Filename()
 		if sources[file] == nil {
 			src, err := a.graph.Repositories.readFile(file)
@@ -65,12 +62,12 @@ func (a *analyzer) treeMapper(fn *starlark.Function, manual bool) (*treeMapper, 
 			}
 			sources[file] = defs
 		}
-		f := mapperFunction{File: file, Name: fn.Name(), Source: sources[file][fn.Name()]}
+		f := mapperFunction{File: file, Name: fn.Name(), Source: sources[file][fn.Position().Line]}
 		if f.Source == "" {
 			return 0, fmt.Errorf("missing definition for tree map_each %s in %s", fn, file)
 		}
-		// load() bindings are file locals. Follow the actual function
-		// values so aliases retain their original repository and scope.
+		// Both load() bindings and closure captures can shadow globals.
+		// Follow their actual values, including aliases of imported helpers.
 		for i := range fn.NumFreeVars() {
 			binding, value := fn.FreeVar(i)
 			globals[binding.Name] = value
@@ -114,20 +111,23 @@ func (a *analyzer) treeMapper(fn *starlark.Function, manual bool) (*treeMapper, 
 	return m, err
 }
 
-func mapperDefinitions(file string, src []byte) (map[string]string, error) {
+func mapperDefinitions(file string, src []byte) (map[int32]string, error) {
 	text := strings.ReplaceAll(strings.ReplaceAll(string(src), "\r\n", "\n"), "\r", "\n")
 	mod, err := syntax.Parse(file, text, 0)
 	if err != nil {
 		return nil, err
 	}
 	lines := strings.SplitAfter(text, "\n")
-	defs := map[string]string{}
-	for _, stmt := range mod.Stmts {
+	defs := map[int32]string{}
+	syntax.Walk(mod, func(stmt syntax.Node) bool {
 		if def, ok := stmt.(*syntax.DefStmt); ok {
 			start, end := def.Span()
-			defs[def.Name.Name] = strings.Join(lines[start.Line-1:end.Line], "")
+			// Nested callbacks can share a name. Move only the def to
+			// column one, preserving indentation inside multiline strings.
+			defs[start.Line] = strings.TrimLeft(strings.Join(lines[start.Line-1:end.Line], ""), " \t")
 		}
-	}
+		return true
+	})
 	return defs, nil
 }
 

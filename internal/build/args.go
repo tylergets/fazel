@@ -260,7 +260,7 @@ func (a *commandArgs) add(thread *starlark.Thread, fn *starlark.Builtin, args st
 	callback, _ := mapper.(*starlark.Function)
 	// Ordinary map_each values are evaluated now, so captures don't need
 	// to survive graph serialization. Tree expansion still needs a
-	// reconstructible top-level callback.
+	// reconstructible callback with serializable captures.
 	if callback != nil && !allowClosure && callback.Position().Col != 1 {
 		return nil, fmt.Errorf("map_each requires a top-level function or allow_closure=True")
 	}
