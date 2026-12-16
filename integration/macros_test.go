@@ -25,6 +25,77 @@ func writeWorkspace(t testing.TB, dir string, files map[string]string) {
 	}
 }
 
+// Like rules_android's library outputs, add resource products conditionally.
+// Request them by filename so package indexing must run before analysis.
+func TestImplicitOutputs(t *testing.T) {
+	s := setup(t)
+	files := map[string]string{
+		"MODULE.bazel": `bazel_dep(name="platforms", version="1.1.0")`,
+		"tools/BUILD":  "",
+		"tools/library.bzl": `def _outputs(name, src, metadata, resources, _suffix, formats):
+    if src.package != "app" or type(metadata) != "Label" or type(resources) != "bool" or formats != ["public"]:
+        fail("wrong output attributes")
+    result = {"library": "%{dirname}lib%{basename}." + _suffix}
+    if resources:
+        result["symbols"] = "%{name}_symbols/%{src}-%{formats}-%{metadata}.txt"
+    return result
+
+def _impl(ctx):
+    for output in [ctx.outputs.metadata, ctx.outputs.library, getattr(ctx.outputs, "symbols", None)]:
+        if output:
+            ctx.actions.write(output, output.short_path + "\n")
+
+_attrs = {
+    "src": attr.label(allow_single_file = True),
+    "metadata": attr.output(),
+    "resources": attr.bool(),
+    "formats": attr.string_list(default = ["public"]),
+    "_suffix": attr.string(default = "jar"),
+}
+library = rule(implementation = _impl, attrs = _attrs, outputs = _outputs)
+def _mutate(formats):
+    formats.append("bad")
+    return {}
+mutating = rule(implementation = _impl, attrs = _attrs, outputs = _mutate)
+plain = rule(implementation = _impl, attrs = _attrs, outputs = {"library": "%{dirname}lib%{basename}.jar"})`,
+		"app/src/icon.xml": "<icon/>",
+		"app/BUILD": `load("//tools:library.bzl", "library", "plain")
+library(name = "sub/ui", src = "src/icon.xml", resources = 1, formats = ("public",), metadata = "ui.dat")
+library(name = "base", src = "src/icon.xml", metadata = "base.dat")
+plain(name = "sub/core", metadata = "core.dat")
+genrule(name = "bundle", outs = ["report"], cmd = "cat $(SRCS) > $@",
+    srcs = [":sub/ui_symbols/src/icon-public-ui.dat.txt", ":sub/libui.jar", ":libbase.jar", ":sub/libcore.jar"])`,
+		"bad/BUILD": `load("//tools:library.bzl", "library")
+config_setting(name = "opt", values = {"compilation_mode": "opt"})
+library(name = "bad", resources = select({":opt": True, "//conditions:default": False}))`,
+		"mutate/BUILD": `load("//tools:library.bzl", "mutating")
+mutating(name = "bad", formats = ["public"])`,
+	}
+	p := project{name: "implicit outputs", count: 5}
+	for _, version := range []string{"7.6.0", "9.3.3"} {
+		t.Setenv("USE_BAZEL_VERSION", version)
+		ref, dir, disk := t.TempDir(), t.TempDir(), t.TempDir()
+		writeWorkspace(t, ref, files)
+		writeWorkspace(t, dir, files)
+		const target = "//app:bundle"
+		if version == "7.6.0" {
+			s.bazel(t, ref, append(moduleFlags(), target)...)
+		} else {
+			run(t, ref, os.Getenv("BAZEL_9"), bazel9Args(t.TempDir(), "build", target)...)
+		}
+		want := p.products(t, filepath.Join(ref, "bazel-bin"))
+		s.build(t, dir, disk, target)
+		compareProducts(t, want, p.products(t, filepath.Join(dir, "fazel-bin")))
+		for target, message := range map[string]string{"//bad:bad": "uses a select()", "//mutate:bad": "frozen list"} {
+			cmd := exec.Command(s.binary, "build", "--cache-dir="+disk, target)
+			cmd.Dir = dir
+			if log, err := cmd.CombinedOutput(); err == nil || !strings.Contains(string(log), message) {
+				t.Fatalf("%s: %v: %s", target, err, log)
+			}
+		}
+	}
+}
+
 // The default loader must accept symbolic macros without a version override.
 // Use Bazel 9 as the oracle: its macro defaults refer to the definition
 // package while caller-supplied labels refer to the BUILD package.

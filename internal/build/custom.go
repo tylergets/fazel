@@ -576,7 +576,8 @@ func (p *loader) defineRule(thread *starlark.Thread, _ *starlark.Builtin, args s
 		return starlark.NewBuiltin("analysis_test", p.unsupportedRule), nil
 	}
 	implicit, ok := outputs.(*starlark.Dict)
-	if outputs != nil && !ok || subrules != nil || cfg != nil && cfg != noneTransition && cfg.impl == nil {
+	callback, _ := outputs.(*starlark.Function)
+	if outputs != nil && !ok && callback == nil || subrules != nil || cfg != nil && cfg != noneTransition && cfg.impl == nil {
 		return starlark.NewBuiltin(impl.Name(), p.unsupportedRule), nil
 	}
 	if attrs == nil {
@@ -620,19 +621,12 @@ func (p *loader) defineRule(thread *starlark.Thread, _ *starlark.Builtin, args s
 			}
 		}
 	}
-	var templates [][2]string
-	if implicit != nil {
-		for _, pair := range implicit.Items() {
-			key, validKey := starlark.AsString(pair[0])
-			template, valid := starlark.AsString(pair[1])
-			if !validKey || !valid || strings.Contains(strings.ReplaceAll(template, "%{name}", ""), "%{") {
-				return starlark.NewBuiltin(impl.Name(), p.unsupportedRule), nil
-			}
-			if _, exists, _ := attrs.Get(pair[0]); exists {
-				return nil, fmt.Errorf("implicit output %q conflicts with an attribute", key)
-			}
-			templates = append(templates, [2]string{key, template})
-		}
+	if callback != nil && (callback.HasKwargs() || callback.HasVarargs() || callback.NumKwonlyParams() != 0) {
+		return nil, fmt.Errorf("outputs: expected named attribute parameters")
+	}
+	templates, err := outputTemplates(implicit, attrs)
+	if err != nil {
+		return nil, err
 	}
 	// The common toolchains attribute exposes configured provider targets
 	// on ctx.attr, separate from toolchain types declared by rule().
@@ -704,12 +698,11 @@ func (p *loader) defineRule(thread *starlark.Thread, _ *starlark.Builtin, args s
 				return nil, err
 			}
 		}
-		for _, pair := range templates {
-			key, name := pair[0], strings.ReplaceAll(pair[1], "%{name}", r.name)
-			if err := r.bindAttr(p, &ruleField{name: key, kind: "output"}, starlark.String(name)); err != nil {
+		if callback != nil || len(templates) != 0 {
+			input := outputAttrs{p, r, fields, values}
+			if err := input.declare(thread, callback, attrs, templates); err != nil {
 				return nil, err
 			}
-			delete(c.values, key) // implicit outputs appear only in ctx.outputs
 		}
 		c.values[p.a.metadataAttr()] = emptyTags
 		r.metadata = p.metadataEdge(metadata)
