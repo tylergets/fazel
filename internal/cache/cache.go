@@ -92,6 +92,8 @@ var client = func() *http.Client {
 const (
 	StreamThreshold = 1 << 20
 	maxRecordSize   = 4 << 30
+	// Bound allocations based on an unverified HTTP Content-Length.
+	maxBufferedRecord = 64 << 20
 )
 
 func (s Store) Get(key string) ([]byte, bool) {
@@ -118,7 +120,14 @@ func (s Store) GetOutput(key string, dest *Output) ([]byte, bool) {
 	if resp.ContentLength > maxRecordSize {
 		return nil, false
 	}
-	if resp.ContentLength > StreamThreshold || resp.ContentLength < 0 {
+	// Graphs and other in-memory consumers need the complete payload anyway.
+	// For bounded, known lengths, return the bytes we verify below instead
+	// of reopening and hashing a newly written disk record a second time.
+	limit := int64(maxBufferedRecord)
+	if dest != nil && (dest.Path != "" || dest.Unpack != nil) {
+		limit = StreamThreshold
+	}
+	if resp.ContentLength > limit || resp.ContentLength < 0 {
 		// Stream to a private output while filling the local cache. Neither
 		// the file nor an unpacked tree is published on a bad checksum.
 		if dest != nil && dest.Path != "" {

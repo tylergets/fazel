@@ -1132,8 +1132,8 @@ genrule(
 	ref := t.TempDir()
 	writeWorkspace(t, ref, files)
 	want := s.bazel(t, ref, "//bundle:build")
-	// Both scripts ride in the same analysis graph, large enough for the
-	// streaming HTTP path. Each worker starts without a local cache.
+	// Both scripts ride in the same analysis graph, larger than 1 MiB.
+	// Each worker starts without a local cache.
 	remote := httptest.NewServer(cache.Store{Dir: t.TempDir()}.Handler())
 	defer remote.Close()
 	build := func(dir string) stats {

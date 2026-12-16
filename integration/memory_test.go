@@ -1,8 +1,10 @@
 package integration_test
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
@@ -15,6 +17,55 @@ import (
 
 	"fazel/internal/cache"
 )
+
+// A failed transfer must leave the worker able to retry the same key.
+// Exercise both a known length and a chunked response through a proxy.
+func TestRemoteRecordRecovery(t *testing.T) {
+	want := bytes.Repeat([]byte("large analysis record\n"), 100000)
+	key := cache.Key("graph", "large")
+	seed := cache.Store{Dir: t.TempDir()}
+	seed.Put(key, want)
+	seedHandler := seed.Handler()
+	for _, chunked := range []bool{false, true} {
+		worker := cache.Store{Dir: t.TempDir()}
+		for _, fault := range []string{"truncated", "corrupt", ""} {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				rec := httptest.NewRecorder()
+				seedHandler.ServeHTTP(rec, r)
+				data := rec.Body.Bytes()
+				if chunked {
+					w.(http.Flusher).Flush()
+				} else {
+					w.Header().Set("Content-Length", fmt.Sprint(len(data)))
+				}
+				switch fault {
+				case "corrupt":
+					data[len(data)-1] ^= 1
+				case "truncated":
+					data = data[:len(data)-1]
+				}
+				w.Write(data)
+			}))
+			worker.Remote = server.URL
+			var digest string
+			got, ok := worker.GetOutput(key, &cache.Output{Digest: &digest})
+			server.Close()
+			if fault != "" {
+				if _, err := worker.RecordInfo(key); ok || !os.IsNotExist(err) {
+					t.Fatalf("%s chunked=%v: hit=%v stat=%v", fault, chunked, ok, err)
+				}
+				continue
+			}
+			if !ok || !bytes.Equal(got, want) || digest != cache.Digest(want) {
+				t.Fatalf("retry failed, chunked=%v", chunked)
+			}
+		}
+		worker.Remote = ""
+		if got, ok := worker.Get(key); !ok || !bytes.Equal(got, want) {
+			t.Fatalf("offline recovery failed, chunked=%v", chunked)
+		}
+	}
+}
 
 // The intermediate exceeds the old 64 MiB HTTP limit. A second consumer
 // exercises staging from a remotely restored file on a fresh worker.
