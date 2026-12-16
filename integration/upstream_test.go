@@ -218,7 +218,7 @@ func (p project) buildArgs() []string {
 		// Protobuf's compiler validation uses grep in run_shell.
 		return append([]string{"--jobs=8", "--repository_disable_download", "--shell_executable=" + os.Getenv("EXAMPLES_SHELL")}, p.targets...)
 	}
-	if p.src == ccAPIProject.src || p.src == goGenerator.src || p.src == imageProject.src || p.src == lintProject.src || p.usesVenv() || p.name == jsLayerProject.name || p.metadataBenchmark() {
+	if p.src == ccAPIProject.src || p.src == goGenerator.src || p.src == imageProject.src || p.src == jammyProject.src || p.src == lintProject.src || p.usesVenv() || p.name == jsLayerProject.name || p.metadataBenchmark() {
 		return append([]string{"--jobs=8", "--repository_disable_download"}, p.targets...)
 	}
 	if p.src == conversionProject.src {
@@ -1646,7 +1646,7 @@ func benchmarkProjects(b *testing.B, projects []project, scope string) {
 	pyExec := projects[0].name == pyExecProject.name
 	pyTool := projects[0].name == pyToolProject.name
 	goTool := projects[0].src == goGenerator.src
-	images := projects[0].src == imageProject.src
+	images := projects[0].src == imageProject.src || projects[0].src == jammyProject.src
 	imageIndex := projects[0].name == imageIndexProject.name
 	pyImage := projects[0].name == pyImageProject.name
 	jsLayer := projects[0].name == jsLayerProject.name
@@ -1697,6 +1697,9 @@ func benchmarkProjects(b *testing.B, projects []project, scope string) {
 				editSource, changedProduct, rerun = editJSLayer, "app/layers_app.tar", 2
 				cacheableActions = 60 // 52 package trees, two copies, splitter and five tar actions
 			}
+		case jammyProject.src:
+			editSource, changedProduct, rerun = editJammy, "image_oci_layout.tar", 2
+			cacheableActions = 5 // Bazel writes the empty labels file internally.
 		case imageProject.src:
 			editSource, changedProduct = editImage, "maestro/otel_collector/image_oci_layout.tar"
 			cacheableActions = 8 // the shared labels file is an internal write
@@ -2025,7 +2028,10 @@ func benchmarkProjects(b *testing.B, projects []project, scope string) {
 		title = "OCI image builds with rules_img and Bazel 9"
 		inputs = "Both tools use the [same fixture](../integration/image_test.go), upstream rules_img 0.3.28 and its pinned Linux tool."
 		workspace = "builds two image manifests and their OCI tarballs"
-		if imageIndex {
+		if projects[0].src == jammyProject.src {
+			title = "Ubuntu Jammy certificate layers with Bazel 9"
+			workspace = "extracts a Debian package and builds an OCI image and tarball"
+		} else if imageIndex {
 			title = "Multi-platform OCI index with rules_img and Bazel 9"
 			workspace = "builds an AMD64 and ARM64 image index, OCI tarball and layout"
 		} else if pyImage {

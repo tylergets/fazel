@@ -27,7 +27,7 @@ var pyImageProject = project{"rules_python 2.5.2 + rules_img 0.3.28", imageProje
 }, 21}
 
 var jammyProject = project{"rules_distroless 0.9.4 + rules_img 0.3.28", "JAMMY_SRC", []string{
-	"--repository_disable_download", "//:control", "//:image", "//:tarball",
+	"//:control", "//:image", "//:tarball",
 }, 9}
 
 var hermeticImageProject = project{"CPython 3.15.2 + rules_img 0.3.28", imageProject.src, []string{
@@ -287,10 +287,30 @@ use_repo(apt, "jammy")`,
 load("@rules_img//img:image.bzl", "image_manifest")
 genrule(name="control", srcs=["@jammy//ca-certificates/amd64:control"], outs=["control.tar.zst"], cmd="cp $< $@")
 layer_from_tar(name="certificates", src="@jammy//ca-certificates/amd64:data")
-image_manifest(name="image", layers=[":certificates"])
+image_manifest(name="image", layers=[":certificates"], env_file="runtime.env")
 filegroup(name="tarball", srcs=[":image"], output_group="oci_tarball")`,
+		"runtime.env": "SSL_CERT_DIR=/etc/ssl/certs\n",
 	})
 	t.Setenv(jammyProject.src, dir)
+}
+
+func editJammy(t testing.TB, dir string) {
+	t.Helper()
+	writeWorkspace(t, dir, map[string]string{"runtime.env": "SSL_CERT_DIR=/etc/ssl/certs:/opt/certs\n"})
+}
+
+func BenchmarkJammy(b *testing.B) {
+	jammyWorkspace(b)
+	benchmarkProjects(b, []project{jammyProject}, `- Reproduce with `+"`./scripts/benchmark.sh --jammy 3`"+`. The upstream apt
+  extension reads the Jammy amd64 package index from the 2024-03-01 03:04 UTC
+  Ubuntu snapshot. Nix provides the index, ca-certificates 20211016 and tools
+  offline. Fetching from Ubuntu is outside the timer.
+- Both tools use eight jobs. Tool order alternates. Bazel runs in batch mode
+  with a pre-extracted installation. Checkout and comparison are untimed.
+  Fresh HTTP workers use empty local caches.
+- Changing SSL_CERT_DIR in the image environment must change the OCI tarball
+  and rerun only the manifest and tarball actions.
+`)
 }
 
 func TestJammyCertificates(t *testing.T) {
@@ -299,8 +319,9 @@ func TestJammyCertificates(t *testing.T) {
 	jammyWorkspace(t)
 	p := jammyProject
 	oracle := p.checkout(t)
-	run(t, oracle, os.Getenv("BAZEL_9"), bazel9Args(t.TempDir(), "build", p.targets[1:]...)...)
+	run(t, oracle, os.Getenv("BAZEL_9"), bazel9Args(t.TempDir(), "build", p.targets...)...)
 	want := p.products(t, filepath.Join(oracle, "bazel-bin"))
+	p.targets = p.buildArgs()
 	dir, local, _ := s.checkProjectCaches(t, p, want)
 	// Without facts the extension probes multiple encodings asynchronously.
 	// Only the URL-scoped metadata entry should supply the unpinned index.
