@@ -496,6 +496,8 @@ cut median wall time from 495 ms to 13 ms across ten pairs.
 native filegroups, including package defaults and an explicit empty list.
 It compares the complete JSON with Bazel 7 (`applicable_licenses`) and
 Bazel 9 (`package_metadata`) on cold, shared-disk and fresh HTTP builds.
+With [4,095 licenses](benchmarks/LICENSE_ANALYSIS.md), indexing provider
+depsets cut median cold build time from 2.254 s to 693 ms across 11 pairs.
 
 At `72eea08`, the cold and shared-disk comparisons covered **51 workloads and 6,294
 products per cache state**: 30 Bazel 7 workloads and 21 Bazel 9 workloads.

@@ -40,8 +40,12 @@ def _consume(ctx):
     args = ctx.actions.args().add(ctx.outputs.out).add(dep.label.name)
     args.add(dep[Inspected].kind + ":" + dep[DefaultInfo].files.to_list()[0].basename)
     args.add_all(_raw_files(inputs=dep[Inspected].inputs).inputs)
+    # Equal scalar fields, distinct nested data, and a repeated value.
+    variants = [Inspected(kind=dep[Inspected].kind, inputs=(dep[Files].inputs, tag))
+                for tag in ["public", "private", "public"]]
+    args.add(str([v.inputs[1] for v in depset(variants).to_list()]))
     ctx.actions.run_shell(inputs=dep[Files].inputs, outputs=[ctx.outputs.out], arguments=[args],
-        use_default_shell_env=True, command='echo "$2 $3" > "$1"; cat "$4" >> "$1"')
+        use_default_shell_env=True, command='echo "$2 $3 $5" > "$1"; cat "$4" >> "$1"')
 consume = rule(implementation=_consume, attrs={
     "dep": attr.label(providers=[[Inspected], [Files]], aspects=[inspect]),
     "plain": attr.label(default="//lib:data"),

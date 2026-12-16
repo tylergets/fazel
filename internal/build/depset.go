@@ -5,6 +5,7 @@ import (
 	"slices"
 
 	"go.starlark.net/starlark"
+	"go.starlark.net/starlarkstruct"
 )
 
 // Keep transitive sets as a DAG. A library forwarding its dependencies
@@ -132,6 +133,21 @@ func (s *fileSet) appendNames(names []string) []string {
 	return names
 }
 
+// Starlark providers can contain unhashable lists and nested depset DAGs.
+// Index only direct scalar fields, then compare the full provider on a
+// collision. Equal structs have the same fields in the same sorted order.
+func providerBucket(v *starlarkstruct.Struct) uint32 {
+	var hash uint32
+	for _, field := range v.Entries() {
+		switch field.(type) {
+		case labelValue, *ruleFile, starlark.String, starlark.Bool, starlark.Int, starlark.Float:
+			h, _ := field.Hash()
+			hash = hash*16777619 ^ h
+		}
+	}
+	return hash
+}
+
 func (s *fileSet) flatten() starlark.Tuple {
 	if s.flat != nil {
 		return s.flat
@@ -141,7 +157,8 @@ func (s *fileSet) flatten() starlark.Tuple {
 	}
 	visited := make(map[*fileSet]bool)
 	seen := make(map[string]bool)
-	var linkers *starlark.Set
+	var native *starlark.Set
+	var providers map[uint32][]starlark.Value
 	var visit func(*fileSet)
 	visit = func(node *fileSet) {
 		if visited[node] {
@@ -163,23 +180,29 @@ func (s *fileSet) flatten() starlark.Tuple {
 				name = v.dest + "\x00" + v.file.name
 			case starlark.String:
 				name = string(v)
-			case *ccLinkerInput:
-				// Large native link closures have thousands of distinct
-				// owners. Only compare inputs whose owner hashes collide.
-				if linkers == nil {
-					linkers = starlark.NewSet(0)
+			case *ccLinkerInput, constraintInfo:
+				if native == nil {
+					native = starlark.NewSet(0)
 				}
-				n := linkers.Len()
-				if err := linkers.Insert(v); err != nil || n != linkers.Len() {
+				n := native.Len()
+				if err := native.Insert(v); err != nil || n != native.Len() {
 					s.flat = append(s.flat, item)
 				}
 				continue
 			default:
-				// Provider instances may contain unhashable depsets.
-				if !slices.ContainsFunc(s.flat, func(prev starlark.Value) bool {
+				if providers == nil {
+					providers = make(map[uint32][]starlark.Value)
+				}
+				var key uint32
+				if info, ok := item.(*starlarkstruct.Struct); ok {
+					key = providerBucket(info)
+				}
+				bucket := providers[key]
+				if !slices.ContainsFunc(bucket, func(prev starlark.Value) bool {
 					equal, _ := starlark.Equal(prev, item)
 					return equal
 				}) {
+					providers[key] = append(bucket, item)
 					s.flat = append(s.flat, item)
 				}
 				continue
