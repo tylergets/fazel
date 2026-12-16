@@ -15,6 +15,7 @@ java_import(name = "junit4", jars = ["junit.jar", "hamcrest-core.jar"])
 java_import(name = "truth", jars = ["truth.jar", "truth-java8-extension.jar", "asm.jar"])
 java_import(name = "auto_value_api", jars = ["auto-value-annotations.jar"])
 java_import(name = "auto_value_lib", jars = ["auto-value.jar"])
+java_import(name = "compile_testing", jars = ["compile-testing.jar", "auto-common.jar"])
 
 java_plugin(
     name = "auto_value_plugin",

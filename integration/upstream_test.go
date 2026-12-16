@@ -171,6 +171,9 @@ func (p project) actions() int {
 		return p.count - 51 // protoc generates a Python module and stub together
 	}
 	if p.src == starlarkProject.src {
+		if p.name == javaResources.name {
+			return 80
+		}
 		return 76 // 23 Java actions, 29 native objects, ijar and 23 interface JARs
 	}
 	if p.src == javaProject.src {
@@ -187,6 +190,9 @@ func (p project) usesVenv() bool {
 }
 
 func (p project) buildArgs() []string {
+	if p.name == javaResources.name {
+		return append([]string{"--jobs=8"}, p.targets...)
+	}
 	if p.src == "EXAMPLES_SRC" || p.name == runtimeProject.name || p.src == transitionsProject.src {
 		return append([]string{"--shell_executable=" + os.Getenv("EXAMPLES_SHELL")}, p.targets...)
 	}
@@ -1660,6 +1666,11 @@ func benchmarkProjects(b *testing.B, projects []project, scope string) {
 	strategy := "local"
 	if len(projects) == 1 {
 		switch projects[0].src {
+		case starlarkProject.src:
+			if projects[0].name == javaResources.name {
+				editSource, changedProduct, rerun = editJavaResource, processorJar, 1
+				cacheableActions = 81 // Bazel builds platformclasspath in both configurations.
+			}
 		case "MODULE_LICENSE_SRC":
 			editSource, changedProduct, rerun = editLicense, "manifest.json", 2
 			cacheableActions = 1 // Bazel writes the JSON internally.
@@ -1789,8 +1800,10 @@ func benchmarkProjects(b *testing.B, projects []project, scope string) {
 					buildTier{name: "Original toolchain"})
 			}
 		case starlarkProject.src:
-			tiers = append(tiers, buildTier{name: "JUnit implementation edit", edit: editJUnit, rerun: 1},
-				buildTier{name: "Processor edit", edit: editJavaProcessor, rerun: 5, changed: true})
+			if projects[0].name == starlarkProject.name {
+				tiers = append(tiers, buildTier{name: "JUnit implementation edit", edit: editJUnit, rerun: 1},
+					buildTier{name: "Processor edit", edit: editJavaProcessor, rerun: 5, changed: true})
+			}
 		case protoProject.src:
 			tiers = append(tiers, buildTier{name: "GLPK schema edit", edit: editProto, rerun: 13, changed: true})
 		case glopProject.src:
@@ -1975,6 +1988,9 @@ func benchmarkProjects(b *testing.B, projects []project, scope string) {
 			title = "Starlark compilation and archive linking with rules_cc 0.0.14"
 		}
 		workspace = "builds the upstream " + projects[0].targets[0] + " target"
+	} else if projects[0].name == javaResources.name {
+		title = "Java test resources with rules_java and Bazel 7"
+		workspace = "builds Bazel's Starlark annotation processor test"
 	} else if licenses {
 		title = "License reports with rules_license and Bazel 9"
 		inputs = "Both tools use the [same graph](../integration/providers_test.go) and unmodified rules_license 1.0.0."

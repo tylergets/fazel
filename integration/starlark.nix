@@ -28,6 +28,7 @@ in pkgs.runCommand "bazel-starlark-java-7.6.0" {} ''
   cp ${./starlark-third-party.BUILD} third_party/BUILD
   ${pkgs.lib.concatMapStringsSep "\n" jar [
     "com.google.auto.value:auto-value" "com.google.auto.value:auto-value-annotations"
+    "com.google.testing.compile:compile-testing" "com.google.auto:auto-common"
     "com.google.guava:guava" "com.google.guava:guava-testlib" "com.google.guava:failureaccess"
     "com.google.code.findbugs:jsr305" "com.google.errorprone:error_prone_annotations"
     "com.google.j2objc:j2objc-annotations" "org.checkerframework:checker-qual"

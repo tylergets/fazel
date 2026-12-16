@@ -5,13 +5,14 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 )
 
 func BenchmarkStarlark(b *testing.B) {
 	benchmarkProjects(b, []project{starlarkProject}, `- Build the interpreter and four test targets from Bazel 7.6.0. Nix copies
   the original Java packages and BUILD files, provides a root module and
-  binds 17 JARs from Bazel's maven_install.json using java_import.
+  binds the required JARs from Bazel's maven_install.json using java_import.
   Both tools use Bazel's default interface JARs, Turbine for source
   dependencies, JavaBuilder 13.8 and the pinned OpenJDK 21.
 - The 124 products include 29 native objects, the upstream ijar executable,
@@ -23,6 +24,61 @@ func BenchmarkStarlark(b *testing.B) {
   leaves its interface and all 124 outputs unchanged (75 Fazel cache hits).
   Changing a diagnostic in StarlarkMethodProcessor reruns its compiler and
   four consumers (71 hits). Both tools run processors from full JARs.
+`)
+}
+
+const processorPackage = "src/test/java/net/starlark/java/annot/processor"
+const processorJar = processorPackage + "/StarlarkMethodProcessorTest.jar"
+
+var javaResources = project{"StarlarkMethodProcessorTest", starlarkProject.src, []string{
+	"//" + processorPackage + ":StarlarkMethodProcessorTest",
+}, 115}
+
+func editJavaResource(t testing.TB, dir string) {
+	t.Helper()
+	editArchiveSource(t, filepath.Join(dir, processorPackage, "testsources/GoldenCase.java"),
+		"various proper uses", "valid uses")
+}
+
+// The test compiles Java sources loaded from its own JAR, including cases
+// which must fail with specific annotation processor diagnostics.
+func TestJavaResources(t *testing.T) {
+	s := setup(t)
+	p := javaResources
+	ref, root := p.checkout(t), t.TempDir()
+	args := bazelArgs(root, true, p.bazelTargets()...)
+	args[slices.Index(args, "build")] = "test"
+	run(t, ref, "bazel", append(args, "--test_strategy=standalone", "--test_output=errors")...)
+	want := p.products(t, filepath.Join(ref, "bazel-bin"))
+	dir, local, _ := s.checkProjectCaches(t, p, want)
+	got := run(t, dir, s.binary, append([]string{"test", "--cache-dir=" + local}, p.targets...)...)
+	if !bytes.Contains(got, []byte("OK (30 tests)")) {
+		t.Fatalf("annotation processor tests: %s", got)
+	}
+	editJavaResource(t, ref)
+	editJavaResource(t, dir)
+	run(t, ref, "bazel", bazelArgs(root, true, p.bazelTargets()...)...)
+	edited := p.products(t, filepath.Join(ref, "bazel-bin"))
+	if want[processorJar] == edited[processorJar] {
+		t.Fatal("editing a bundled Java source did not change the test JAR")
+	}
+	st := s.build(t, dir, local, p.targets...)
+	if !st.Hit || st.Executed != 1 || st.Restored != p.actions()-1 {
+		t.Fatalf("expected only singlejar to rerun: %+v", st)
+	}
+	compareProducts(t, edited, p.products(t, filepath.Join(dir, "fazel-bin")))
+	t.Logf("30 JUnit tests passed; %d products matched after resource edit: %+v", len(edited), st)
+}
+
+func BenchmarkJavaResources(b *testing.B) {
+	benchmarkProjects(b, []project{javaResources}, `- Reproduce with `+"`./scripts/benchmark.sh --java-resources 3`"+`.
+  Both tools build the original StarlarkMethodProcessorTest target from
+  Bazel 7.6.0 with rules_java 7.11.1, Java Tools 13.8 and OpenJDK 21.
+- The 115 products include the exec-configured ijar and singlejar tools,
+  their C++ objects, the compiled class JAR and the test JAR containing
+  31 Java source resources. Test execution is outside the timer.
+- A comment edit in GoldenCase.java changes only the resource JAR.
+  Fazel runs singlejar and restores the other 79 actions.
 `)
 }
 
@@ -67,7 +123,7 @@ func BenchmarkJavaFootprint(b *testing.B) {
 	})
 }
 
-var javaToolProject = project{"Java generator", javaProject.src, []string{"//:second"}, 9}
+var javaToolProject = project{"Java generator", javaProject.src, []string{"//:second"}, 47}
 
 // Force a new consumer to execute with a restored launcher and JAR.
 func TestJavaTool(t *testing.T) {
@@ -77,13 +133,26 @@ func TestJavaTool(t *testing.T) {
 		dir := t.TempDir()
 		writeWorkspace(t, dir, map[string]string{
 			"MODULE.bazel": `bazel_dep(name = "rules_java", version = "7.11.1")`,
-			"BUILD": `load("@rules_java//java:defs.bzl", "java_binary")
-java_binary(name = "Generate", srcs = ["java/example/Generate.java"])
+			"BUILD": `load("@rules_java//java:defs.bzl", "java_binary", "java_library")
+genrule(name = "template", outs = ["templates/example/prefix.txt"], cmd = "printf 'generated:' > $@")
+java_library(name = "assets", resources = [":template"], resource_strip_prefix = "templates")
+java_binary(name = "Generate", srcs = ["java/example/Generate.java"],
+    resources = ["src/main/resources/example/suffix.txt", "java/example/format.txt"],
+    runtime_deps = [":assets"])
 [genrule(name = n, tools = [":Generate"], outs = [n + ".txt"],
     cmd = "$(location :Generate) $@ > $@") for n in ["first", "second"]]`,
+			"java/example/format.txt":               "%s%s%s",
+			"src/main/resources/example/suffix.txt": "!\n",
 			"java/example/Generate.java": `package example;
 public class Generate {
-    public static void main(String[] args) { System.out.println(args[0]); }
+    private static String read(String name) throws Exception {
+        try (var input = Generate.class.getResourceAsStream(name)) {
+            return new String(input.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+        }
+    }
+    public static void main(String[] args) throws Exception {
+        System.out.printf(read("format.txt"), read("prefix.txt"), args[0], read("suffix.txt"));
+    }
 }`,
 		})
 		return dir
@@ -93,7 +162,7 @@ public class Generate {
 	want := p.products(t, filepath.Join(ref, "bazel-bin"))
 	dir, cache := checkout(), t.TempDir()
 	s.build(t, checkout(), cache, "//:first")
-	if st := s.build(t, dir, cache, p.targets...); st.Restored != 4 || st.Executed != 1 {
+	if st := s.build(t, dir, cache, p.targets...); st.Restored != 40 || st.Executed != 1 {
 		t.Fatalf("expected only the second consumer to execute: %+v", st)
 	}
 	compareProducts(t, want, p.products(t, filepath.Join(dir, "fazel-bin")))

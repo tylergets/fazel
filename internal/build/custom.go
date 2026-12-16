@@ -116,16 +116,20 @@ func (labelValue) Freeze()                 {}
 func (labelValue) Truth() starlark.Bool    { return true }
 func (v labelValue) Hash() (uint32, error) { return starlark.String(v.String()).Hash() }
 func (v labelValue) Cmp(other starlark.Value, _ int) (int, error) {
-	w := other.(labelValue)
+	return compareLabels(v.label, other.(labelValue).label), nil
+}
+
+func compareLabels(v, w label) int {
 	if v.pkg == w.pkg {
-		return strings.Compare(v.name, w.name), nil
+		return strings.Compare(v.name, w.name)
 	}
 	// Compare package identifiers before target names. Sorting rendered
 	// labels would put //foo/sub:x before //foo:y and mix in external/.
 	vr, vp := splitRepository(v.pkg)
 	wr, wp := splitRepository(w.pkg)
-	return cmp.Or(strings.Compare(vr, wr), strings.Compare(vp, wp)), nil
+	return cmp.Or(strings.Compare(vr, wr), strings.Compare(vp, wp))
 }
+
 func (labelValue) AttrNames() []string {
 	return []string{"name", "package", "relative", "repo_name", "same_package_label", "workspace_name", "workspace_root"}
 }
@@ -1404,10 +1408,7 @@ func (a *analyzer) configureContext(thread *starlark.Thread, l label, r *rule, c
 				}
 				if in.sortLabels && len(deps)-start > 1 {
 					slices.SortFunc(deps[start:], func(x, y starlark.Value) int {
-						left, right := x.(*dependency), y.(*dependency)
-						lr, lp := splitRepository(left.pkg)
-						rr, rp := splitRepository(right.pkg)
-						return cmp.Or(strings.Compare(lr, rr), strings.Compare(lp, rp), strings.Compare(left.name, right.name))
+						return compareLabels(x.(*dependency).label, y.(*dependency).label)
 					})
 				}
 				if byKey != nil && len(deps) > start && !isDict {

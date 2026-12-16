@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path"
+	"slices"
 	"strings"
 )
 
@@ -26,6 +27,8 @@ type javaToolchain struct {
 type javaAttrs struct {
 	deps, runtime, opts, flags, exports stringList
 	plugins, exportedPlugins            stringList
+	resources                           labelList
+	strip                               *string
 	processor, testClass                string
 	runner, neverlink                   bool
 }
@@ -199,22 +202,156 @@ func javaMain(l label, srcs []string) (string, error) {
 			break
 		}
 	}
-	parts := strings.Split(name, "/")
-	for i, part := range parts[:len(parts)-1] {
-		switch part {
-		case "java", "javatests", "src", "testsrc":
-			if part == "src" && i+3 < len(parts) && (parts[i+1] == "main" || parts[i+1] == "test") && parts[i+2] == "java" {
-				i += 2
-			}
-			return strings.Join(parts[i+1:], "."), nil
-		}
+	if rel, ok := javaSourcePath(strings.Split(name, "/")); ok {
+		return strings.ReplaceAll(rel, "/", "."), nil
 	}
 	return "", fmt.Errorf("main_class was not provided and cannot be inferred from %s", name)
 }
 
-// Bazel's Java Tools package builds ijar from C++ in the exec configuration.
-// Defer it until a compiler actually needs an import. Runtime-only imports and
-// annotation processors use full JARs and need no interface extraction.
+// Bazel's JavaUtil uses the same source roots for main classes and
+// resources. A nested src/java directory can itself start a package.
+func javaSourcePath(parts []string) (string, bool) {
+	for i, part := range parts[:len(parts)-1] {
+		switch part {
+		case "java", "javatests", "src", "testsrc":
+		default:
+			continue
+		}
+		root := i
+		if i == 0 || part == "src" {
+			for j := i + 1; j+1 < len(parts); j++ {
+				if parts[j] != "src" && !(part == "src" && (parts[j] == "java" || parts[j] == "javatests")) {
+					continue
+				}
+				switch parts[j+1] {
+				case "com", "net", "org":
+					root = j
+				default:
+					if parts[j] == "src" {
+						i = j
+					}
+				}
+				break
+			}
+		}
+		if parts[i] == "src" && i+3 < len(parts) && (parts[i+1] == "main" || parts[i+1] == "test") &&
+			(parts[i+2] == "java" || parts[i+2] == "resources") {
+			root = i + 2
+		}
+		return strings.Join(parts[root+1:], "/"), true
+	}
+	return "", false
+}
+
+func javaResourcePath(name string, strip *string) (string, error) {
+	if strip != nil {
+		if prefix := path.Clean(*strip); prefix != "." {
+			rel, ok := strings.CutPrefix(name, prefix+"/")
+			if !ok {
+				return "", fmt.Errorf("resource_strip_prefix: Resource file '%s' is not under the specified prefix to strip", name)
+			}
+			return rel, nil
+		}
+		return name, nil
+	}
+	parts := strings.Split(name, "/")
+	for i := 0; i+3 < len(parts); i++ {
+		if parts[i] == "src" && parts[i+2] == "resources" {
+			return strings.Join(parts[i+3:], "/"), nil
+		}
+	}
+	if rel, ok := javaSourcePath(parts); ok {
+		return rel, nil
+	}
+	return name, nil
+}
+
+// Java Tools builds ijar and singlejar from C++ in the exec configuration.
+// Materialize the deferred native link only when a Java action needs it.
+func (a *analyzer) javaTool(name string) (string, error) {
+	exec, err := a.execution()
+	if err != nil {
+		return "", err
+	}
+	const pkg = "external/" + javaTools
+	tool, err := exec.resolve(label{pkg, name}, pkg)
+	if err != nil {
+		return "", err
+	}
+	if len(tool.programs) != 1 {
+		return "", fmt.Errorf("expected an executable %s", name)
+	}
+	exec.materializeFiles(tool.programs)
+	return tool.programs[0], nil
+}
+
+type javaResource struct{ file, entry string }
+
+func (a *analyzer) javaResources(l label, j *javaAttrs) ([]javaResource, error) {
+	if len(j.resources) == 0 {
+		return nil, nil
+	}
+	// resources is order-independent by label, but each filegroup keeps
+	// its own order. The last resource at a given JAR path wins in place.
+	labels := make([]label, len(j.resources))
+	for i, text := range j.resources {
+		dep, err := a.parseLabel(l.pkg, text)
+		if err != nil {
+			return nil, err
+		}
+		labels[i] = dep
+	}
+	slices.SortFunc(labels, compareLabels)
+	repo, _ := splitRepository(l.pkg)
+	var resources []javaResource
+	indices := make(map[string]int)
+	for _, dep := range labels {
+		t, err := a.resolve(dep, l.pkg)
+		if err != nil {
+			return nil, err
+		}
+		for _, file := range a.materialize(t) {
+			name, _ := relativeFile(file, a.binPrefix())
+			if owner, rel := splitRepository(name); owner == repo {
+				name = rel
+			}
+			entry, err := javaResourcePath(name, j.strip)
+			if err != nil {
+				return nil, err
+			}
+			if i, ok := indices[entry]; ok {
+				resources[i].file = file
+			} else {
+				indices[entry] = len(resources)
+				resources = append(resources, javaResource{file, entry})
+			}
+		}
+	}
+	return resources, nil
+}
+
+func (a *analyzer) javaResourceJar(resources []javaResource, classes, jar string) error {
+	tool, err := a.javaTool("singlejar_cc_bin")
+	if err != nil {
+		return err
+	}
+	inputs := []string{classes, tool}
+	args := []string{tool, "--normalize", "--dont_change_compression", "--exclude_build_data",
+		"--output", jar, "--sources", classes, "--resources"}
+	for _, resource := range resources {
+		inputs = append(inputs, resource.file)
+		arg := resource.file
+		if arg != resource.entry {
+			arg += ":" + resource.entry
+		}
+		args = append(args, arg)
+	}
+	a.graph.Actions = append(a.graph.Actions, action{Inputs: inputs, Outputs: []string{jar}, Args: args})
+	return nil
+}
+
+// Runtime-only imports and annotation processors use full JARs and need
+// no interface extraction.
 func (a *analyzer) javaHeader(dep *javaInfo) error {
 	if dep.header != nil {
 		a.graph.Actions = append(a.graph.Actions, *dep.header)
@@ -223,19 +360,10 @@ func (a *analyzer) javaHeader(dep *javaInfo) error {
 	if dep.importOwner.name == "" || dep.hjar != "" {
 		return nil
 	}
-	exec, err := a.execution()
+	ijar, err := a.javaTool("ijar_cc_binary")
 	if err != nil {
 		return err
 	}
-	const pkg = "external/" + javaTools
-	tool, err := exec.resolve(label{pkg, "ijar_cc_binary"}, pkg)
-	if err != nil {
-		return err
-	}
-	if len(tool.programs) != 1 {
-		return fmt.Errorf("expected an executable ijar_cc_binary")
-	}
-	ijar := tool.programs[0]
 	owner := dep.importOwner
 	rel, _ := relativeFile(dep.jar, a.binPrefix())
 	rel = strings.TrimPrefix(shortPath(rel), "../")
@@ -244,8 +372,6 @@ func (a *analyzer) javaHeader(dep *javaInfo) error {
 	if repo, sub := splitRepository(owner.pkg); repo != "" {
 		stamp = "@" + repo + "//" + sub + ":" + owner.name
 	}
-	// The native ijar link is deferred. Emit its producers before this
-	// eager interface extraction, just once across all imported JARs.
 	inputs := []string{dep.jar, ijar}
 	a.materializeFiles(inputs)
 	a.graph.Actions = append(a.graph.Actions, action{
@@ -290,7 +416,7 @@ func (a *analyzer) compileJava(l label, r *rule, srcs, runtime []string) (target
 		}
 		return target{files: srcs, java: info, runfiles: runtime}, nil
 	}
-	if len(srcs) == 0 {
+	if len(srcs) == 0 && len(r.java.resources) == 0 {
 		if r.kind == "java_library" || r.kind == "java_plugin" {
 			return target{java: info, runfiles: runtime}, nil
 		}
@@ -347,13 +473,24 @@ func (a *analyzer) compileJava(l label, r *rule, srcs, runtime []string) (target
 	}
 	base := a.binPrefix() + path.Join(l.pkg, name)
 	jar := base + ".jar"
-	sources := append([]string{"--sources"}, srcs...)
+	classes := jar
+	resources, err := a.javaResources(l, r.java)
+	if err != nil {
+		return target{}, err
+	}
+	if len(resources) > 0 {
+		classes = base + "-class.jar"
+	}
+	var sources []string
+	if len(srcs) > 0 {
+		sources = append([]string{"--sources"}, srcs...)
+	}
 	sources = append(sources, "--javacopts", "-source", "17", "-target", "17")
 	sources = append(sources, tc.javac...)
 	sources = append(sources, r.java.opts...)
 	sources = append(sources, "--", "--target_label", l.String())
 	inputs := append([]string{tc.boot}, srcs...)
-	outputs := []string{jar, base + "-native-header.jar", jar + "_manifest_proto", base + ".jdeps"}
+	outputs := []string{classes, base + "-native-header.jar", jar + "_manifest_proto"}
 	jvm := []string{tc.home + "/bin/java"}
 	if len(srcs) <= 64 {
 		jvm = append(jvm, javaStartup)
@@ -361,8 +498,12 @@ func (a *analyzer) compileJava(l label, r *rule, srcs, runtime []string) (target
 	jvm = append(jvm, tc.jvm...)
 	args := append(jvm[:len(jvm):len(jvm)], "-jar", tc.tools+"/JavaBuilder_deploy.jar")
 	args = append(args,
-		"--output", jar, "--native_header_output", outputs[1], "--output_manifest_proto", outputs[2],
-		"--compress_jar", "--output_deps_proto", outputs[3], "--bootclasspath", tc.boot, "--system", tc.home)
+		"--output", classes, "--native_header_output", outputs[1], "--output_manifest_proto", outputs[2], "--compress_jar")
+	if len(srcs) > 0 {
+		outputs = append(outputs, base+".jdeps")
+		args = append(args, "--output_deps_proto", outputs[3])
+	}
+	args = append(args, "--bootclasspath", tc.boot, "--system", tc.home)
 	var processorInputs []string
 	if len(plugins) != 0 {
 		var processors, jars []string
@@ -391,14 +532,25 @@ func (a *analyzer) compileJava(l label, r *rule, srcs, runtime []string) (target
 	if len(classpath) > 0 {
 		args = append(append(args, "--classpath"), classpath...)
 	}
-	args = append(args, "--reduce_classpath_mode", "JAVABUILDER_REDUCED")
+	if len(srcs) > 0 {
+		args = append(args, "--reduce_classpath_mode", "JAVABUILDER_REDUCED")
+	}
 	if len(manifests) > 0 {
 		args = append(append(args, "--deps_artifacts"), manifests...)
 	}
 	full := append(inputs[:len(inputs):len(inputs)], classpath...)
 	full = append(full, manifests...)
 	a.graph.Actions = append(a.graph.Actions, action{Inputs: unique(append(full, processorInputs...)), Outputs: outputs, Args: args})
+	if classes != jar {
+		if err := a.javaResourceJar(resources, classes, jar); err != nil {
+			return target{}, err
+		}
+	}
 	if r.kind == "java_library" || r.kind == "java_plugin" {
+		if len(srcs) == 0 {
+			info.jar = jar
+			return target{files: []string{jar}, java: info, runfiles: runtime}, nil
+		}
 		info.jar, info.hjar, info.jdeps = jar, base+"-hjar.jar", base+"-hjar.jdeps"
 		header := append(jvm, "-Dturbine.ctSymPath="+tc.home+"/lib/ct.sym", "-jar", tc.tools+"/turbine_direct_binary_deploy.jar",
 			"--output", info.hjar, "--output_deps", info.jdeps, "--bootclasspath", tc.boot)

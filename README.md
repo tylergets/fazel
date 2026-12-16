@@ -593,9 +593,14 @@ chmod u+w "$demo/java"
 The [Starlark interpreter](https://github.com/bazelbuild/bazel/tree/7.6.0/src/main/java/net/starlark/java)
 builds 124 Java sources from Bazel 7.6.0, including its own
 `StarlarkMethodProcessor`. [Nix](integration/starlark.nix) copies the original
-packages, supplies a root module and binds 17 JARs from Bazel’s Maven lockfile
+packages, supplies a root module and binds 19 JARs from Bazel’s Maven lockfile
 with `java_import`. AutoValue generates the implementation of `FileOptions`.
 The four test targets run 608 JUnit cases and the interpreter’s `.star` suite.
+
+The separate `StarlarkMethodProcessorTest` target runs 30 JUnit cases
+against Java source files bundled as resources. Fazel builds `singlejar`
+from the Java Tools 13.8 C++ sources and merges the resources into the
+compiled class JAR. Editing one resource reruns only `singlejar`.
 
 ```sh
 cp -R "$MODULE_STARLARK_SRC" "$demo/starlark"
@@ -605,6 +610,8 @@ chmod u+w "$demo/starlark"
   //src/test/java/net/starlark/java/syntax:SyntaxTests \
   //src/test/java/net/starlark/java/eval:EvalTests \
   //src/test/java/net/starlark/java/eval:ScriptTest)
+(cd "$demo/starlark" && "$fazel" test \
+  //src/test/java/net/starlark/java/annot/processor:StarlarkMethodProcessorTest)
 ```
 
 The [OR-Tools protobuf workload](integration/proto.nix) builds all 48
@@ -1190,7 +1197,7 @@ With this file in `docs/BUILD`, `fazel build //docs:manual` writes
 | `declare_directory` alongside files and other trees in one action, tree members linking relatively to declared regular generated inputs, `declare_symlink` with an absolute or relative in-tree `target_path`, `symlink(target_file=…)` for files | Other tree links and arbitrary relative links outside the output tree |
 | Linux `rules_go` 0.65.0 `go_library`, `go_binary` and embedded `go_test`, Go generators as exec tools and cgo with local GCC and `cc_library` dependencies | Mandatory LLVM toolchains and general cgo support |
 | Native `py_binary`, `py_library` and `py_test` with local Python 3, Bazel 7's launcher, the `rules_python` 0.25.0 `py_binary` macro and `rules_python` 2.5.2 libraries and executables with runtime environment or pinned `interpreter_path` toolchains | Arbitrary Python runtimes, zip launchers and full `rules_python` support |
-| Bzlmod `rules_java` 7.11.1 binaries, libraries and tests with `.java` sources, `deps`, `runtime_deps`, `exports`, `javacopts`, `jvm_flags`, JUnit or a test main, and Java binaries as genrule tools | Other Java toolchains, resources and deploy JARs |
+| Bzlmod `rules_java` 7.11.1 binaries, libraries and tests with `.java` sources, `resources`, `resource_strip_prefix`, `deps`, `runtime_deps`, `exports`, `javacopts`, `jvm_flags`, JUnit or a test main, and Java binaries as genrule tools | Other Java toolchains, `classpath_resources` and deploy JARs |
 | `java_import` with upstream `ijar` for compilation and full runtime JARs, `java_plugin` with a processor class, `plugins` and `exported_plugins` | `generates_api` processors and full Starlark `JavaInfo` APIs |
 | `cc_library`, `cc_binary`, `cc_test` with Nix GCC; `include_prefix`, `strip_include_prefix`, `copts`, `--cxxopt`, `-c fastbuild`, `-c opt`, `-c dbg` | Custom C++ toolchains and full C++ rule attributes |
 | Package and target `features` and repeatable `--features` for `default_compile_flags`, `default_link_libs`, `no_copts_tokenization`, `random_seed`, `supports_start_end_lib` and `treat_warnings_as_errors`, including `alwayslink` archives | Arbitrary toolchain feature graphs |
@@ -1660,6 +1667,7 @@ nix develop -c go test -count=1 -v ./...          # Run tests with verbose outpu
 ./scripts/benchmark.sh --logging 3                # glog and gflags only
 ./scripts/benchmark.sh --sqlite 3                 # SQLite shell and libraries from the registry
 ./scripts/benchmark.sh --java 3                   # Java tutorial, toolchain and launcher
+./scripts/benchmark.sh --java-resources 3         # Upstream processor test and singlejar resource edits
 ./scripts/benchmark.sh --starlark 3               # Bazel interpreter, JUnit and processor edits
 ./scripts/benchmark.sh --proto 3                  # OR-Tools descriptors, C++ and GLPK schema edit
 ./scripts/benchmark.sh --descriptors 3            # Protobuf 36.2 Starlark rules and official protoc

@@ -897,7 +897,7 @@ func (p *loader) declare(thread *starlark.Thread, fn *starlark.Builtin, args sta
 func (p *loader) unpackNative(r *rule, kwargs []starlark.Tuple) error {
 	kind := r.kind
 	var bash, bat, size, timeout, deprecation string
-	var testonly, bindir, linkshared, neverlink, properties starlark.Value
+	var testonly, bindir, linkshared, neverlink, properties, resourcePrefix starlark.Value
 	var useTargetPlatform bool
 	var features stringList
 	params := []any{"name", &r.name}
@@ -964,6 +964,7 @@ func (p *loader) unpackNative(r *rule, kwargs []starlark.Tuple) error {
 			params = append(params, "jars", &r.srcs, "srcjar?", &srcjar, "neverlink?", &neverlink)
 		} else {
 			params = append(params, "javacopts?", &j.opts, "plugins?", &j.plugins)
+			params = append(params, "resources?", &j.resources, "resource_strip_prefix?", &resourcePrefix)
 		}
 		switch r.kind {
 		case "java_test", "java_binary":
@@ -1048,6 +1049,13 @@ func (p *loader) unpackNative(r *rule, kwargs []starlark.Tuple) error {
 	}
 	if neverlink != nil {
 		r.java.neverlink = bool(neverlink.Truth())
+	}
+	if resourcePrefix != nil {
+		prefix, ok := starlark.AsString(resourcePrefix)
+		if !ok {
+			return fmt.Errorf("resource_strip_prefix: expected string, got %s", resourcePrefix.Type())
+		}
+		r.java.strip = &prefix
 	}
 	if r.visibility == nil {
 		r.visibility = p.visibility
