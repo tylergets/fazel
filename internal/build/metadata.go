@@ -26,6 +26,13 @@ type metadataEdge struct {
 	files     []*fileSet
 }
 
+func (p *loader) metadataEdge(labels labelList) *metadataEdge {
+	if len(labels) == 0 {
+		return nil
+	}
+	return &metadataEdge{a: p.a, pkg: p.pkg, name: p.a.metadataAttr(), labels: labels}
+}
+
 func (m *metadataEdge) resolve() error {
 	if m.targets != nil {
 		return nil

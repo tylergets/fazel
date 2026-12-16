@@ -86,6 +86,7 @@ type rule struct {
 	java                                             *javaAttrs
 	proto                                            *protoAttrs
 	custom                                           *customRule
+	metadata                                         *metadataEdge
 	platform                                         *platformAttrs
 	flag                                             *featureFlag
 	labelDefault                                     *labelText
@@ -868,6 +869,7 @@ func (p *loader) declare(thread *starlark.Thread, fn *starlark.Builtin, args sta
 				// the remaining attributes when the target is requested.
 				pending := kwargs
 				r.pendingSelect = &pending
+				r.metadata = p.metadataEdge(p.metadata)
 				return p.indexRule(r, kwargs)
 			}
 			if errors.Is(err, errNoMatch) || errors.Is(err, errFeatureFlag) {
@@ -1003,9 +1005,12 @@ func (p *loader) unpackNative(r *rule, kwargs []starlark.Tuple) error {
 	params = append(params, "visibility??", (*labelList)(&r.visibility), "tags??", &r.tags, "data??", (*labelList)(&r.data), "testonly??", &testonly, "features??", &features)
 	params = append(params, "exec_properties?", &properties, "deprecation?", &deprecation)
 	params = append(params, "target_compatible_with?", (*labelList)(&r.targetConstraints))
+	metadata := p.metadata
+	params = append(params, "applicable_licenses??", &metadata, "package_metadata??", &metadata)
 	if err := starlark.UnpackArgs(kind, nil, omitNone(kwargs), params...); err != nil {
 		return err
 	}
+	r.metadata = p.metadataEdge(metadata)
 	if useTargetPlatform {
 		if len(r.execConstraints)+len(r.targetConstraints) > 0 {
 			return fmt.Errorf("%s: use_target_platform_constraints conflicts with explicit constraints", r.name)

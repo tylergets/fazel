@@ -491,9 +491,15 @@ When alternating fresh checkouts with different Ruff flags in `lint.bzl`,
 [caching both analysis graphs](benchmarks/LINT_BENCHMARKS.md#switching-worktrees-with-different-lint-rules)
 cut median wall time from 495 ms to 13 ms across ten pairs.
 
-The cold and shared-disk comparisons cover **51 workloads and 6,294
+`TestLicenseReport` uses `rules_license` 1.0.0's `licenses_used` macro and
+`gather_licenses_info` aspect. The report covers 31 licenses shared across
+native filegroups, including package defaults and an explicit empty list.
+It compares the complete JSON with Bazel 7 (`applicable_licenses`) and
+Bazel 9 (`package_metadata`) on cold, shared-disk and fresh HTTP builds.
+
+At `72eea08`, the cold and shared-disk comparisons covered **51 workloads and 6,294
 products per cache state**: 30 Bazel 7 workloads and 21 Bazel 9 workloads.
-At `72eea08`, the cold builds ran 2,408 actions. The shared-disk builds
+The cold builds ran 2,408 actions. The shared-disk builds
 restored 2,402 and reran only the six copies Skylib marks `no-cache`.
 This counts `TestUpstream` and the tests using `checkProjectCaches`, including
 both multi-platform OCI indexes and the OpenTelemetry exporter. It excludes

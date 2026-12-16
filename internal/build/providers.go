@@ -314,6 +314,8 @@ func (a *analyzer) aspectRule(l label, r *rule, scope aspectScope, kind string, 
 		file, executable = r.custom.file, r.custom.executable
 	} else {
 		attrs["tags"] = r.tagList()
+		meta := a.metadataAttr()
+		attrs[meta], files[meta] = emptyTags, nil
 		inputs := map[string]stringList{"srcs": r.srcs, "data": r.data, "toolchains": r.templateDeps}
 		switch {
 		case r.cc != nil:
@@ -371,10 +373,7 @@ func (a *analyzer) aspectRule(l label, r *rule, scope aspectScope, kind string, 
 	path := scope.path
 	def := path[len(path)-1]
 	result.propagate = def.attrs
-	var metadata *metadataEdge
-	if r.custom != nil {
-		metadata = r.custom.metadata
-	}
+	metadata := r.metadata
 	if metadata != nil && (def.propagation != nil || slices.Contains(def.attrs, metadata.name) || slices.Contains(def.attrs, "*") || len(path) > 1) {
 		if err := metadata.resolve(); err != nil {
 			return nil, err

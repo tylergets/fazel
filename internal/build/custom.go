@@ -31,7 +31,6 @@ type customRule struct {
 	provides   *starlark.List
 	impl       starlark.Callable
 	values     starlark.StringDict
-	metadata   *metadataEdge
 	inputs     map[string]inputAttr
 	outputs    map[string][]string
 	deferred   []pendingAttr
@@ -116,6 +115,17 @@ func (v labelValue) String() string {
 func (labelValue) Freeze()                 {}
 func (labelValue) Truth() starlark.Bool    { return true }
 func (v labelValue) Hash() (uint32, error) { return starlark.String(v.String()).Hash() }
+func (v labelValue) Cmp(other starlark.Value, _ int) (int, error) {
+	w := other.(labelValue)
+	if v.pkg == w.pkg {
+		return strings.Compare(v.name, w.name), nil
+	}
+	// Compare package identifiers before target names. Sorting rendered
+	// labels would put //foo/sub:x before //foo:y and mix in external/.
+	vr, vp := splitRepository(v.pkg)
+	wr, wp := splitRepository(w.pkg)
+	return cmp.Or(strings.Compare(vr, wr), strings.Compare(vp, wp)), nil
+}
 func (labelValue) AttrNames() []string {
 	return []string{"name", "package", "relative", "repo_name", "same_package_label", "workspace_name", "workspace_root"}
 }
@@ -697,11 +707,8 @@ func (p *loader) defineRule(thread *starlark.Thread, _ *starlark.Builtin, args s
 			}
 			delete(c.values, key) // implicit outputs appear only in ctx.outputs
 		}
-		meta := p.a.metadataAttr()
-		c.values[meta] = emptyTags
-		if len(metadata) != 0 {
-			c.metadata = &metadataEdge{name: meta, labels: metadata}
-		}
+		c.values[p.a.metadataAttr()] = emptyTags
+		r.metadata = p.metadataEdge(metadata)
 		if r.templateDeps != nil {
 			if err := r.bindAttr(p, &ruleField{name: "toolchains", kind: "label_list"}, r.templateDeps.list()); err != nil {
 				return nil, err
@@ -1462,10 +1469,7 @@ func (a *analyzer) configureContext(thread *starlark.Thread, l label, r *rule, c
 	ctx.attr, ctx.file, ctx.executable = record("attr", c.values), record("file", inputs), record("executable", executables)
 	if ctx.rule == nil {
 		filesByAttr[a.metadataAttr()] = nil
-		if m := c.metadata; m != nil {
-			m.a, m.pkg = a, l.pkg
-			ctx.metadata = m
-		}
+		ctx.metadata = r.metadata
 		outputs.Freeze()
 		ctx.outputs = &ruleOutputs{Struct: record("outputs", outputs), names: r.outs}
 		if r.executable {
@@ -1546,7 +1550,7 @@ func (a *analyzer) resolveCustom(l label, r *rule) (target, error) {
 	}
 	// Later aspects need the selected, transitioned edges, not the original
 	// labels. Share the frozen attributes and lazy file sets with them.
-	*c = customRule{class: c.class, cfg: c.cfg, incoming: c.incoming, setting: c.setting, provides: c.provides, values: c.values, configuredFiles: ctx.configuredFiles, metadata: c.metadata}
+	*c = customRule{class: c.class, cfg: c.cfg, incoming: c.incoming, setting: c.setting, provides: c.provides, values: c.values, configuredFiles: ctx.configuredFiles}
 	return t, nil
 }
 

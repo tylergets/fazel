@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 // A provider carries a generated file across packages. The default output
@@ -117,6 +118,83 @@ report(name="empty", %s=[])`, attr, attr),
 			compareProducts(t, want, p.products(t, filepath.Join(dir, "fazel-bin")))
 		}
 	}
+}
+
+// Upstream's aspect walks overlapping filegroup closures and sorts both
+// LicenseInfo and LicensedTargetInfo by Label before writing the report.
+func licenseWorkspace(t testing.TB, count int) project {
+	t.Helper()
+	p := project{"rules_license 1.0.0", "MODULE_LICENSE_SRC", []string{"//:manifest"}, 1}
+	dir := t.TempDir()
+	t.Setenv(p.src, dir)
+	attr := "package_metadata"
+	if os.Getenv("USE_BAZEL_VERSION") != "9.3.3" {
+		attr = "applicable_licenses"
+	}
+	writeWorkspace(t, dir, map[string]string{
+		"MODULE.bazel": `module(name="inventory")
+bazel_dep(name="platforms", version="1.1.0")
+bazel_dep(name="rules_license", version="1.0.0")`,
+		"LICENSE": "Example project\n",
+		"BUILD": fmt.Sprintf(`load("@rules_license//rules:license.bzl", "license")
+load("@rules_license//sample_reports:licenses_used.bzl", "licenses_used")
+N = %d
+[license(name="notice%%d" %% i, license_kinds=["@rules_license//licenses/spdx:MIT"],
+         package_name="pkg%%d" %% i) for i in range(N)]
+[filegroup(name="pkg%%d" %% i, %s=[":notice%%d" %% i],
+           srcs=[":pkg%%d" %% ((i-1)//2)] if i else []) for i in range(N)]
+filegroup(name="bundle", srcs=[":pkg%%d" %% i for i in range(N//2, N)] + ["//lib:api"])
+licenses_used(name="manifest", deps=[":bundle"])`, count, attr),
+		"lib/BUILD": fmt.Sprintf(`package(default_%s=["//:notice0"])
+filegroup(name="api", srcs=[":excluded", "//lib/sub:impl"], visibility=["//visibility:public"])
+filegroup(name="excluded", %s=[])`, attr, attr),
+		"lib/sub/BUILD": fmt.Sprintf(`filegroup(name="impl", %s=["//:notice1"], visibility=["//visibility:public"])`, attr),
+	})
+	return p
+}
+
+func TestLicenseReport(t *testing.T) {
+	s := setup(t)
+	for _, version := range []string{"7.6.0", "9.3.3"} {
+		t.Setenv("USE_BAZEL_VERSION", version)
+		p := licenseWorkspace(t, 31)
+		ref := p.checkout(t)
+		if version == "7.6.0" {
+			flags := append(moduleFlags(), "--noenable_workspace", "//:manifest")
+			run(t, ref, "bazel", bazelArgs(t.TempDir(), true, flags...)...)
+		} else {
+			run(t, ref, os.Getenv("BAZEL_9"), bazel9Args(t.TempDir(), "build", p.targets...)...)
+		}
+		want := p.products(t, filepath.Join(ref, "bazel-bin"))
+		s.checkProjectCaches(t, p, want)
+	}
+}
+
+func BenchmarkLicenseAnalysis(b *testing.B) {
+	s := setup(b)
+	b.Setenv("USE_BAZEL_VERSION", "9.3.3")
+	p := licenseWorkspace(b, 4095)
+	ref := p.checkout(b)
+	run(b, ref, os.Getenv("BAZEL_9"), bazel9Args(b.TempDir(), "build", p.targets...)...)
+	want := p.products(b, filepath.Join(ref, "bazel-bin"))
+	samples := buildSamples{}
+	benchmarkAnalysis(b, s, func(tool suite, _ int) int64 {
+		dir, disk := p.checkout(b), b.TempDir()
+		start := time.Now()
+		st := tool.build(b, dir, disk, "--repository_disable_download", "//:manifest")
+		wall := time.Since(start)
+		if st.Hit || st.Executed != 1 || st.Restored != 0 {
+			b.Fatalf("expected a cold license report: %+v", st)
+		}
+		compareProducts(b, want, p.products(b, filepath.Join(dir, "fazel-bin")))
+		name := "fazel"
+		if tool.binary != s.binary {
+			name = "baseline"
+		}
+		samples.record(b, name, wall, st, len(want))
+		return st.Analysis
+	})
+	samples.report(b)
 }
 
 // A filegroup requests only a named output; its contents depend on the
