@@ -203,6 +203,22 @@ func (s Store) PutFile(key, source string, digest *string) error {
 	})
 }
 
+// Matches verifies a published set of files against the local record's
+// key-bound checksum without also reading the cached copy of the payload.
+func (s Store) Matches(key string, write func(io.Writer) error) bool {
+	f, err := os.Open(s.path(key))
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	var want [sha256.Size]byte
+	if _, err := io.ReadFull(f, want[:]); err != nil {
+		return false
+	}
+	h := sha256.New()
+	return write(h) == nil && bytes.Equal(bindKey(h, key, nil), want[:])
+}
+
 // PutStream publishes the same record as PutWithDigest while a producer
 // serializes the payload. Only commit the checksum after the last byte.
 func (s Store) PutStream(key string, digest *string, write func(io.Writer) error) error {

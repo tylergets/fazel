@@ -117,6 +117,9 @@ func (p project) usesJava() bool {
 }
 
 func (p project) actions() int {
+	if p.name == "BenchmarkGroupedOutputs" {
+		return 5 // four three-output groups and the index
+	}
 	if p.name == otelProject.name {
 		return 182 // Go bootstrap and stdlib, 176 imported libraries and the consumer
 	}

@@ -88,6 +88,74 @@ genrule(name="check", srcs=[":data"], outs=["digest"], cmd="sha256sum $< > $@; c
 	compareProducts(t, want, p.products(t, filepath.Join(dir, "fazel-bin")))
 }
 
+// Corruption can be discovered after the largest file has already been
+// unpacked. Retry the whole group, including the zero-length sibling.
+func TestGroupedRemote(t *testing.T) {
+	s := setup(t)
+	p := project{name: "grouped outputs", count: 4}
+	checkout := func() string {
+		dir := t.TempDir()
+		writeWorkspace(t, dir, map[string]string{
+			"WORKSPACE": "",
+			"BUILD": `genrule(name="data", outs=["big.a", "small.x", "empty"],
+    cmd="head -c 2097152 /dev/zero > $(@D)/big.a; echo export > $(@D)/small.x; touch $(@D)/empty")
+genrule(name="check", srcs=[":data"], outs=["digest"], cmd="sha256sum $(SRCS) > $@")`,
+		})
+		return dir
+	}
+	want := p.products(t, s.bazel(t, checkout(), "//:check"))
+	remote := cache.Store{Dir: t.TempDir()}
+	server := httptest.NewServer(remote.Handler())
+	defer server.Close()
+	flag := "--remote-cache=" + server.URL
+	local := t.TempDir()
+	s.build(t, checkout(), local, flag, "--remote-upload", "//:data")
+	// Find the large action record independently of the action key.
+	records, err := filepath.Glob(filepath.Join(local, "*", "*", "*"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var path string
+	for _, file := range records {
+		if info, err := os.Stat(file); err == nil && info.Size() > 2<<20 {
+			path = file
+		}
+	}
+	if path == "" {
+		t.Fatal("missing local output group")
+	}
+	key := filepath.Base(filepath.Dir(path)) + filepath.Base(path)
+	data, ok := remote.Get(key)
+	if !ok {
+		t.Fatal("missing uploaded output group")
+	}
+	// A damaged body with its original checksum must fall back to HTTP.
+	f, err := os.OpenFile(path, os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = f.WriteAt([]byte("bad"), 4096)
+	f.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := checkout()
+	if st := s.build(t, dir, local, flag, "//:check"); st.Executed != 1 || st.Restored != 1 {
+		t.Fatalf("retry and consume group: %+v", st)
+	}
+	compareProducts(t, want, p.products(t, filepath.Join(dir, "fazel-bin")))
+	// Even a valid checksum cannot authorize an extra member after the
+	// declared outputs. The action must execute again on a fresh worker.
+	remote.Put(key, append(data, 0))
+	dir = checkout()
+	if st := s.build(t, dir, t.TempDir(), flag, "//:data"); st.Executed != 1 || st.Restored != 0 {
+		t.Fatalf("accepted extra output: %+v", st)
+	}
+	delete(want, "digest")
+	p.count--
+	compareProducts(t, want, p.products(t, filepath.Join(dir, "fazel-bin")))
+}
+
 // Peak memory of the Fazel process, excluding the test harness and children.
 // All intermediates are consumed by the last action, so retaining their bytes
 // in the scheduler would require at least 256 MiB even on a disk cache hit.
@@ -103,6 +171,21 @@ func BenchmarkMemory(b *testing.B) {
 	files := map[string]string{"BUILD": rules.String(), "WORKSPACE": ""}
 	benchmarkFootprint(b, "//:index", chunks+1, func(dir string) {
 		writeWorkspace(b, dir, files)
+	})
+}
+
+// Model compiles with a large archive, a smaller export file and an empty
+// metadata file. The index consumes all 128 MiB on a downstream miss.
+func BenchmarkGroupedOutputs(b *testing.B) {
+	var rules strings.Builder
+	for i := range 4 {
+		fmt.Fprintf(&rules, `genrule(name="g%[1]d", outs=["g%[1]d.a", "g%[1]d.x", "g%[1]d.imports"],
+    cmd="head -c 25165824 /dev/zero > $(@D)/g%[1]d.a; head -c 8388608 /dev/zero > $(@D)/g%[1]d.x; touch $(@D)/g%[1]d.imports")
+`, i)
+	}
+	rules.WriteString(`genrule(name="index", srcs=[":g0", ":g1", ":g2", ":g3"], outs=["sizes"], cmd="wc -c $(SRCS) > $@")`)
+	benchmarkFootprint(b, "//:index", 13, func(dir string) {
+		writeWorkspace(b, dir, map[string]string{"BUILD": rules.String(), "WORKSPACE": ""})
 	})
 }
 
@@ -158,7 +241,7 @@ func benchmarkBuild(b *testing.B, p project, populate func(string)) {
 		dir, disk := b.TempDir(), b.TempDir()
 		populate(dir)
 		tiers := []string{"cold", "warm", "fresh"}
-		if p.name == "BenchmarkMemory" {
+		if p.name == "BenchmarkMemory" || p.name == "BenchmarkGroupedOutputs" {
 			tiers = []string{"cold", "warm", "repeat", "edit", "fresh"}
 		} else if goSDK {
 			tiers = []string{"cold", "warm", "reanalysis"}
@@ -170,7 +253,7 @@ func benchmarkBuild(b *testing.B, p project, populate func(string)) {
 				populate(workspace)
 			}
 			if tier == "edit" {
-				// Force the final action to consume all 256 MiB again, without
+				// Force the final action to consume all intermediates again, without
 				// changing the expected contents of the index.
 				editArchiveSource(b, filepath.Join(dir, "BUILD"), "wc -c $(SRCS)", "LC_ALL=C wc -c $(SRCS)")
 			} else if tier == "reanalysis" {

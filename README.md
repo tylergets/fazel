@@ -1156,6 +1156,25 @@ Reusing those digests cut the next build from 32.95 to 6.70 ms. The edit
 restored 128 intermediates and reran one action in 84.00 ms, down from
 97.40 ms. All 129 products matched Bazel on each of the 130 timed builds.
 
+`BenchmarkGroupedOutputs` models four compilers producing 128 MiB across
+12 files, plus an index consuming them all. Fazel streams each output group
+as one checksummed record. A fresh worker verifies the entire group before
+publishing any member. An unchanged checkout verifies the published files
+against the record checksum, then reuses their local identities.
+
+Nine alternating pairs against `afff9d8` with eight workers matched all
+13 Bazel products in all 90 timed builds. Cold, first warm and fresh disk
+builds were faster in every pair. The downstream edit still needs to stage
+all 128 MiB and was slower in six pairs. Medians for the Fazel process:
+
+| Workspace and cache | Peak RSS before → after | Execution before → after | Wall time before → after |
+| --- | ---: | ---: | ---: |
+| Fresh, cold | 387.0 → 15.94 MiB | 179.5 → 110.7 ms | 225.0 → 116.0 ms |
+| Unchanged, first warm | 267.8 → 15.94 MiB | 83.61 → 42.91 ms | 113.4 → 47.37 ms |
+| Unchanged, repeat | 15.94 → 15.94 MiB | 0.475 → 0.485 ms | 4.778 → 4.746 ms |
+| Index command edit | 15.94 → 15.94 MiB | 64.76 → 68.18 ms | 69.62 → 72.47 ms |
+| Fresh, warm disk | 139.5 → 15.94 MiB | 65.44 → 60.35 ms | 83.81 → 64.92 ms |
+
 With 256 MiB of **source inputs** instead, parallel hashing and bounded
 buffering reduced median cold time from 519 ms to 265 ms and unchanged
 rebuild time from 276 ms to 29 ms. Warm peak RSS fell from 266 MiB to
@@ -1707,6 +1726,7 @@ nix develop -c go test -count=1 -v ./...          # Run tests with verbose outpu
 ./scripts/benchmark.sh --runtime 3                # Executables, tests, generators and Skylib wrappers
 ./scripts/benchmark.sh --extensions 3             # Tagged module extensions and Python tools
 nix develop -c go test -run '^$' -bench '^BenchmarkMemory$' -benchtime=5x ./integration
+nix develop -c go test -run '^$' -bench '^BenchmarkGroupedOutputs$' -benchtime=9x ./integration
 nix develop -c go test -run '^$' -bench '^BenchmarkSources$' -benchtime=5x ./integration
 nix develop -c go test -run '^$' -bench '^BenchmarkDiscovery$' -benchtime=7x ./integration
 nix develop -c go test -run '^$' -bench '^BenchmarkGazelleRepository$' -benchtime=3x -timeout=20m ./integration

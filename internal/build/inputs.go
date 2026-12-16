@@ -373,7 +373,7 @@ func streamDigest(name string, dst io.Writer) (string, error) {
 	return copyDigest(f, dst)
 }
 
-func copyDigest(f *os.File, dst io.Writer) (string, error) {
+func copyDigest(f io.Reader, dst io.Writer) (string, error) {
 	h := sha256.New()
 	if dst == nil {
 		dst = h

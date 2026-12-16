@@ -188,14 +188,17 @@ func (e *executor) execute(ctx context.Context, a *action, stageJobs int) (bool,
 		return e.publishLink(a, key, store)
 	}
 	var dest *cache.Output
+	grouped := e.local && len(a.Outputs) > 1 && len(a.Trees) == 0
 	if key != "" {
-		var group string
-		if e.local && e.existing && len(a.Outputs) > 1 && len(a.Trees) == 0 && len(e.files[a.Outputs[0]].producer.children) != 0 {
-			var ids []string
-			group, ids = e.outputGroupStamp(key, a.Outputs)
-			if group != "" && e.reuseOutputs(group, a.Outputs, ids) {
+		var pending pendingOutputs
+		if grouped {
+			if e.existing && e.verifyOutputs(key, a.Outputs) {
 				return true, nil
 			}
+			defer pending.discard()
+			dest = &cache.Output{Unpack: func(src io.Reader) error {
+				return pending.unpack(e, a.Outputs, src)
+			}}
 		}
 		if e.local && !a.Directory && len(a.Outputs) == 1 {
 			name := a.Outputs[0]
@@ -215,6 +218,9 @@ func (e *executor) execute(ctx context.Context, a *action, stageJobs int) (bool,
 			}
 		} else if data, ok := store.GetOutput(key, dest); ok {
 			if data == nil {
+				if grouped {
+					return true, pending.publish(e, a.Outputs)
+				}
 				if dest != nil {
 					e.files[a.Outputs[0]].restoreKey = dest.Identity
 				}
@@ -224,9 +230,6 @@ func (e *executor) execute(ctx context.Context, a *action, stageJobs int) (bool,
 				if len(a.Trees) == 0 {
 					if err := e.publish(a, files, ""); err != nil {
 						return false, err
-					}
-					if group != "" {
-						e.rememberOutputs(group, key, a.Outputs)
 					}
 					return true, nil
 				}
@@ -319,6 +322,11 @@ func (e *executor) execute(ctx context.Context, a *action, stageJobs int) (bool,
 		return false, e.commitTree(&tree)
 	}
 	files := make([][]byte, len(a.Outputs))
+	var sizes []int64
+	if grouped && key != "" {
+		sizes = make([]int64, len(a.Outputs))
+	}
+	var total int64
 	trees := make(treeBatch, len(a.Trees))
 	if len(trees) != 0 {
 		defer trees.discard()
@@ -345,6 +353,11 @@ func (e *executor) execute(ctx context.Context, a *action, stageJobs int) (bool,
 		if err := os.Chmod(p, 0555); err != nil {
 			return false, err
 		}
+		if sizes != nil {
+			sizes[i] = info.Size()
+			total += sizes[i]
+			continue
+		}
 		if key != "" && e.local && len(a.Outputs) == 1 && info.Size() >= cache.StreamThreshold {
 			out := e.files[name]
 			var digest *string
@@ -357,10 +370,21 @@ func (e *executor) execute(ctx context.Context, a *action, stageJobs int) (bool,
 				return false, cache.PublishFile(p, e.outputPath(name), out.mode)
 			}
 		}
-		files[i], err = os.ReadFile(p)
+	}
+	if total >= cache.StreamThreshold {
+		if ok, err := e.captureOutputs(store, key, dir, a.Outputs, sizes); ok || err != nil {
+			return false, err
+		}
+	}
+	for i, name := range a.Outputs {
+		if files[i] != nil {
+			continue // digest of an already captured tree
+		}
+		data, err := os.ReadFile(filepath.Join(dir, name))
 		if err != nil {
 			return false, err
 		}
+		files[i] = data
 	}
 	if key != "" {
 		store.Put(key, encodeOutputs(files))
@@ -693,58 +717,6 @@ func (a *action) appendCapturedLog(dir string, log []byte) []byte {
 		}
 	}
 	return log
-}
-
-// Go compilation produces an archive, export data and an imports list in a
-// single record. Reuse the whole group only if the record and every output
-// have the same local identities as on both sides of a verified restore.
-func (e *executor) outputGroupStamp(key string, names []string) (string, []string) {
-	record, err := e.store.RecordInfo(key)
-	if err != nil || !record.Mode().IsRegular() || record.Size() < 64<<10 {
-		return "", nil
-	}
-	ids := make([]string, len(names)+1)
-	ids[0] = cache.FileIdentity(key, record)
-	if ids[0] == "" {
-		return "", nil
-	}
-	for i, name := range names {
-		dest := e.outputPath(name)
-		info, err := os.Lstat(dest)
-		if err != nil || info.Mode() != e.files[name].mode {
-			return "", nil
-		}
-		ids[i+1] = cache.FileIdentity(dest, info)
-	}
-	return cache.Key("published-group", ids), ids[1:]
-}
-
-func (e *executor) reuseOutputs(stamp string, names, ids []string) bool {
-	digests := e.outputMemo.Lookup(e.store.Dir, stamp, len(names))
-	if digests == "" {
-		return false
-	}
-	for i, name := range names {
-		out := e.files[name]
-		out.digest, digests = digests[:64], digests[64:]
-		out.restoreKey = ids[i]
-	}
-	return true
-}
-
-func (e *executor) rememberOutputs(stamp, key string, names []string) {
-	after, ids := e.outputGroupStamp(key, names)
-	if after != stamp {
-		return
-	}
-	var digests strings.Builder
-	digests.Grow(64 * len(names))
-	for i, name := range names {
-		out := e.files[name]
-		out.restoreKey = ids[i]
-		digests.WriteString(out.digest)
-	}
-	e.outputMemo.Remember(stamp, digests.String())
 }
 
 func (e *executor) publish(a *action, files [][]byte, dir string) error {
