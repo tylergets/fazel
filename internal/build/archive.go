@@ -80,7 +80,7 @@ func pinnedArchive(raw, digest, integrity, prefix, format string) (*archiveSourc
 		source.SHA256 = strings.ToLower(digest)
 	}
 	switch format {
-	case "", "zip", "tar", "tar.gz", "tgz", "tar.xz", "txz":
+	case "", "zip", "tar", "tar.gz", "tgz", "tar.xz", "txz", "deb":
 		source.Format = format
 	default:
 		return nil, fmt.Errorf("unsupported archive type %q", format)
@@ -572,7 +572,9 @@ func (src *archiveSource) unpackFile(file, dest string, c repositoryCache, prefe
 	stream := io.TeeReader(f, sum)
 	var extractErr error
 	var snapshot *tarSnapshot
-	if src.Format == "zip" || src.Format == "" && strings.HasSuffix(src.File, ".zip") {
+	if strings.HasSuffix(src.archiveName(), ".deb") {
+		extractErr = src.extractDeb(stream, dest)
+	} else if src.Format == "zip" || src.Format == "" && strings.HasSuffix(src.File, ".zip") {
 		extractErr = src.extractZip(stream, dest)
 	} else {
 		info, err := f.Stat()

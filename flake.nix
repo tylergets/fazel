@@ -18,7 +18,7 @@
     let
       system = "x86_64-linux";
       pkgs = import nixpkgs { inherit system; };
-      tools = with pkgs; [ bash coreutils python3 nodejs ruby stdenv.cc binutils gnused gnugrep gawk findutils patch getent ];
+      tools = with pkgs; [ bash coreutils python3 nodejs ruby stdenv.cc binutils gnused gnugrep gawk findutils patch getent gnutar xz gzip bzip2 zstd ];
       # Stock igzip treats non-gzip bytes after a member as EOF. Require
       # complete consumption, like Go's gzip.Reader, even on concatenated input.
       strictIgzip = pkgs.runCommandCC "fazel-igzip" { buildInputs = [ pkgs.isa-l ]; } ''
@@ -29,7 +29,7 @@
         $CC -O2 -I${pkgs.isa-l}/include/isa-l igzip.c -lisal -o "$out/bin/fazel-igzip"
         install -Dm644 ${pkgs.isa-l.src}/LICENSE "$out/share/doc/fazel-igzip/LICENSE"
       '';
-      testTools = with pkgs; [ bazel git xz zstd strictIgzip ] ++ tools;
+      testTools = with pkgs; [ bazel git strictIgzip ] ++ tools;
       toolPath = pkgs.lib.makeBinPath tools;
       # Nixpkgs rewrites the shebang in Bazel-generated shell scripts to
       # this Bash wrapper. Depend on the wrapper, not the Bazel executable.
@@ -71,6 +71,7 @@
       # language toolchains that aren't selected by js_test.
       bazel9Modules = [
         "aspect_tools_telemetry/0.5.2"
+        "rules_distroless/0.9.4"
         "rules_img/0.3.28" "package_metadata/0.0.10" "rules_runfiles_group/0.1.0" "sha256.bzl/0.0.1"
         "aspect_rules_lint/2.9.1" "jq.bzl/0.6.0" "diff.bzl/0.5.1"
         "rules_buf/0.5.2" "rules_buf/0.6.1"
@@ -106,9 +107,18 @@
       };
       protoc36 = download "https://github.com/protocolbuffers/protobuf/releases/download/v36.2/protoc-36.2-linux-x86_64.zip"
         "sha256-Eh9sev4dTQ4+pqq5QyA4WZJQE0y/RHTLEWfSx97NQng=";
+      jammy = "https://snapshot.ubuntu.com/ubuntu/20240301T030400Z";
+      jammyIndex = "${jammy}/dists/jammy/main/binary-amd64/Packages.xz";
+      jammyPackages = download jammyIndex "sha256-N8tX8VVMv6ccWinun/7hipqMF4K7BWjgh0t/9M6PnBE=";
       distdir = pkgs.linkFarm "bazel-distdir" ([
         javaArchive
         protoc36
+        jammyPackages
+        (jammyPackages // { name = "metadata-${builtins.hashString "sha256" jammyIndex}"; })
+        (download "${jammy}/pool/main/c/ca-certificates/ca-certificates_20211016_all.deb"
+          "sha256-Hrlo+3F2QNRmH3d6Ph/7TE/vlWvNJOEIT/Gn5e4vSgM=")
+        (download "https://github.com/aspect-build/zstd-prebuilt/releases/download/v1.5.6-bcr1/zstd_linux_amd64"
+          "sha256-DwvRGTUJpZhinX+nRcSwttX6ZxngyUwB7w8g5GbYAac=")
         (download "https://github.com/astral-sh/python-build-standalone/releases/download/20261026/cpython-3.14.10+20261026-x86_64-unknown-linux-gnu-install_only.tar.gz"
           "sha256-GzgCSSTrf0zwyrRde4cdHxmRNUGQ/M0mJax1KaQ3huI=")
         (download "https://github.com/bazelbuild/rules_fuzzing/archive/v0.5.3.tar.gz"

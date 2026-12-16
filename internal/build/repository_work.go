@@ -349,7 +349,11 @@ func (w *repoWork) writeFile(value starlark.Value, content string, executable bo
 	if err != nil {
 		return nil, err
 	}
-	file := repoFile{Data: []byte(content)}
+	return w.writeData(name, []byte(content), executable)
+}
+
+func (w *repoWork) writeData(name string, data []byte, executable bool) (starlark.Value, error) {
+	file := repoFile{Data: data}
 	if executable {
 		file.Exec = 0111
 	}
@@ -373,7 +377,7 @@ func (w *repoWork) writeFile(value starlark.Value, content string, executable bo
 		return nil, err
 	}
 	// Replace the entry so an earlier write cannot supply its mode.
-	if strings.Contains(content, w.root.Name()) {
+	if bytes.Contains(data, []byte(w.root.Name())) {
 		w.exportsRoot = true
 		w.dynamicInputs = true
 	}

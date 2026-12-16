@@ -13,6 +13,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"time"
 
 	"fazel/internal/cache"
 	"go.starlark.net/starlark"
@@ -73,6 +74,15 @@ func checkGoMod(raw string, data []byte, digest string) error {
 }
 
 var errOfflineMetadata = errors.New("repository downloads disabled")
+var errMissingIndex = errors.New("index absent from Ubuntu snapshot")
+
+// A 404 for an optional encoding in an immutable historical snapshot is
+// different from a transport failure. Don't cache future or recent dates.
+func historicalIndex(raw string) bool {
+	stamp, _, _ := strings.Cut(strings.TrimPrefix(raw, "https://snapshot.ubuntu.com/ubuntu/"), "/")
+	when, err := time.Parse("20060102T150405Z", stamp)
+	return err == nil && time.Since(when) > 24*time.Hour && ubuntuIndex.MatchString(raw)
+}
 
 func (c repositoryCache) localMetadata(raw string) ([]byte, error) {
 	if local, err := distPath("metadata-" + cache.Digest([]byte(raw))); err == nil {
@@ -94,6 +104,9 @@ func (c repositoryCache) matchMetadata(inputs map[string]string) bool {
 	for raw, digest := range inputs {
 		data, err := c.localMetadata(raw)
 		if os.IsNotExist(err) {
+			if digest == "404" && historicalIndex(raw) {
+				continue
+			}
 			if digest == "" {
 				if !c.offline {
 					return false // retry an optional download skipped offline
@@ -129,10 +142,14 @@ func (c repositoryCache) moduleMetadata(raw, digest string) (_ []byte, err error
 	node := nodeChecksums.MatchString(raw)
 	tofu := tofuRelease(raw)
 	mod := goModURL(raw)
-	if !mod && !checksum && !node && tofu == "" && raw != goReleaseIndex && (releaseURL(raw) == "" || !strings.HasSuffix(raw, ".json")) {
+	index := ubuntuIndex.MatchString(raw)
+	if !index && !mod && !checksum && !node && tofu == "" && raw != goReleaseIndex && (releaseURL(raw) == "" || !strings.HasSuffix(raw, ".json")) {
 		return nil, fmt.Errorf("module download requires sha256 or integrity")
 	}
 	if data, err := c.localMetadata(raw); !os.IsNotExist(err) {
+		if err == nil && index {
+			err = checkUbuntuIndex(raw, data, digest)
+		}
 		if err == nil && mod {
 			err = checkGoMod(raw, data, digest)
 		}
@@ -163,19 +180,29 @@ func (c repositoryCache) moduleMetadata(raw, digest string) (_ []byte, err error
 		return nil, err
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotFound && index && historicalIndex(raw) {
+		return nil, fmt.Errorf("%w: %s", errMissingIndex, raw)
+	}
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("fetch %s: %s", raw, resp.Status)
 	}
 	transfer.Total.Store(resp.ContentLength)
-	const limit = 4 << 20
-	data, err := io.ReadAll(io.TeeReader(io.LimitReader(resp.Body, limit+1), &transfer))
+	limit := 4 << 20
+	if index {
+		limit = 64 << 20
+	}
+	data, err := io.ReadAll(io.TeeReader(io.LimitReader(resp.Body, int64(limit)+1), &transfer))
 	if err != nil {
 		return nil, err
 	}
 	if len(data) > limit {
 		return nil, fmt.Errorf("module metadata too large: %s", raw)
 	}
-	if mod {
+	if index {
+		if err := checkUbuntuIndex(raw, data, digest); err != nil {
+			return nil, err
+		}
+	} else if mod {
 		if err := checkGoMod(raw, data, digest); err != nil {
 			return nil, err
 		}
@@ -199,6 +226,34 @@ func (c repositoryCache) moduleMetadata(raw, digest string) (_ []byte, err error
 	}
 	cache.Store{Dir: c.store.Dir}.Put(cache.Key("module-metadata", raw), data)
 	return data, nil
+}
+
+// rules_distroless probes several encodings before it knows the integrity.
+// Reject error pages before caching; the upstream extension decompresses
+// and parses the winning index, and its package downloads require pins.
+func checkUbuntuIndex(raw string, data []byte, digest string) error {
+	var magic string
+	switch path.Ext(raw) {
+	case ".xz":
+		magic = "\xfd7zXZ\x00"
+	case ".gz":
+		magic = "\x1f\x8b\x08"
+	case ".bz2":
+		magic = "BZh"
+	default:
+		if path.Base(raw) == "Packages" {
+			magic = "Package: "
+		} else if !bytes.Contains(data, []byte("\n")) || bytes.ContainsAny(data, "<>\x00") {
+			return fmt.Errorf("invalid Contents index: %s", raw)
+		}
+	}
+	if !bytes.HasPrefix(data, []byte(magic)) {
+		return fmt.Errorf("invalid Ubuntu index: %s", raw)
+	}
+	if digest != "" && cache.Digest(data) != digest {
+		return fmt.Errorf("SHA-256 mismatch for %s", raw)
+	}
+	return nil
 }
 
 // rules_go expects an array of releases, not a proxy's JSON error object.
@@ -277,6 +332,10 @@ func (w *repoWork) download(_ *starlark.Thread, fn *starlark.Builtin, args starl
 			if w.a.graph.Metadata == nil {
 				w.a.graph.Metadata = make(map[string]string)
 			}
+			if allowFail && errors.Is(err, errMissingIndex) {
+				w.a.graph.Metadata[raw] = "404"
+				return record("download_result", starlark.StringDict{"success": starlark.False}), nil
+			}
 			if allowFail && errors.Is(err, errOfflineMetadata) {
 				// rules_go tolerates an absent index offline. Cache that choice
 				// only while downloads stay disabled and the index stays absent.
@@ -288,7 +347,7 @@ func (w *repoWork) download(_ *starlark.Thread, fn *starlark.Builtin, args starl
 			}
 			sum := cache.Digest(data)
 			w.a.graph.Metadata[raw] = sum
-			if _, err := w.writeFile(starlark.String(output), string(data), false); err != nil {
+			if _, err := w.writeData(output, data, false); err != nil {
 				return nil, err
 			}
 			if !w.module {

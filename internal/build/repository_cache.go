@@ -63,7 +63,7 @@ func (p *loader) repositoryKey(impl starlark.Callable, attrs starlark.StringDict
 	}
 	repositoryToolPath(env)
 	// Older recipes can omit download mirrors needed by another worker.
-	return cache.Key("repo-call-v9", []any{p.repoCode, fn.Position().String(), attrs.String(), environ, env})
+	return cache.Key("repo-call-v10", []any{p.repoCode, fn.Position().String(), attrs.String(), environ, env})
 }
 
 func repositoryToolPath(env map[string]string) string {

@@ -117,6 +117,9 @@ func (p project) usesJava() bool {
 }
 
 func (p project) actions() int {
+	if p.name == jammyProject.name {
+		return 6 // package control, normalization, layer metadata, labels, manifest and tarball
+	}
 	if p.name == "BenchmarkGroupedOutputs" {
 		return 5 // four three-output groups and the index
 	}

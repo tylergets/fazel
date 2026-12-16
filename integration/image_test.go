@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -24,6 +25,10 @@ var imageIndexProject = project{"rules_img 0.3.28 OCI index", imageProject.src, 
 var pyImageProject = project{"rules_python 2.5.2 + rules_img 0.3.28", imageProject.src, []string{
 	"//tools/oci/hermetic_python:image", "//tools/oci/hermetic_python:tarball", "//tools/oci/hermetic_python:layout",
 }, 21}
+
+var jammyProject = project{"rules_distroless 0.9.4 + rules_img 0.3.28", "JAMMY_SRC", []string{
+	"--repository_disable_download", "//:control", "//:image", "//:tarball",
+}, 9}
 
 var goImageProject = project{"rules_go 0.65.0 + rules_img 0.3.28", goGenerator.src, []string{
 	"//maestro/otel_collector:image", "//maestro/otel_collector:tarball", "//maestro/otel_collector:layout",
@@ -174,6 +179,70 @@ runtime = rule(implementation=_impl, toolchains=[TYPE],
 	run(t, oracle, os.Getenv("BAZEL_9"), bazel9Args(t.TempDir(), "build", "--repo_env=RULES_PYTHON_PYCACHE_DIR=/dev/null", p.targets[1])...)
 	want := p.products(t, filepath.Join(oracle, "bazel-bin"))
 	s.checkProjectCaches(t, p, want)
+}
+
+func jammyWorkspace(t testing.TB) {
+	t.Helper()
+	const snapshot = "https://snapshot.ubuntu.com/ubuntu/20240301T030400Z"
+	const key = "jammy/main/amd64/"
+	dir := t.TempDir()
+	writeWorkspace(t, dir, map[string]string{
+		"MODULE.bazel": imageModule(t) + `
+bazel_dep(name="rules_distroless", version="0.9.4")
+bazel_dep(name="aspect_bazel_lib", version="2.22.5")
+bazel_dep(name="tar.bzl", version="0.10.4")
+bazel_dep(name="yq.bzl", version="0.3.4")
+apt = use_extension("@rules_distroless//apt:extensions.bzl", "apt")
+apt.sources_list(types=["deb"], uris=["` + snapshot + `"], suites=["jammy"],
+                 components=["main"], architectures=["amd64"])
+apt.install(dependency_set="jammy", suites=["jammy"], packages=["ca-certificates:amd64"])
+use_repo(apt, "jammy")`,
+		"MODULE.bazel.lock": `{"lockFileVersion":28, "registryFileHashes":{}, "selectedYankedVersions":{},
+"moduleExtensions":{}, "factsVersions":{}, "facts":{"@@rules_distroless+//apt:extensions.bzl%apt":{
+  "formats":{"` + key + `Contents/` + snapshot + `":"unavailable","` + key + `Packages/` + snapshot + `":".xz"},
+  "indices":{"` + key + `Packages/` + snapshot + `":"sha256-N8tX8VVMv6ccWinun/7hipqMF4K7BWjgh0t/9M6PnBE="}
+}}}`,
+		"BUILD": `load("@rules_img//img:layer.bzl", "layer_from_tar")
+load("@rules_img//img:image.bzl", "image_manifest")
+genrule(name="control", srcs=["@jammy//ca-certificates/amd64:control"], outs=["control.tar.zst"], cmd="cp $< $@")
+layer_from_tar(name="certificates", src="@jammy//ca-certificates/amd64:data")
+image_manifest(name="image", layers=[":certificates"])
+filegroup(name="tarball", srcs=[":image"], output_group="oci_tarball")`,
+	})
+	t.Setenv(jammyProject.src, dir)
+}
+
+func TestJammyCertificates(t *testing.T) {
+	s := setup(t)
+	t.Setenv("USE_BAZEL_VERSION", "9.3.3")
+	jammyWorkspace(t)
+	p := jammyProject
+	oracle := p.checkout(t)
+	run(t, oracle, os.Getenv("BAZEL_9"), bazel9Args(t.TempDir(), "build", p.targets[1:]...)...)
+	want := p.products(t, filepath.Join(oracle, "bazel-bin"))
+	dir, local, _ := s.checkProjectCaches(t, p, want)
+	// Without facts the extension probes multiple encodings asynchronously.
+	// Only the URL-scoped metadata entry should supply the unpinned index.
+	if err := os.Remove(filepath.Join(dir, "MODULE.bazel.lock")); err != nil {
+		t.Fatal(err)
+	}
+	omitDistFiles(t, "Packages", "")
+	if st := s.build(t, dir, local, p.targets...); st.Hit || st.Restored != p.actions() {
+		t.Fatalf("expected offline resolution without facts: %+v", st)
+	}
+	compareProducts(t, want, p.products(t, filepath.Join(dir, "fazel-bin")))
+	if st := s.build(t, dir, local, p.targets...); !st.Hit || st.Restored != p.actions() {
+		t.Fatalf("offline index reuse: %+v", st)
+	}
+	// A valid-looking .deb filename is not enough to trust its contents.
+	const deb = "ca-certificates_20211016_all.deb"
+	omitDistFiles(t, deb, "")
+	writeWorkspace(t, os.Getenv("BAZEL_DISTDIR"), map[string]string{deb: "!<arch>\n"})
+	cmd := exec.CommandContext(t.Context(), s.binary, "build", "--cache-dir="+t.TempDir(), "--repository_disable_download", "//:control")
+	cmd.Dir = dir
+	if out, err := cmd.CombinedOutput(); err == nil || !strings.Contains(string(out), "checksum mismatch for "+deb) {
+		t.Fatalf("expected rejected package: %v: %s", err, out)
+	}
 }
 
 // Exercise the upstream images extension and its sync-oci-ref-graph tool,

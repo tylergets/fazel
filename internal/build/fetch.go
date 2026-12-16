@@ -21,7 +21,7 @@ import (
 	"fazel/internal/cache"
 )
 
-// Preserve only public npm tarball, SDK and GitHub release URLs in recipes. Never send
+// Preserve only recognized public archive URLs in recipes. Never send
 // repository headers, credentials or private registry URLs to another worker.
 var npmTarball = regexp.MustCompile(`^https://registry\.npmjs\.org/(@[a-zA-Z0-9._~-]+/)?[a-zA-Z0-9._~-]+/-/[a-zA-Z0-9._+~-]+\.tgz$`)
 
@@ -46,6 +46,12 @@ var nodeArchive = regexp.MustCompile(nodeDist + `node-(v[0-9]+\.[0-9]+\.[0-9]+)-
 // can be fetched directly, including on a worker restoring a cached recipe.
 var goArchive = regexp.MustCompile(`^https://dl\.google\.com/go/go[0-9]+\.[0-9]+(\.[0-9]+|(beta|rc)[0-9]+)?\.[a-z0-9]+-[a-z0-9]+\.(tar\.gz|zip)$`)
 
+const ubuntuSnapshot = `^https://snapshot\.ubuntu\.com/ubuntu/[0-9]{8}T[0-9]{6}Z/`
+const ubuntuComponent = `(main|restricted|universe|multiverse)/`
+
+var ubuntuIndex = regexp.MustCompile(ubuntuSnapshot + `dists/[a-z][a-z0-9-]*/` + ubuntuComponent + `(binary-[a-z0-9]+/Packages|Contents-[a-z0-9]+)(\.(xz|gz|bz2))?$`)
+var ubuntuPackage = regexp.MustCompile(ubuntuSnapshot + `pool/` + ubuntuComponent + `[a-z0-9]+/[a-z0-9][a-z0-9+.-]*/[a-z0-9][a-zA-Z0-9_.+~-]*\.deb$`)
+
 func releaseURL(raw string) string {
 	if (githubAsset.MatchString(raw) || githubSource.MatchString(raw)) && validPath(strings.TrimPrefix(raw, "https://github.com/")) {
 		return raw
@@ -53,7 +59,7 @@ func releaseURL(raw string) string {
 	if m := nodeArchive.FindStringSubmatch(raw); m != nil && m[1] == m[2] {
 		return raw
 	}
-	if goArchive.MatchString(raw) {
+	if goArchive.MatchString(raw) || ubuntuPackage.MatchString(raw) || ubuntuIndex.MatchString(raw) {
 		return raw
 	}
 	return ""
@@ -229,6 +235,8 @@ func (c repositoryCache) downloadOne(pin *downloadedFile) (string, error) {
 		kind = "node-release"
 	} else if strings.HasPrefix(pin.Release, "https://dl.google.com/go/") {
 		kind = "go-release"
+	} else if strings.HasPrefix(pin.Release, "https://snapshot.ubuntu.com/") {
+		kind = "ubuntu-snapshot"
 	}
 	key := cache.Key(kind, []string{algorithm.String(), expected})
 	source, err := c.fetch(&registryClient, "releases", key, pin.File, pin.Release, algorithm, want)

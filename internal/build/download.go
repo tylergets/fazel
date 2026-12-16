@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strings"
 
+	"fazel/internal/cache"
 	"go.starlark.net/starlark"
 )
 
@@ -142,6 +143,21 @@ func (w *repoWork) pinnedDownload(urls []string, output, digest, integrity strin
 	}
 	if pin.NPM != "" || pin.Release != "" {
 		pin.Integrity = integrity
+	}
+	// After the first apt resolution the extension supplies an integrity
+	// from lockfile facts. Reuse the URL-scoped index offline only if its
+	// bytes match that pin, otherwise try the normal pinned sources.
+	if w.module && !executable && algorithm == crypto.SHA256 && ubuntuIndex.MatchString(pin.Release) {
+		expected := digest
+		if integrity != "" {
+			expected = hex.EncodeToString(want)
+		}
+		if data, err := w.a.localMetadata(pin.Release); err == nil && strings.EqualFold(cache.Digest(data), expected) {
+			return func() (starlark.Value, error) {
+				_, err := w.writeData(output, data, false)
+				return downloadResult(expected, integrity), err
+			}, nil
+		}
 	}
 	fetch := startDownload(w, block, func() (string, error) { return w.a.downloadPath(pin) })
 	return func() (starlark.Value, error) {

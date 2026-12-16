@@ -567,7 +567,7 @@ func analyze(targets []string, store cache.Store, stats *Stats, opts Options) (g
 	if err != nil {
 		return graph{}, err
 	}
-	keyParts := []string{"graph-v162", runtime.GOOS, runtime.GOARCH, version, opts.Mode, opts.Command, os.Getenv("FAZEL_SCRIPT_SHELL"), ignoreDigest}
+	keyParts := []string{"graph-v163", runtime.GOOS, runtime.GOARCH, version, opts.Mode, opts.Command, os.Getenv("FAZEL_SCRIPT_SHELL"), ignoreDigest}
 	// Worktrees often build identical labels with different SDK versions.
 	// Keep their analysis records side by side rather than overwriting the
 	// last graph whenever a checkout changes the root module.
@@ -1109,7 +1109,12 @@ func (a *analyzer) resolveRule(l label, r *rule) (target, error) {
 	if err != nil {
 		return target{}, err
 	}
-	vars, err := a.templateVariables(l.pkg, r.templateDeps)
+	var tools []string
+	var toolInputs *[]string
+	if r.kind == "genrule" {
+		toolInputs = &tools
+	}
+	vars, err := a.templateVariables(l.pkg, r.templateDeps, toolInputs)
 	if err != nil {
 		return target{}, err
 	}
@@ -1218,7 +1223,6 @@ func (a *analyzer) resolveRule(l label, r *rule) (target, error) {
 		}
 		return t, err
 	}
-	var tools []string
 	var run *runAction
 	if len(r.tools) > 0 {
 		cfg, err := a.execution()

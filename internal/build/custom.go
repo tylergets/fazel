@@ -1295,7 +1295,7 @@ func (a *analyzer) configureContext(thread *starlark.Thread, l label, r *rule, c
 	actions := ctx.actions
 	if len(r.templateDeps) != 0 {
 		var err error
-		actions.templateVars, err = a.templateVariables(l.pkg, r.templateDeps)
+		actions.templateVars, err = a.templateVariables(l.pkg, r.templateDeps, nil)
 		if err != nil {
 			return nil, err
 		}

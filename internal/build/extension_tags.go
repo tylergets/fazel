@@ -180,9 +180,14 @@ func (a *analyzer) coerceAttribute(from, fn, k string, kind, value starlark.Valu
 			if prefix != "" && strings.HasPrefix(text, "@") {
 				alias, rest, explicit := strings.Cut(text[1:], "//")
 				owner, _ := splitRepository(from)
-				dest := a.repos.redirects[prefix][alias]
+				redirects, extension := a.repos.redirects[prefix]
+				dest := redirects[alias]
 				_, known := a.repos.imports(owner)[alias]
-				if dest.alias != "" || !known && validRepo(alias) && a.repos.pending[prefix+alias] != nil {
+				// An extension can emit a dependency's repository after its
+				// consumer (e.g. rules_distroless filemaps). The extension's
+				// complete scope is available by the time the label is read.
+				sibling := extension || a.repos.pending[prefix+alias] != nil
+				if dest.alias != "" || sibling && !known && alias != "bazel_tools" && validRepo(alias) {
 					if !explicit {
 						rest = ":" + alias
 					}

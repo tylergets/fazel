@@ -92,7 +92,7 @@ type resolvedToolchain struct {
 }
 
 // The toolchains attribute can name concrete provider targets or types.
-func (a *analyzer) templateVariables(pkg string, deps stringList) (map[string]string, error) {
+func (a *analyzer) templateVariables(pkg string, deps stringList, tools *[]string) (map[string]string, error) {
 	if len(deps) == 0 {
 		return nil, nil
 	}
@@ -118,6 +118,15 @@ func (a *analyzer) templateVariables(pkg string, deps stringList) (map[string]st
 			return nil, fmt.Errorf("%s does not provide TemplateVariableInfo", l)
 		}
 		addTemplateVariables(vars, info)
+		// Genrules can invoke a tool solely via a Make variable such as
+		// $(ZSTD_BIN). Its files belong to the action, not to $(SRCS).
+		if tools != nil {
+			if t.defaults != nil {
+				*tools = t.defaults.appendNames(*tools)
+			} else {
+				*tools = append(*tools, t.files...)
+			}
+		}
 	}
 	return vars, nil
 }
