@@ -1090,6 +1090,7 @@ func (r *rule) bindAttr(p *loader, f *ruleField, supplied starlark.Value) error 
 type textAction struct {
 	executable    bool              // requested mode distinguishes producers during analysis
 	Content       string            `json:",omitempty"`
+	Packed        *packedText       `json:",omitempty"`
 	Substitutions [][2]string       `json:",omitempty"`
 	Args          *argChunk         `json:",omitempty"`
 	Manifest      map[string]string `json:",omitempty"` // logical path -> exec path, resolved on this worker

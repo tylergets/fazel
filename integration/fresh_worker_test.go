@@ -100,7 +100,7 @@ func BenchmarkFreshWorker(b *testing.B) {
 	s := setup(b)
 	b.Setenv("USE_BAZEL_VERSION", "9.3.3")
 	sdk := project{"rules_ts 3.9.2 + TypeScript 7.0.2 + Vitest", vitestProject.src, vitestProject.targets, 3539}
-	for _, p := range []project{tarProject, vitestProject, linkedProject, sdk, conversionProject, ruffProject, lintProject, modernConversionProject, descriptorProject, goGenerator, otelProject} {
+	for _, p := range []project{tarProject, vitestProject, linkedProject, sdk, conversionProject, ruffProject, lintProject, modernConversionProject, descriptorProject, goGenerator, otelProject, licenseWorkspace(b, 4095)} {
 		b.Run(p.name, func(b *testing.B) {
 			switch p.name {
 			case otelProject.name:

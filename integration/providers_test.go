@@ -2,6 +2,9 @@ package integration_test
 
 import (
 	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -9,6 +12,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"fazel/internal/cache"
 )
 
 // A provider carries a generated file across packages. The default output
@@ -201,17 +206,64 @@ func BenchmarkLicenseAnalysis(b *testing.B) {
 	samples.report(b)
 }
 
+func BenchmarkLicenseWarm(b *testing.B) {
+	s := setup(b)
+	b.Setenv("USE_BAZEL_VERSION", "9.3.3")
+	p := licenseWorkspace(b, 4095)
+	ref := p.checkout(b)
+	run(b, ref, os.Getenv("BAZEL_9"), bazel9Args(b.TempDir(), "build", p.targets...)...)
+	want := p.products(b, filepath.Join(ref, "bazel-bin"))
+	s.benchmarkEdits(b, p, want, 0, func(string, int) {})
+}
+
 func editLicense(t testing.TB, dir string) {
 	editArchiveSource(t, filepath.Join(dir, "lib/sub/BUILD"), "//:notice1", "//:notice2")
 }
 
-func BenchmarkLicenses(b *testing.B) {
-	b.Setenv("USE_BAZEL_VERSION", "9.3.3")
-	p := licenseWorkspace(b, 4095)
-	editArchiveSource(b, filepath.Join(os.Getenv(p.src), "BUILD"), `licenses_used(name="manifest", deps=[":bundle"])`,
+func licenseDigestWorkspace(t testing.TB, count int) project {
+	t.Helper()
+	t.Setenv("USE_BAZEL_VERSION", "9.3.3")
+	p := licenseWorkspace(t, count)
+	editArchiveSource(t, filepath.Join(os.Getenv(p.src), "BUILD"), `licenses_used(name="manifest", deps=[":bundle"])`,
 		`licenses_used(name="manifest", deps=[":bundle"])
 genrule(name="digest", srcs=[":manifest"], outs=["manifest.sha256"], cmd="sha256sum < $< > $@")`)
 	p.targets, p.count = []string{"//:digest"}, 2
+	return p
+}
+
+// A cache with a 1 MiB entry limit can serve the graph and checksum,
+// but the worker has to reconstruct the missing JSON from the graph.
+func TestLicenseReportEviction(t *testing.T) {
+	s := setup(t)
+	p := licenseDigestWorkspace(t, 2047)
+	ref := p.checkout(t)
+	run(t, ref, os.Getenv("BAZEL_9"), bazel9Args(t.TempDir(), "build", p.targets...)...)
+	want := p.products(t, filepath.Join(ref, "bazel-bin"))
+	handler := cache.Store{Dir: t.TempDir()}.Handler()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPut && r.ContentLength > 1<<20 {
+			io.Copy(io.Discard, r.Body)
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		handler.ServeHTTP(w, r)
+	}))
+	defer server.Close()
+	remote := "--remote-cache=" + server.URL
+	s.build(t, p.checkout(t), t.TempDir(), remote, "--remote-upload", "//:digest")
+	dir, disk := p.checkout(t), t.TempDir()
+	st := s.build(t, dir, disk, remote, "//:digest")
+	if !st.Hit || st.Evaluations != 0 || st.Executed != 1 || st.Restored != 1 {
+		t.Fatalf("expected just the missing report to run: %+v", st)
+	}
+	compareProducts(t, want, p.products(t, filepath.Join(dir, "fazel-bin")))
+	if st := s.build(t, dir, disk, "//:digest"); !st.Hit || st.Restored != 2 {
+		t.Fatalf("offline reuse after recovery: %+v", st)
+	}
+}
+
+func BenchmarkLicenses(b *testing.B) {
+	p := licenseDigestWorkspace(b, 4095)
 	benchmarkProjects(b, []project{p}, `- Reproduce with `+"`./scripts/benchmark.sh --licenses 3`"+`. The upstream
   licenses_used macro and gather_licenses_info aspect collect 4,095 MIT
   notices from overlapping filegroup closures. Two more targets reuse

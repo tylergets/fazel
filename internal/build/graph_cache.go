@@ -2,6 +2,7 @@ package build
 
 import (
 	"bytes"
+	"compress/flate"
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
@@ -455,6 +456,51 @@ func (r *graphRecord) packRepoFiles() int {
 // checksum covers the metadata and the concatenated literal bytes together.
 const largeLiteral = 16 << 10
 
+// A large FileWrite also exists in the action cache. Keep a compact
+// fallback in the graph so a hit needs neither a second full transfer
+// nor a second hash of the text. Only inflate on an action miss.
+type packedText struct {
+	Size   int
+	Digest string
+	data   []byte
+}
+
+const maxPackedText = 64 << 20
+
+func packText(content string) *packedText {
+	if len(content) < cache.StreamThreshold || len(content) > maxPackedText {
+		return nil
+	}
+	var buf bytes.Buffer
+	w, _ := flate.NewWriter(&buf, flate.BestSpeed)
+	// Avoid copying the entire string to feed the compressor. Stop early
+	// for poorly compressible payloads rather than retaining two copies.
+	var chunk [64 << 10]byte
+	for rest := content; rest != ""; {
+		n := copy(chunk[:], rest)
+		if _, err := w.Write(chunk[:n]); err != nil || buf.Len() > len(content)/4 {
+			return nil
+		}
+		rest = rest[n:]
+	}
+	if w.Close() != nil || buf.Len() > len(content)/4 {
+		return nil
+	}
+	return &packedText{Size: len(content), Digest: cache.Digest([]byte(content)), data: buf.Bytes()}
+}
+
+func (p *packedText) unpack() (string, error) {
+	r := flate.NewReader(bytes.NewReader(p.data))
+	defer r.Close()
+	var out strings.Builder
+	out.Grow(p.Size)
+	n, err := io.Copy(&out, io.LimitReader(r, int64(p.Size)+1))
+	if err != nil || n != int64(p.Size) || cache.Digest([]byte(out.String())) != p.Digest {
+		return "", fmt.Errorf("corrupt packed write")
+	}
+	return out.String(), nil
+}
+
 func encodeGraph(g graph) ([]byte, error) {
 	record := graphRecord{graph: g}
 	rawSize := record.packRepoFiles()
@@ -495,6 +541,12 @@ func encodeGraph(g graph) ([]byte, error) {
 		if literal {
 			text := *a.Text
 			size := len(text.Content)
+			if len(a.Inputs) == 0 {
+				text.Packed = packText(text.Content)
+				if text.Packed != nil {
+					size = len(text.Packed.data)
+				}
+			}
 			record.Literals = append(record.Literals, [2]int{i, size})
 			rawSize += size
 			text.Content = ""
@@ -538,7 +590,11 @@ func encodeGraph(g graph) ([]byte, error) {
 	}
 	data = append(slices.Grow(data, rawSize+1), 0)
 	for _, literal := range record.Literals {
-		data = append(data, g.Actions[literal[0]].Text.Content...)
+		if packed := record.Actions[literal[0]].Text.Packed; packed != nil {
+			data = append(data, packed.data...)
+		} else {
+			data = append(data, g.Actions[literal[0]].Text.Content...)
+		}
 	}
 	for _, file := range record.RepoFiles {
 		data = append(data, g.Repositories[file.Repo].Generated[file.Name].Data...)
@@ -558,10 +614,20 @@ func decodeGraph(data []byte) (graph, bool) {
 	prev := -1
 	for _, literal := range record.Literals {
 		i, n := literal[0], literal[1]
-		if i <= prev || i >= len(record.Actions) || record.Actions[i].Text == nil || n < largeLiteral || n > len(raw) {
+		if i <= prev || i >= len(record.Actions) || record.Actions[i].Text == nil || n <= 0 || n > len(raw) {
 			return graph{}, false
 		}
-		record.Actions[i].Text.Content = string(raw[:n])
+		text := record.Actions[i].Text
+		if p := text.Packed; p != nil {
+			if p.Size < cache.StreamThreshold || p.Size > maxPackedText || n > p.Size/4 || len(p.Digest) != 2*sha256.Size {
+				return graph{}, false
+			}
+			p.data = raw[:n:n]
+		} else if n >= largeLiteral {
+			text.Content = string(raw[:n])
+		} else {
+			return graph{}, false
+		}
 		raw, prev = raw[n:], i
 	}
 	for _, entry := range record.RepoFiles {
@@ -622,6 +688,11 @@ func decodeGraph(data []byte) (graph, bool) {
 	}
 	for i := range record.Actions {
 		a := &record.Actions[i]
+		if text := a.Text; text != nil && text.Packed != nil {
+			if text.Packed.data == nil || len(a.Inputs) != 0 || text.Content != "" || text.Manifest != nil || text.Args != nil {
+				return graph{}, false
+			}
+		}
 		if a.Run != nil && a.Run.UnusedInputs != nil && a.validateUnusedInputs() != nil {
 			return graph{}, false
 		}

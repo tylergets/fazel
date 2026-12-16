@@ -150,10 +150,16 @@ func (e *executor) execute(ctx context.Context, a *action, stageJobs int) (bool,
 				platform = key
 			}
 		}
-		if a.Text != nil && len(a.Text.Content) >= largeLiteral && len(a.Inputs) == 0 {
+		if text := a.Text; text != nil && len(a.Inputs) == 0 && (text.Packed != nil || len(text.Content) >= largeLiteral) {
 			// Literal writes have no tools or input files. Hash the payload
 			// directly instead of embedding a second JSON copy in the key.
-			key = cache.Key("write", []any{e.platform, a.Outputs, cache.Digest([]byte(a.Text.Content))})
+			var digest string
+			if text.Packed != nil {
+				digest = text.Packed.Digest
+			} else {
+				digest = cache.Digest([]byte(text.Content))
+			}
+			key = cache.Key("write", []any{e.platform, a.Outputs, digest})
 		} else if a.Depfile != "" {
 			manifest = cache.Key("includes", []any{platform, a, a.headers.digest, e.files[a.Inputs[0]].digest})
 			if mask, ok := store.Get(manifest); ok && len(mask) == 1+len(a.headers.names) && mask[0] == 1 {
@@ -238,6 +244,13 @@ func (e *executor) execute(ctx context.Context, a *action, stageJobs int) (bool,
 		if message := e.messages[a.Outputs[0]]; message != "" {
 			defer e.progress.Activity(message)()
 		}
+	}
+	if a.Text != nil && a.Text.Packed != nil {
+		content, err := a.Text.Packed.unpack()
+		if err != nil {
+			return false, err
+		}
+		a.Text.Content = content
 	}
 	// A terminal write needs neither a shell nor a private execution tree.
 	if a.Text != nil && len(a.Inputs) == 0 && len(e.files[a.Outputs[0]].producer.children) == 0 {
