@@ -204,6 +204,7 @@ func (e *executor) captureTree(dir string, t *pendingTree, key string, store cac
 	data := record.Bytes()
 	if key != "" {
 		store.PutWithDigest(key, data, &out.digest)
+		t.key = key
 	} else if len(out.producer.children) > 0 {
 		out.digest = cache.Digest(data)
 	}
@@ -374,8 +375,8 @@ func (e *executor) unpackTree(tree, dir string, src io.Reader, stage func(string
 	return nil
 }
 
-// A large restored SDK can span hundreds of MiB. Remember the identities
-// of its published members locally, never in the portable action record.
+// Even small npm packages can contain hundreds of files. Remember the
+// identities of published members locally, never in the portable record.
 // Include the cache file itself so a truncated or replaced record goes
 // through the usual verification and recovery path.
 // If stage is set, snapshot each file during the walk. The private tree is
@@ -385,7 +386,7 @@ func (e *executor) treeStamp(dir, key, stage string) string {
 		return ""
 	}
 	record, err := e.store.RecordInfo(key)
-	if err != nil || !record.Mode().IsRegular() || record.Size() < cache.StreamThreshold {
+	if err != nil || !record.Mode().IsRegular() {
 		return ""
 	}
 	id := cache.FileIdentity(key, record)
@@ -474,6 +475,7 @@ func (e *executor) restoreTree(t *pendingTree, key string, store cache.Store) (b
 		out.data = data
 	}
 	t.discard()
+	t.key = key
 	var err error
 	t.tmp, err = newTree(e.outputPath(name))
 	if err != nil {

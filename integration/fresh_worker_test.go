@@ -81,6 +81,19 @@ func (s suite) benchmarkEdits(b *testing.B, p project, want map[string]fingerpri
 	samples.report(b)
 }
 
+// Reuse the same checkout and verify every npm member, link and launcher
+// against the Bazel build after each timed command.
+func BenchmarkVitestWarm(b *testing.B) {
+	s := setup(b)
+	b.Setenv("USE_BAZEL_VERSION", "9.3.3")
+	p := vitestProject
+	ref := p.checkout(b)
+	run(b, ref, os.Getenv("BAZEL_9"), bazel9Args(b.TempDir(), "build", append([]string{"--jobs=8"}, p.targets...)...)...)
+	want := p.products(b, filepath.Join(ref, "bazel-bin"))
+	p.targets = append([]string{"--jobs=8", "--repository_disable_download"}, p.targets...)
+	s.benchmarkEdits(b, p, want, 0, func(string, int) {})
+}
+
 // Prime each server with its own binary. The client has no prior checkout,
 // extracted repositories, analysis records or action results.
 func BenchmarkFreshWorker(b *testing.B) {

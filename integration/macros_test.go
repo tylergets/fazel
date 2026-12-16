@@ -654,6 +654,14 @@ inspect = rule(implementation=_inspect, attrs={"srcs": attr.label_list(), "extra
 			t.Fatalf("damaged tree %s: %+v", strategy, st)
 		}
 		check(dir, want)
+		// Adding an entry to a small tree must invalidate its local stamp
+		// even if every previously published file is still intact.
+		writeWorkspace(t, dir, map[string]string{"fazel-bin/types/stale.d.ts": "obsolete\n"})
+		st = s.build(t, dir, local, flags[0], "//:inspect")
+		if !st.Hit || st.Restored != 2 {
+			t.Fatalf("dirty tree %s: %+v", strategy, st)
+		}
+		check(dir, want)
 		// The consumer may change its private copy, never the verified
 		// producer output, even when staging uses filesystem snapshots.
 		writeWorkspace(t, dir, map[string]string{"extra": "mutate\n"})

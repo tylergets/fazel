@@ -217,6 +217,10 @@ and ten copied sources. A symbolic `macro()` in `//tools/test:defs.bzl`
 declares the eight `js_test` targets. The tests load Vitest through these
 links in runfiles.
 
+In the same checkout, Fazel verifies small package trees in place instead
+of replacing them on each cache hit. This cut median warm build time for
+the eight targets from [70.08 to 18.72 ms](benchmarks/VITEST_WARM.md).
+
 `TestNodeRelease` selects Node.js 26.13.1 through `.nvmrc` and adds a
 `js_binary` coverage helper. It compares 821 products and reconstructs the
 SDK offline in a new checkout. The network test also starts a fresh HTTP
