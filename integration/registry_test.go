@@ -1562,6 +1562,34 @@ sdk = repository_rule(implementation=_sdk, attrs={"digest":attr.string()})`,
 	if err != nil || string(data) != "original" {
 		t.Fatalf("exposed version path: %q: %s, %v", result, data, err)
 	}
+	// Replay a reproducible directory walk on a BUILD edit, then change
+	// observations from the original walk without changing its arguments.
+	writeWorkspace(t, dir, map[string]string{
+		"sdk.bzl": `def _sdk(ctx):
+    ctx.download_and_extract("https://example.invalid/sdk.tar", sha256=ctx.attr.digest, output="lib")
+    names = [child.basename for child in ctx.path("lib").readdir()]
+    ctx.file("report", ",".join(names) + ctx.getenv("SDK_MODE") + ctx.read(Label("//:suffix")))
+    ctx.file("BUILD", 'exports_files(["report", "lib/VERSION"])')
+    return ctx.repo_metadata(reproducible=True)
+sdk = repository_rule(implementation=_sdk, attrs={"digest":attr.string()})`,
+		"suffix": "!",
+	})
+	t.Setenv("SDK_MODE", "a")
+	if got := build(); got != "VERSIONa!original" {
+		t.Fatal(got)
+	}
+	editArchiveSource(t, filepath.Join(dir, "BUILD"), "# reload", "# reload again")
+	if got := build(); got != "VERSIONa!original" {
+		t.Fatal(got)
+	}
+	writeWorkspace(t, dir, map[string]string{"suffix": "?"})
+	if got := build(); got != "VERSIONa?original" {
+		t.Fatal(got)
+	}
+	t.Setenv("SDK_MODE", "b")
+	if got := build(); got != "VERSIONb?original" {
+		t.Fatal(got)
+	}
 }
 
 func TestDirectRepoRules(t *testing.T) {

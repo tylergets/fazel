@@ -38,6 +38,8 @@ func (w *repoWork) beginWalk() error {
 	w.walk, err = os.OpenRoot(dir)
 	if err != nil {
 		os.RemoveAll(dir)
+	} else {
+		w.walked = true
 	}
 	return err
 }

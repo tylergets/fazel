@@ -1,6 +1,7 @@
 package build
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -96,8 +97,9 @@ type repoInputs struct {
 }
 
 type repoRecord struct {
-	Inputs repoInputs
-	Files  map[string]repoFile
+	Inputs  repoInputs
+	Files   map[string]repoFile `json:",omitempty"`
+	Archive *archiveSource      `json:",omitempty"`
 }
 
 // A tool built from a vendored repository can watch thousands of files.
@@ -138,18 +140,40 @@ func generatedManifest(files map[string]repoFile) map[string]repoFile {
 // Only reuse successful, explicitly reproducible imports with pinned
 // downloads or tools run against immutable dependencies.
 func (w *repoWork) remember(key string, repo *repository) {
-	if key == "" || w.dynamicInputs || len(repo.Generated) == 0 ||
-		len(w.downloads) == 0 && (!w.inputs.Executed || len(w.inputs.Trees) == 0) {
+	if key == "" || w.dynamicInputs {
 		return
 	}
 	local := cache.Store{Dir: w.a.store.Dir}
-	files := generatedManifest(repo.Generated)
-	for name, file := range files {
-		if file.Blob != "" {
-			local.Put(cache.Key("repository-file", file.Blob), repo.Generated[name].Data)
+	record := repoRecord{Inputs: w.inputs}
+	if repo.Archive != nil {
+		// Repeating an SDK walk after a BUILD edit can require a whole
+		// second extraction. Keep the final recipe, never the SDK bytes.
+		if !w.walked || !repo.Archive.pinned() || w.inputs.Executed {
+			return
+		}
+		root, err := os.Getwd()
+		if err != nil {
+			return
+		}
+		for _, file := range repo.Archive.Files {
+			if len(file.Data) >= largeLiteral || file.Metadata != nil ||
+				bytes.Contains(file.Data, []byte(w.a.store.Dir)) || bytes.Contains(file.Data, []byte(root)) {
+				return
+			}
+		}
+		record.Archive = repo.Archive
+	} else {
+		if len(repo.Generated) == 0 || len(w.downloads) == 0 && (!w.inputs.Executed || len(w.inputs.Trees) == 0) {
+			return
+		}
+		record.Files = generatedManifest(repo.Generated)
+		for name, file := range record.Files {
+			if file.Blob != "" {
+				local.Put(cache.Key("repository-file", file.Blob), repo.Generated[name].Data)
+			}
 		}
 	}
-	data, err := json.Marshal(repoRecord{w.inputs, files})
+	data, err := json.Marshal(record)
 	if err == nil {
 		local.Put(key, data)
 	}
@@ -162,7 +186,15 @@ func (w *repoWork) reuse(key string) *repository {
 	local := cache.Store{Dir: w.a.store.Dir}
 	data, ok := local.Get(key)
 	var cached repoRecord
-	if !ok || json.Unmarshal(data, &cached) != nil || len(cached.Files) == 0 || !cached.Inputs.Paths.valid() {
+	if !ok || json.Unmarshal(data, &cached) != nil || !cached.Inputs.Paths.valid() {
+		return nil
+	}
+	repo := &repository{Generated: cached.Files, Archive: cached.Archive}
+	if cached.Archive != nil {
+		if !cached.Archive.pinned() || !repo.archiveReady(w.a.store.Dir) {
+			return nil
+		}
+	} else if len(cached.Files) == 0 {
 		return nil
 	}
 	for name, digest := range cached.Inputs.Env {
@@ -218,9 +250,10 @@ func (w *repoWork) reuse(key string) *repository {
 	if cached.Inputs.Executed {
 		repositoryToolPath(w.a.graph.RepoEnv)
 	}
-	repo := &repository{Generated: cached.Files}
-	if err := repo.materializeGenerated(w.a.repositoryCache); err != nil {
-		return nil
+	if cached.Archive == nil {
+		if err := repo.materializeGenerated(w.a.repositoryCache); err != nil {
+			return nil
+		}
 	}
 	for name, digest := range cached.Inputs.Sources {
 		w.trackSource(name, digest)

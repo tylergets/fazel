@@ -33,6 +33,7 @@ type repoWork struct {
 	archive       *archiveSource
 	probe         *archiveProbe
 	walk          *os.Root
+	walked        bool // retain the observation after closing the private extraction
 	snapshots     map[string]bool
 	commandTree   *archiveCommand
 	metadata      map[string]metadataFile

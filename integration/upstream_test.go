@@ -135,6 +135,9 @@ func (p project) actions() int {
 	if p.name == pyImageProject.name {
 		return 13 // launcher, venv, mapping and labels, then layer, manifest, tarball and layout
 	}
+	if p.name == hermeticImageProject.name {
+		return 14 // hermetic runtime file list and digest, launcher, venv and image through tarball
+	}
 	if p.src == imageProject.src {
 		// Shared labels file, two entrypoints, layers, manifests and tarballs.
 		count := 9

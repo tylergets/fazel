@@ -30,6 +30,11 @@ var jammyProject = project{"rules_distroless 0.9.4 + rules_img 0.3.28", "JAMMY_S
 	"--repository_disable_download", "//:control", "//:image", "//:tarball",
 }, 9}
 
+var hermeticImageProject = project{"CPython 3.15.2 + rules_img 0.3.28", imageProject.src, []string{
+	"//tools/oci/hermetic_python:jammy",
+	"//tools/oci/hermetic_python:image", "//tools/oci/hermetic_python:tarball",
+}, 18}
+
 var goImageProject = project{"rules_go 0.65.0 + rules_img 0.3.28", goGenerator.src, []string{
 	"//maestro/otel_collector:image", "//maestro/otel_collector:tarball", "//maestro/otel_collector:layout",
 }, 802}
@@ -150,25 +155,37 @@ func TestPyOCI(t *testing.T) {
 // flag advertises "install_only" via FeatureFlagInfo, even though its raw
 // BuildSettingInfo value remains "auto".
 func TestHermeticPythonRuntime(t *testing.T) {
-	t.Run("default", func(t *testing.T) { checkPythonRuntime(t, "") })
-	t.Run("3.15", func(t *testing.T) {
-		checkPythonRuntime(t, `
+	t.Run("default", func(t *testing.T) { checkPythonRuntime(t, false) })
+	t.Run("3.15", func(t *testing.T) { checkPythonRuntime(t, true) })
+}
+
+func pythonRuntimeOracle(t testing.TB, image bool) (project, string, map[string]fingerprint) {
+	t.Helper()
+	t.Setenv("USE_BAZEL_VERSION", "9.3.3")
+	dir := t.TempDir()
+	module := imageModule(t)
+	p := project{"rules_python hermetic runtime", "PY_RUNTIME_SRC", []string{"//tools/oci/hermetic_python:jammy"}, 2}
+	build := `load(":runtime.bzl", "runtime")
+runtime(name="jammy")`
+	if image {
+		p = hermeticImageProject
+		module += `
 python = use_extension("@rules_python//python/extensions:python.bzl", "python")
 python.defaults(python_version="3.15")
 python.toolchain(python_version="3.15")
 use_repo(python, "python_3_15", "pythons_hub")
-register_toolchains("@pythons_hub//:all")`)
-	})
-}
-
-func checkPythonRuntime(t *testing.T, registration string) {
-	s := setup(t)
-	t.Setenv("USE_BAZEL_VERSION", "9.3.3")
-	dir := t.TempDir()
+register_toolchains("@pythons_hub//:all")`
+		build = `load("@rules_python//python:py_binary.bzl", "py_binary")
+load("@rules_img//img:image.bzl", "image_from_binary")
+` + build + `
+py_binary(name="worker", srcs=["worker.py"], legacy_create_init=False)
+image_from_binary(name="image", binary=":worker", path="/app/worker")
+filegroup(name="tarball", srcs=[":image"], output_group="oci_tarball")`
+		writeWorkspace(t, dir, map[string]string{"tools/oci/hermetic_python/worker.py": "import sys\nprint(sys.version)\n"})
+	}
 	writeWorkspace(t, dir, map[string]string{
-		"MODULE.bazel": imageModule(t) + registration,
-		"tools/oci/hermetic_python/BUILD": `load(":runtime.bzl", "runtime")
-runtime(name="jammy")`,
+		"MODULE.bazel":                    module,
+		"tools/oci/hermetic_python/BUILD": build,
 		"tools/oci/hermetic_python/runtime.bzl": `TYPE = "@bazel_tools//tools/python:toolchain_type"
 def _impl(ctx):
     rt = ctx.toolchains[TYPE].py3_runtime
@@ -183,24 +200,39 @@ def _impl(ctx):
 runtime = rule(implementation=_impl, toolchains=[TYPE],
                outputs={"files":"%{name}.files", "digest":"%{name}.sha256"})`,
 	})
-	p := project{"rules_python hermetic runtime", "PY_RUNTIME_SRC", []string{
-		"--repository_disable_download", "//tools/oci/hermetic_python:jammy",
-	}, 2}
 	t.Setenv(p.src, dir)
 	oracle := p.checkout(t)
-	run(t, oracle, os.Getenv("BAZEL_9"), bazel9Args(t.TempDir(), "build", "--repo_env=RULES_PYTHON_PYCACHE_DIR=/dev/null", p.targets[1])...)
-	want := p.products(t, filepath.Join(oracle, "bazel-bin"))
-	s.checkProjectCaches(t, p, want)
-	if registration == "" {
+	args := bazel9Args(t.TempDir(), "build", "--repo_env=RULES_PYTHON_PYCACHE_DIR=/dev/null")
+	run(t, oracle, os.Getenv("BAZEL_9"), append(args, p.targets...)...)
+	return p, oracle, p.products(t, filepath.Join(oracle, "bazel-bin"))
+}
+
+func checkPythonRuntime(t *testing.T, image bool) {
+	s := setup(t)
+	p, oracle, want := pythonRuntimeOracle(t, image)
+	p.targets = append([]string{"--repository_disable_download"}, p.targets...)
+	_, _, primed := s.checkProjectCaches(t, p, want)
+	if !image {
 		return
 	}
+	const pkg = "tools/oci/hermetic_python"
+	// A BUILD edit forces analysis in a fresh checkout. The reproducible
+	// SDK walk must be reusable even after the original tarball is gone.
+	reload := p.checkout(t)
+	editArchiveSource(t, filepath.Join(reload, pkg, "BUILD"), `runtime(name=`, "# reload\nruntime(name=")
+	dist := os.Getenv("BAZEL_DISTDIR")
+	omitDistFiles(t, "cpython-3.15.", ".tar.gz")
+	if st := s.build(t, reload, primed, p.targets...); st.Hit || st.Executed != 0 || st.Restored != p.actions() {
+		t.Fatalf("expected cached SDK and actions after BUILD edit: %+v", st)
+	}
+	compareProducts(t, want, p.products(t, filepath.Join(reload, "fazel-bin")))
+	t.Setenv("BAZEL_DISTDIR", dist)
 	// Bazel 7 can't parse rules_python 2.5.2's flag_alias. Check Fazel's
 	// legacy native-rule mode against Bazel 9 with the old repo separator.
 	// The Windows cc_import targets in the SDK must stay unconfigured.
 	t.Setenv("USE_BAZEL_VERSION", "7.6.0")
 	legacy := p.checkout(t)
 	s.build(t, legacy, t.TempDir(), p.targets...)
-	const pkg = "tools/oci/hermetic_python"
 	report := filepath.Join(oracle, "bazel-bin", pkg, "jammy.files")
 	data, err := os.ReadFile(report)
 	if err != nil || !strings.Contains(string(data), "rules_python++python+python_3_15_") {
@@ -212,9 +244,22 @@ runtime = rule(implementation=_impl, toolchains=[TYPE],
 		t.Fatalf("legacy Python 3.15 runtime file list differs: %v", err)
 	}
 	digest := pkg + "/jammy.sha256"
-	if p.products(t, filepath.Join(legacy, "fazel-bin"))[digest] != want[digest] {
+	if p.scan(t, filepath.Join(legacy, "fazel-bin"), legacy)[digest] != want[digest] {
 		t.Fatal("legacy Python 3.15 interpreter differs")
 	}
+}
+
+func BenchmarkHermeticPythonEdits(b *testing.B) {
+	s := setup(b)
+	p, _, want := pythonRuntimeOracle(b, true)
+	const file = "tools/oci/hermetic_python/BUILD"
+	src, err := os.ReadFile(filepath.Join(os.Getenv(p.src), file))
+	if err != nil {
+		b.Fatal(err)
+	}
+	s.benchmarkEdits(b, p, want, 0, func(dir string, i int) {
+		writeWorkspace(b, dir, map[string]string{file: fmt.Sprintf("%s\n# edit %d\n", src, i)})
+	})
 }
 
 func jammyWorkspace(t testing.TB) {

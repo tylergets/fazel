@@ -67,9 +67,14 @@ func (s suite) benchmarkEdits(b *testing.B, p project, want map[string]fingerpri
 			st := c.build(b, c.dir, c.disk, args...)
 			wall := time.Since(start)
 			b.StopTimer()
-			// The old lockfile implementation reanalyzes on every edit.
-			requireHit := c.name == "fazel" || executions != 0
-			if requireHit && (!st.Hit || st.Evaluations != 0) || st.Executed != executions || st.Restored != p.actions()-executions {
+			// BUILD edits always reanalyze. The old lockfile implementation
+			// also reanalyzes when an unrelated fact changes.
+			reanalyze := p.name == hermeticImageProject.name
+			allowMiss := c.name == "baseline" && p.src == lintProject.src
+			if !allowMiss && (st.Hit == reanalyze || (st.Evaluations > 0) != reanalyze) {
+				b.Fatalf("%s edit: expected reanalysis=%t, got %+v", c.name, reanalyze, st)
+			}
+			if st.Executed != executions || st.Restored != p.actions()-executions {
 				b.Fatalf("%s edit: %+v", c.name, st)
 			}
 			compareProducts(b, want, p.productsWithCache(b, filepath.Join(c.dir, "fazel-bin"), c.disk))
