@@ -236,7 +236,7 @@ func (p *loader) defineAspect(thread *starlark.Thread, _ *starlark.Builtin, args
 }
 
 func (a *analyzer) dependency(dep label, child target) *dependency {
-	d := &dependency{labelValue: labelValue{dep}, actual: child.actual, cfg: child.cfg, generator: child.generator, files: child.defaults, providers: child.providers}
+	d := &dependency{label: dep, actual: child.actual, cfg: child.cfg, generator: child.generator, files: child.defaults, providers: child.providers}
 	// A Starlark dependency may forward only CcInfo. Leave the library's
 	// default archives and shared objects deferred until a file is used.
 	if child.cc != nil && d.providers[ccInfoProvider.key] == nil {
@@ -568,7 +568,7 @@ func (path aspectPath) propagate(value starlark.Value) (starlark.Value, error) {
 	switch v := value.(type) {
 	case *dependency:
 		if path == nil {
-			return v.labelValue, nil
+			return labelValue{v.label}, nil
 		}
 		if v.cfg == nil && v.generator == nil {
 			return v, nil
@@ -1086,7 +1086,9 @@ func defineProvider(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple
 
 // Label-valued ctx.attr entries are configured targets, not label strings.
 type dependency struct {
-	labelValue
+	// Targets are identity keys. Embedding labelValue would also promote
+	// Label.Cmp and conflate split configurations of the same label.
+	label
 	actual        *label
 	cfg           *analyzer
 	generator     *analyzer
@@ -1234,7 +1236,12 @@ func (d *dependency) defaultInfo() *starlarkstruct.Struct {
 	})
 }
 
-func (*dependency) Type() string { return "Target" }
+func (*dependency) Type() string            { return "Target" }
+func (*dependency) Freeze()                 {}
+func (*dependency) Truth() starlark.Bool    { return true }
+func (d *dependency) String() string        { return labelValue{d.label}.String() }
+func (d *dependency) Hash() (uint32, error) { return labelValue{d.label}.Hash() }
+
 func (d *dependency) AttrNames() []string {
 	names := []string{"data_runfiles", "default_runfiles", "files", "files_to_run", "label"}
 	if d.cfg != nil {
@@ -1257,7 +1264,7 @@ func (d *dependency) Attr(name string) (starlark.Value, error) {
 		if d.generator != nil && d.actual != nil {
 			return labelValue{*d.actual}, nil
 		}
-		return d.labelValue, nil
+		return labelValue{d.label}, nil
 	case "default_runfiles":
 		return d.defaultRunfiles(), nil
 	case "data_runfiles":
