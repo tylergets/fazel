@@ -12,11 +12,12 @@ import (
 var cppToolchainType = label{"external/bazel_tools/tools/cpp", "toolchain_type"}
 var ccToolchainInfo = &provider{key: "CcToolchainInfo"}
 
-// With the local GCC toolchain no custom allocator or profile was selected.
+// With the local GCC toolchain no custom allocator, libc or profile
+// (including its optional unzip tool) was selected.
 func unsetCppLabel(field starlark.Value) bool {
 	name, _ := starlark.AsString(field)
 	switch name {
-	case "custom_malloc", "fdo_optimize", "xbinary_fdo", "fdo_profile", "cs_fdo_profile",
+	case "custom_malloc", "libc_top", "zipper", "fdo_optimize", "xbinary_fdo", "fdo_profile", "cs_fdo_profile",
 		"fdo_prefetch_hints", "propeller_optimize", "memprof_profile", "proto_profile_path":
 		return true
 	}

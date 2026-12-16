@@ -205,6 +205,8 @@ func gccUnfilteredFlags(args []string, features ccFeatures) []string {
 type ccAttrs struct {
 	features                                                     featureRequests
 	textual                                                      stringList
+	linkerInputs                                                 stringList
+	linkFiles                                                    *fileSet
 	alwayslink                                                   starlark.Value
 	hdrs, deps, copts, linkopts, includes, defines, localDefines stringList
 	strip, prefix                                                string
@@ -215,7 +217,8 @@ func (c *ccAttrs) params() []any {
 	return []any{"hdrs?", (*labelList)(&c.hdrs), "deps?", (*labelList)(&c.deps), "copts?", &c.copts, "linkopts?", &c.linkopts,
 		"includes?", &c.includes, "defines?", &c.defines, "local_defines?", &c.localDefines,
 		"strip_include_prefix?", &c.strip, "include_prefix?", &c.prefix, "linkstatic?", &c.linkstatic,
-		"textual_hdrs?", (*labelList)(&c.textual), "alwayslink?", &c.alwayslink}
+		"textual_hdrs?", (*labelList)(&c.textual), "alwayslink?", &c.alwayslink,
+		"additional_linker_inputs?", (*labelList)(&c.linkerInputs)}
 }
 
 // Keep the dependency DAG rather than copying the full link closure into
@@ -230,6 +233,7 @@ type ccInfo struct {
 	localDefines                      stringList
 	textualCount, directDeps          int
 	linkInputs                        *fileSet
+	linkFiles                         *fileSet
 	alwayslink                        bool
 	features                          ccFeatures
 	archive                           string
@@ -318,7 +322,7 @@ func (a *analyzer) compile(l label, r *rule, srcs, hdrs, textual, runtimeFiles [
 		return target{}, fmt.Errorf("the GCC toolchain unconditionally implies feature %q", "strip_debug_symbols")
 	}
 	info := &ccInfo{owner: l, bin: strings.TrimSuffix(binPrefix, "/"), localDefines: opts.localDefines,
-		headers: append(hdrs, textual...), textualCount: len(textual), linkopts: opts.linkopts, features: features, deps: deps}
+		headers: append(hdrs, textual...), textualCount: len(textual), linkopts: opts.linkopts, linkFiles: opts.linkFiles, features: features, deps: deps}
 	info.alwayslink = opts.alwayslink != nil && bool(opts.alwayslink.Truth())
 	var links runfileLinks
 	repo, _ := splitRepository(l.pkg)
@@ -531,10 +535,22 @@ func (a *analyzer) link(bin string, info *ccInfo, shared bool) action {
 		args = append(args, "-Wl,--end-lib")
 	}
 	args = append(args, info.linkopts...)
+	// Linker scripts and other extra inputs are staged and hashed but only
+	// appear on the command line where the rule's linkopts reference them.
+	objectCount := len(objects)
+	if info.linkFiles != nil {
+		objects = info.linkFiles.appendNames(objects)
+	}
 	for _, dep := range order {
 		args = append(args, dep.linkopts...)
+		if dep.linkFiles != nil {
+			objects = dep.linkFiles.appendNames(objects)
+		}
 	}
 	args = appendGCCLinkLibs(args, info.features)
+	if len(objects) > objectCount {
+		objects = unique(objects)
+	}
 	return action{Inputs: objects, Outputs: []string{bin}, Args: args}
 }
 

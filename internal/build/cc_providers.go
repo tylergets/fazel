@@ -103,9 +103,13 @@ func (i *ccLinkerInput) CompareSameType(op syntax.Token, other starlark.Value, d
 	}
 }
 
-func newLinkerInput(owner labelValue, libraries *starlark.List, flags stringList) *ccLinkerInput {
+func newLinkerInput(owner labelValue, libraries *starlark.List, flags stringList, files *fileSet) *ccLinkerInput {
+	additional := emptyTags
+	if files != nil {
+		additional = starlark.NewList(files.flatten())
+	}
 	fields := starlarkstruct.FromStringDict(linkerInput, starlark.StringDict{
-		"owner": owner, "libraries": libraries, "user_link_flags": flags.list(), "additional_inputs": emptyTags,
+		"owner": owner, "libraries": libraries, "user_link_flags": flags.list(), "additional_inputs": additional,
 	})
 	fields.Freeze()
 	return &ccLinkerInput{fields, owner, flags}
@@ -115,8 +119,12 @@ func createLinkerInput(_ *starlark.Thread, fn *starlark.Builtin, args starlark.T
 	var owner labelValue
 	var flags starlark.Value
 	libs := &fileSet{}
-	if err := starlark.UnpackArgs(fn.Name(), args, kwargs, "owner", &owner, "libraries??", &libs, "user_link_flags??", &flags); err != nil {
+	var files *fileSet
+	if err := starlark.UnpackArgs(fn.Name(), args, kwargs, "owner", &owner, "libraries??", &libs, "user_link_flags??", &flags, "additional_inputs??", &files); err != nil {
 		return nil, err
+	}
+	if files != nil && files.elementType != "" {
+		return nil, fmt.Errorf("additional_inputs: expected a depset of files")
 	}
 	if libs.Truth() && libs.elementType != libraryToLink.key {
 		return nil, fmt.Errorf("expected a depset of LibraryToLink")
@@ -135,7 +143,7 @@ func createLinkerInput(_ *starlark.Thread, fn *starlark.Builtin, args starlark.T
 			opts = append(opts, flag)
 		}
 	}
-	return newLinkerInput(owner, starlark.NewList(libs.flatten()), opts), nil
+	return newLinkerInput(owner, starlark.NewList(libs.flatten()), opts, files), nil
 }
 
 func createLinkingContext(_ *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
@@ -192,7 +200,7 @@ func (c *ccInfo) linkerInputs() *fileSet {
 		if c.archive != "" {
 			libs.Append(libraryValue(c, nil))
 		}
-		inputs.direct = starlark.Tuple{newLinkerInput(labelValue{c.owner}, libs, c.linkopts)}
+		inputs.direct = starlark.Tuple{newLinkerInput(labelValue{c.owner}, libs, c.linkopts, c.linkFiles)}
 	}
 	c.linkInputs = inputs
 	return inputs
@@ -243,6 +251,13 @@ func newCcInfo(args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, er
 			return nil, fmt.Errorf("expected LinkerInput, got %s", input.Type())
 		}
 		result.linkopts = append(result.linkopts, item.flags...)
+		additional, _ := item.Attr("additional_inputs")
+		for file := range additional.(*starlark.List).Elements() {
+			if result.linkFiles == nil {
+				result.linkFiles = &fileSet{}
+			}
+			result.linkFiles.direct = append(result.linkFiles.direct, file)
+		}
 		libraries, _ := item.Attr("libraries")
 		for lib := range libraries.(*starlark.List).Elements() {
 			library, ok := lib.(*ccLibraryValue)

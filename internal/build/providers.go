@@ -322,6 +322,7 @@ func (a *analyzer) aspectRule(l label, r *rule, scope aspectScope, kind string, 
 		switch {
 		case r.cc != nil:
 			inputs["deps"], inputs["hdrs"], inputs["textual_hdrs"] = r.cc.deps, r.cc.hdrs, r.cc.textual
+			inputs["additional_linker_inputs"] = r.cc.linkerInputs
 		case r.java != nil:
 			inputs["deps"], inputs["runtime_deps"], inputs["exports"] = r.java.deps, r.java.runtime, r.java.exports
 			if r.kind == "java_import" {

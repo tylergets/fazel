@@ -567,7 +567,7 @@ func analyze(targets []string, store cache.Store, stats *Stats, opts Options) (g
 	if err != nil {
 		return graph{}, err
 	}
-	keyParts := []string{"graph-v160", runtime.GOOS, runtime.GOARCH, version, opts.Mode, opts.Command, os.Getenv("FAZEL_SCRIPT_SHELL"), ignoreDigest}
+	keyParts := []string{"graph-v161", runtime.GOOS, runtime.GOARCH, version, opts.Mode, opts.Command, os.Getenv("FAZEL_SCRIPT_SHELL"), ignoreDigest}
 	// Worktrees often build identical labels with different SDK versions.
 	// Keep their analysis records side by side rather than overwriting the
 	// last graph whenever a checkout changes the root module.
@@ -1177,6 +1177,24 @@ func (a *analyzer) resolveRule(l label, r *rule) (target, error) {
 		textual, err := get(r.cc.textual, false)
 		if err != nil {
 			return target{}, err
+		}
+		if len(r.cc.linkerInputs) != 0 {
+			// Keep generated files deferred until a link actually consumes
+			// them. Merely inspecting CcInfo must not run their producers.
+			r.cc.linkFiles = &fileSet{}
+			for _, text := range r.cc.linkerInputs {
+				dep, err := a.parseLabel(l.pkg, text)
+				if err != nil {
+					return target{}, err
+				}
+				child, err := a.resolve(dep, l.pkg)
+				if err != nil {
+					return target{}, err
+				}
+				files := a.dependency(dep, child).files
+				locations[dep] = files.appendNames(nil)
+				r.cc.linkFiles.transitive = append(r.cc.linkFiles.transitive, files)
+			}
 		}
 		ctx := makeContext{analyzer: a, pkg: l.pkg, binPrefix: binPrefix, locations: locations, vars: vars}
 		if err := ctx.expandCCOptions(r.cc); err != nil {

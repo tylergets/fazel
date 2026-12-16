@@ -396,6 +396,53 @@ report = rule(implementation=_report, attrs={"deps":attr.label_list()})`,
 // The non-PIC objects and archive must stay deferred in optimized builds.
 // A header consumer should not build or link double-conversion's objects.
 // Exercise both native -> Starlark inspection and Starlark -> native compile.
+func TestAdditionalLinkerInputs(t *testing.T) {
+	s := setup(t)
+	checkout := func() string {
+		dir := t.TempDir()
+		writeWorkspace(t, dir, map[string]string{
+			"WORKSPACE": "",
+			"3rdparty/ocp/BUILD.bazel": `load(":forward.bzl", "forward")
+genrule(name = "script", srcs = ["flags.in"], outs = ["flags.rsp"], cmd = "cp $< $@")
+cc_library(name = "api", additional_linker_inputs = [":script"], linkopts = ["@$(location :script)"])
+forward(name = "forwarded", dep = ":api")
+cc_binary(name = "app", srcs = ["main.cc"], deps = [":forwarded"],
+          additional_linker_inputs = ["direct.rsp"], linkopts = ["@$(location direct.rsp)"])`,
+			"3rdparty/ocp/forward.bzl": `def _forward(ctx):
+    inputs = ctx.attr.dep[CcInfo].linking_context.linker_inputs.to_list()
+    item = inputs[0]
+    extra = cc_common.create_linker_input(owner = ctx.label, user_link_flags = item.user_link_flags,
+                                          additional_inputs = depset(item.additional_inputs))
+    return [CcInfo(linking_context = cc_common.create_linking_context(linker_inputs = depset([extra])))]
+forward = rule(implementation = _forward, attrs = {"dep": attr.label(providers = [CcInfo])})`,
+			"3rdparty/ocp/main.cc":    "int main() { return 0; }\n",
+			"3rdparty/ocp/direct.rsp": "-Wl,--defsym,direct=10\n",
+			"3rdparty/ocp/flags.in":   "-Wl,--defsym,from_lib=11\n",
+		})
+		return dir
+	}
+	p := project{name: "additional linker inputs", targets: []string{"//3rdparty/ocp:app"}, count: 3}
+	oracle, dir, cache, root := checkout(), checkout(), t.TempDir(), t.TempDir()
+	build := func() map[string]fingerprint {
+		run(t, oracle, "bazel", bazelArgs(root, true, p.targets...)...)
+		return p.products(t, filepath.Join(oracle, "bazel-bin"))
+	}
+	want := build()
+	s.build(t, dir, cache, p.targets...)
+	compareProducts(t, want, p.products(t, filepath.Join(dir, "fazel-bin")))
+	for _, d := range []string{dir, oracle} {
+		editArchiveSource(t, filepath.Join(d, "3rdparty/ocp/flags.in"), "from_lib=11", "from_lib=12")
+	}
+	edited := build()
+	if want["3rdparty/ocp/app"] == edited["3rdparty/ocp/app"] {
+		t.Fatal("linker input did not affect the executable")
+	}
+	if st := s.build(t, dir, cache, p.targets...); !st.Hit || st.Executed != 2 || st.Restored != 1 {
+		t.Fatalf("expected only the linker input and executable to rerun: %+v", st)
+	}
+	compareProducts(t, edited, p.products(t, filepath.Join(dir, "fazel-bin")))
+}
+
 func TestCCCompilationContext(t *testing.T) {
 	s := setup(t)
 	checkout := func() string {

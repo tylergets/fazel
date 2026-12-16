@@ -56,6 +56,7 @@ def _impl(ctx):
     lines.append(str([f.path for f in ctx.files.deps]))
     lines.append(str(ctx.attr.tags))
     lines.append(ctx.file._def_parser.path if ctx.file._def_parser else "no parser")
+    lines.append(str([ctx.attr._libc_top, ctx.attr._zipper, ctx.file._zipper]))
     variables = ctx.var
     lines.extend([str((k, variables[k])) for k in sorted(variables.keys())])
     if "CC" in variables:
@@ -70,6 +71,12 @@ flags = rule(
     fragments = ["cpp", "platform"],
     attrs = {
         "_def_parser": semantics.get_def_parser(),
+        "_libc_top": attr.label(default = configuration_field(fragment = "cpp", name = "libc_top")),
+        "_zipper": attr.label(
+            default = configuration_field(fragment = "cpp", name = "zipper"),
+            allow_single_file = True,
+            cfg = "exec",
+        ),
         "_abi": attr.label(default = ":abi", providers = [config_common.FeatureFlagInfo]),
         "use_pic": attr.bool(default = True),
         "copts": attr.string_list(),
