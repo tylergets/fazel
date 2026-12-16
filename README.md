@@ -1540,7 +1540,8 @@ For graphs with at least 1 MiB of generated payloads, Fazel compresses
 eligible files individually. It keeps the original SHA-256 and mode for
 action lookup and verifies each file when a miss needs its contents.
 This reduced an OpenTelemetry graph from 14.6 MB to 5.7 MB while keeping
-the sources available offline.
+the sources available offline. Median [warm build time](benchmarks/OTEL_BENCHMARKS.md#generated-go-sources)
+fell from 66.51 to 55.35 ms and fresh HTTP builds from 596 to 562 ms.
 
 For unmodified downloads Fazel can reuse the verified pin and mode. A fresh
 worker can restore cached npm packages without fetching their tarballs. On a miss,

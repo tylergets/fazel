@@ -78,3 +78,35 @@ FAZEL_BENCHMARK_BASELINE=/absolute/path/to/6e9f9d4/fazel nix develop -c go test 
   -run '^$' -bench '^BenchmarkOpenTelemetryEdits$' \
   -benchtime=9x -count=1 -timeout=25m -v ./integration
 ```
+
+## Generated Go sources
+
+In a separate checkout of the exporter, the analysis record shrank from
+14,586,409 to 5,664,252 bytes. Fazel stored 452 generated sources as
+individual DEFLATE streams, reducing those files from 12,052,851 to
+3,085,881 bytes. Their SHA-256 digests and modes let action hits skip
+decompression. A miss can recover just the files it needs.
+
+Median milliseconds on a Ryzen 9 7940HS, eight jobs, alternating independent
+clients. All 56 timed builds matched the 920 products of sandboxed Bazel
+9.3.3, restored 182 actions and evaluated zero BUILD files.
+
+| Cache | Revision | Wall | Analysis | Inputs | Execution |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Warm repeat | `44b6384` | 66.51 | 27.20 | 2.919 | 27.02 |
+| Warm repeat | `9d0124c` | 55.35 | 18.53 | 1.687 | 27.63 |
+| Fresh worker, HTTP | `44b6384` | 596.0 | 46.92 | 2.783 | 535.5 |
+| Fresh worker, HTTP | `9d0124c` | 562.1 | 28.32 | 1.686 | 525.9 |
+
+The smaller graph finished faster in 16 of 17 warm pairs and 9 of 11
+HTTP pairs. Other builds shared the host. HTTP analysis improved in all
+11 pairs; most of the remaining time went to restoring action outputs.
+These trials exclude initial analysis and compression.
+
+```sh
+export FAZEL_BENCHMARK_BASELINE=/absolute/path/to/44b6384/fazel
+nix develop -c go test -run '^$' -bench '^BenchmarkOpenTelemetryWarm$' \
+  -benchtime=17x -timeout=20m -count=1 -v ./integration
+nix develop -c go test -run '^$' -bench '^BenchmarkFreshWorker$/^OpenTelemetry' \
+  -benchtime=11x -timeout=20m -count=1 -v ./integration
+```
