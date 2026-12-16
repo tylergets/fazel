@@ -1112,6 +1112,7 @@ type textAction struct {
 	Content       string            `json:",omitempty"`
 	Packed        *packedText       `json:",omitempty"`
 	Substitutions [][2]string       `json:",omitempty"`
+	Transform     deferredFunction  `json:",omitempty"`
 	Args          *argChunk         `json:",omitempty"`
 	Manifest      map[string]string `json:",omitempty"` // logical path -> exec path, resolved on this worker
 }

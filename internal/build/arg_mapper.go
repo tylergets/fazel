@@ -13,14 +13,16 @@ import (
 	"go.starlark.net/syntax"
 )
 
-// A tree's members are unknown during analysis. Keep the mapper and the
-// helpers it uses as source in the action key, not interpreter bytecode or
-// a live loader. On a graph hit even the declaring repository may be absent.
 type treeMapper struct {
-	Functions []mapperFunction
+	Functions deferredFunction
 	Manual    bool
 	Trees     []mappedTree
 }
+
+// Tree members and workspace status are unknown during analysis. Keep the
+// callback and its helpers as source in the action key, not interpreter
+// bytecode or a live loader. The declaring repository may be absent on a hit.
+type deferredFunction []mapperFunction
 
 type mappedTree struct {
 	Short, Package, Owner string
@@ -37,15 +39,15 @@ var mapperEnv = starlark.StringDict{
 	"proto":  protoModule,
 }
 
-func (a *analyzer) treeMapper(fn *starlark.Function, manual bool) (*treeMapper, error) {
-	m := &treeMapper{Manual: manual}
+func (a *analyzer) deferFunction(fn *starlark.Function) (deferredFunction, error) {
+	var functions deferredFunction
 	seen := map[*starlark.Function]int{}
 	sources := map[string]map[int32]string{}
 	var capture func(*starlark.Function) (int, error)
 	capture = func(fn *starlark.Function) (int, error) {
 		if i, ok := seen[fn]; ok {
 			if i < 0 {
-				return 0, fmt.Errorf("recursive map_each helper %s", fn.Name())
+				return 0, fmt.Errorf("recursive callback helper %s", fn.Name())
 			}
 			return i, nil
 		}
@@ -55,7 +57,7 @@ func (a *analyzer) treeMapper(fn *starlark.Function, manual bool) (*treeMapper, 
 		if sources[file] == nil {
 			src, err := a.graph.Repositories.readFile(file)
 			if err != nil || cache.Digest(src) != a.graph.Modules[file] {
-				return 0, fmt.Errorf("map_each module %s changed during analysis", file)
+				return 0, fmt.Errorf("callback module %s changed during analysis", file)
 			}
 			defs, err := mapperDefinitions(file, src)
 			if err != nil {
@@ -65,7 +67,7 @@ func (a *analyzer) treeMapper(fn *starlark.Function, manual bool) (*treeMapper, 
 		}
 		f := mapperFunction{File: file, Name: fn.Name(), Source: sources[file][fn.Position().Line]}
 		if f.Source == "" {
-			return 0, fmt.Errorf("missing definition for tree map_each %s in %s", fn, file)
+			return 0, fmt.Errorf("missing definition for callback %s in %s", fn, file)
 		}
 		// Both load() bindings and closure captures can shadow globals.
 		// Follow their actual values, including aliases of imported helpers.
@@ -84,7 +86,7 @@ func (a *analyzer) treeMapper(fn *starlark.Function, manual bool) (*treeMapper, 
 			return mapperEnv.Has(name)
 		})
 		if err != nil {
-			return 0, fmt.Errorf("tree map_each %s: %w", fn, err)
+			return 0, fmt.Errorf("callback %s: %w", fn, err)
 		}
 		slices.Sort(names)
 		for _, name := range slices.Compact(names) {
@@ -101,15 +103,15 @@ func (a *analyzer) treeMapper(fn *starlark.Function, manual bool) (*treeMapper, 
 			case starlark.Bool, starlark.Int, starlark.String, starlark.NoneType:
 				f.Source = name + " = " + v.String() + "\n" + f.Source
 			default:
-				return 0, fmt.Errorf("tree map_each %s: unsupported global %s (%s)", fn, name, v.Type())
+				return 0, fmt.Errorf("callback %s: unsupported global %s (%s)", fn, name, v.Type())
 			}
 		}
-		seen[fn] = len(m.Functions)
-		m.Functions = append(m.Functions, f)
+		seen[fn] = len(functions)
+		functions = append(functions, f)
 		return seen[fn], nil
 	}
 	_, err := capture(fn)
-	return m, err
+	return functions, err
 }
 
 func mapperDefinitions(file string, src []byte) (map[int32]string, error) {
@@ -133,13 +135,13 @@ func mapperDefinitions(file string, src []byte) (map[int32]string, error) {
 }
 
 // Recompile only on a miss, with no filesystem, load or rule bindings.
-func (m *treeMapper) function(thread *starlark.Thread) (*starlark.Function, error) {
+func (m deferredFunction) function(thread *starlark.Thread) (*starlark.Function, error) {
 	var functions []*starlark.Function
-	for _, f := range m.Functions {
+	for _, f := range m {
 		env := maps.Clone(mapperEnv)
 		for name, i := range f.Helpers {
 			if i < 0 || i >= len(functions) {
-				return nil, fmt.Errorf("invalid tree map_each helper %s", name)
+				return nil, fmt.Errorf("invalid callback helper %s", name)
 			}
 			env[name] = functions[i]
 		}
@@ -154,12 +156,12 @@ func (m *treeMapper) function(thread *starlark.Thread) (*starlark.Function, erro
 		globals.Freeze()
 		fn, ok := globals[f.Name].(*starlark.Function)
 		if !ok {
-			return nil, fmt.Errorf("missing tree map_each function %s", f.Name)
+			return nil, fmt.Errorf("missing callback function %s", f.Name)
 		}
 		functions = append(functions, fn)
 	}
 	if len(functions) == 0 {
-		return nil, fmt.Errorf("empty tree map_each")
+		return nil, fmt.Errorf("empty callback")
 	}
 	return functions[len(functions)-1], nil
 }

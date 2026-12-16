@@ -537,13 +537,13 @@ func TestCCFeatures(t *testing.T) {
 	files := map[string]string{
 		"WORKSPACE": "",
 		"BUILD": `load(":flags.bzl", "flags", "link_only")
-package(features=["-supports_start_end_lib", "-default_compile_flags"])
-flags(name="flags", features=["default_compile_flags", "treat_warnings_as_errors"])
+package(features=["-supports_start_end_lib", "-default_compile_flags", "-header_modules"])
+flags(name="flags", features=["default_compile_flags", "treat_warnings_as_errors", "-use_header_modules"])
 cc_library(name="init", srcs=["init.cc"], alwayslink=True, features=["default_compile_flags"],
            defines=["INIT_INTERNAL"], linkopts=["-lm"])
 link_only(name="forward", dep=":init")
 link_only(name="repacked", dep=":init", repack=True)
-cc_binary(name="archive", srcs=["main.cc"], deps=[":forward"])
+cc_binary(name="archive", srcs=["main.cc"], deps=[":forward"], features=["-use_header_modules"])
 cc_binary(name="group", srcs=["main.cc"], deps=[":repacked"], features=["supports_start_end_lib"])`,
 		"flags.bzl": `CPP = Label("@bazel_tools//tools/cpp:toolchain_type")
 def _forward(ctx):

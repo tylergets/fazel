@@ -599,6 +599,24 @@ func (e *executor) runAction(ctx context.Context, a *action, dir string) error {
 				return err
 			}
 			content = paramContent(values, text.Args.Format)
+		} else if text.Transform != nil {
+			status, err := os.ReadFile(filepath.Join(dir, a.Inputs[0]))
+			if err != nil {
+				return err
+			}
+			data, err := os.ReadFile(filepath.Join(dir, a.Inputs[1]))
+			if err != nil {
+				return err
+			}
+			content, err = text.Transform.translateStatus(status, string(data))
+			if err != nil {
+				return err
+			}
+			// Like volatile-status.txt, the translated file is refreshed on
+			// every build but does not, by itself, invalidate consumers.
+			if a.Inputs[0] == volatileStatus {
+				e.files[a.Outputs[0]].digest = e.files[volatileStatus].digest
+			}
 		} else if len(a.Inputs) > 0 {
 			data, err := os.ReadFile(filepath.Join(dir, a.Inputs[0]))
 			if err != nil {

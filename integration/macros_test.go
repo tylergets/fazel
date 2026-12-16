@@ -282,6 +282,57 @@ genrule(name="all_api", srcs=[":local", "@api//:external"], outs=["api.txt"], cm
 	}
 }
 
+func TestBuildInfoTransforms(t *testing.T) {
+	s := setup(t)
+	t.Setenv("USE_BAZEL_VERSION", "9.3.3")
+	files := map[string]string{
+		"MODULE.bazel": `bazel_dep(name="platforms", version="1.1.0")`,
+		"BUILD": `filegroup(name="cc", srcs=["@bazel_tools//tools/build_defs/build_info:cc_build_info"], output_group="non_redacted_build_info_files")
+filegroup(name="java", srcs=["@bazel_tools//tools/build_defs/build_info:java_build_info"], output_group="non_redacted_build_info_files")
+filegroup(name="redacted", srcs=["@bazel_tools//tools/build_defs/build_info:cc_build_info"], output_group="redacted_build_info_files")
+genrule(name="stamp", srcs=[":cc"], outs=["copy.h"], cmd="cat $(SRCS) > $@")`,
+	}
+	oracle, root, local := t.TempDir(), t.TempDir(), t.TempDir()
+	writeWorkspace(t, oracle, files)
+	remote := httptest.NewServer(cache.Store{Dir: local}.Handler())
+	defer remote.Close()
+	const prefix = "external/bazel_tools/tools/build_defs/build_info/"
+	p := project{name: "Bazel 9 build info", count: 5}
+	for i, epoch := range []string{"1234567890", "1234567891"} {
+		t.Setenv("SOURCE_DATE_EPOCH", epoch)
+		run(t, oracle, os.Getenv("BAZEL_9"), bazel9Args(root, "build", "//:stamp", "//:java")...)
+		want := p.products(t, filepath.Join(oracle, "bazel-bin"))
+		dir := t.TempDir()
+		writeWorkspace(t, dir, files)
+		args := []string{"--repository_disable_download", "//:stamp", "//:java"}
+		if i == 1 {
+			// Reconstruct the callbacks on a new worker. Only the two
+			// volatile files should refresh; copy.h keeps the first stamp.
+			local = t.TempDir()
+			args = append([]string{"--remote-cache=" + remote.URL}, args...)
+		}
+		st := s.build(t, dir, local, args...)
+		if st.Hit != (i == 1) || st.Executed != 5-3*i || st.Restored != 3*i || i == 1 && st.Evaluations != 0 {
+			t.Fatalf("epoch %s: %+v", epoch, st)
+		}
+		compareProducts(t, want, p.products(t, filepath.Join(dir, "fazel-bin")))
+		t.Logf("epoch %s: five products match Bazel, %+v", epoch, st)
+	}
+	// The same upstream rule declares both groups even without stamping.
+	dir := t.TempDir()
+	writeWorkspace(t, dir, files)
+	if st := s.build(t, dir, local, "--repository_disable_download", "//:redacted"); st.Executed != 1 {
+		t.Fatalf("redacted build: %+v", st)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "fazel-out/volatile-status.txt")); !os.IsNotExist(err) {
+		t.Fatalf("unexpected workspace status: %v", err)
+	}
+	link, err := os.Readlink(filepath.Join(dir, "fazel-bin", prefix, "redacted_file.h"))
+	if err != nil || link != filepath.Join(os.Getenv("FAZEL_BAZEL_TOOLS_9"), "tools/build_defs/build_info/templates/redacted_file.h.template") {
+		t.Fatalf("redacted link: %q, %v", link, err)
+	}
+}
+
 func TestWorkspaceStatus(t *testing.T) {
 	s := setup(t)
 	dir, local := t.TempDir(), t.TempDir()

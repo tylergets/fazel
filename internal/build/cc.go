@@ -82,7 +82,8 @@ const (
 	warningsAsErrors
 	randomSeed
 	stripDebugSymbols
-	modernGCC   // rules_cc's Bazel 9 toolchain uses C++17 and a different flag order.
+	modernGCC // rules_cc's Bazel 9 toolchain uses C++17 and a different flag order.
+	useHeaderModules
 	gccDefaults = defaultCompileFlags | defaultLinkLibs | supportsStartEndLib | randomSeed | stripDebugSymbols
 )
 
@@ -90,6 +91,7 @@ var featureNames = map[string]ccFeatures{
 	"default_compile_flags": defaultCompileFlags, "default_link_libs": defaultLinkLibs,
 	"supports_start_end_lib": supportsStartEndLib, "no_copts_tokenization": noCoptsTokenization,
 	"layering_check": layeringCheck, "parse_headers": parseHeaders, "header_modules": headerModules,
+	"use_header_modules":       useHeaderModules,
 	"treat_warnings_as_errors": warningsAsErrors, "random_seed": randomSeed, "strip_debug_symbols": stripDebugSymbols,
 }
 

@@ -187,6 +187,8 @@ func (s *ruleActions) inspectAction(reg registeredAction) {
 	switch {
 	case act.Link != 0 || act.LinkTarget != "":
 		mnemonic = "Symlink"
+	case act.Text != nil && act.Text.Transform != nil:
+		mnemonic = "TranslateBuildInfo"
 	case act.Text != nil:
 		mnemonic = "FileWrite"
 		if len(act.Inputs) == 0 {

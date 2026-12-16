@@ -275,11 +275,11 @@ func (a *commandArgs) add(thread *starlark.Thread, fn *starlark.Builtin, args st
 					return nil, fmt.Errorf("tree map_each requires a Starlark function")
 				}
 				if deferred == nil {
-					var err error
-					deferred, err = thread.Local("analyzer").(*analyzer).treeMapper(callback, !expand)
+					functions, err := thread.Local("analyzer").(*analyzer).deferFunction(callback)
 					if err != nil {
 						return nil, err
 					}
+					deferred = &treeMapper{Functions: functions, Manual: !expand}
 				}
 				deferred.Trees = append(deferred.Trees, mappedTree{f.short, f.owner.pkg, f.owner.name})
 			}
@@ -400,7 +400,7 @@ func (c *argChunk) expand(dir string, members map[string][]string) ([]string, er
 			}
 			thread = &starlark.Thread{Name: "map_each"}
 			var err error
-			mapper, err = group.Mapper.function(thread)
+			mapper, err = group.Mapper.Functions.function(thread)
 			if err != nil {
 				return nil, err
 			}

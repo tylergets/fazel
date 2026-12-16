@@ -154,6 +154,8 @@ func (s *ruleActions) builtins() starlark.HasAttrs {
 	return record("actions", starlark.StringDict{
 		"write":                      starlark.NewBuiltin("write", s.text),
 		"expand_template":            starlark.NewBuiltin("expand_template", s.text),
+		"transform_info_file":        starlark.NewBuiltin("transform_info_file", s.transformStatus),
+		"transform_version_file":     starlark.NewBuiltin("transform_version_file", s.transformStatus),
 		"template_dict":              starlark.NewBuiltin("template_dict", newTemplateDict),
 		"declare_file":               starlark.NewBuiltin("declare_file", s.declareFile),
 		"declare_directory":          starlark.NewBuiltin("declare_directory", s.declareFile),
