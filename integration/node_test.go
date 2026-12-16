@@ -13,6 +13,65 @@ import (
 	"fazel/internal/cache"
 )
 
+// rules_js writes one unused-inputs list for the splitter itself and one
+// for each tar action. Editing the entry point should leave the splitter, Node
+// runtime and package layers cached, even across independent worktrees.
+func TestJSImageLayer(t *testing.T) {
+	s := setup(t)
+	t.Setenv("USE_BAZEL_VERSION", "9.3.3")
+	p := vitestProject
+	wrapper, err := os.ReadFile(filepath.Join(os.Getenv(p.src), "nix_tools/npm"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkout := func(version string) string {
+		dir := p.checkout(t)
+		// js_image_layer needs NodeInfo.node as an executable File.
+		writeWorkspace(t, dir, map[string]string{
+			"nix_tools/BUILD": `load("@rules_nodejs//nodejs:toolchain.bzl", "nodejs_toolchain")
+nodejs_toolchain(name="toolchain", node="bin/nodejs/node", npm="npm", visibility=["//visibility:public"])`,
+			"nix_tools/bin/nodejs/node": strings.Replace(string(wrapper), "/bin/npm", "/bin/node", 1),
+			"app/BUILD": `load("@aspect_rules_js//js:defs.bzl", "js_binary", "js_image_layer")
+js_binary(name="service", entry_point="main.mjs", data=["version.txt"])
+js_image_layer(name="layers", binary=":service", root="/opt", compression="none")`,
+			"app/main.mjs": `import {readFileSync} from "node:fs";
+console.log("` + version + `", readFileSync(new URL("./version.txt", import.meta.url), "utf8"));`,
+			"app/version.txt": "1.0\n",
+		})
+		if err := os.Chmod(filepath.Join(dir, "nix_tools/bin/nodejs/node"), 0755); err != nil {
+			t.Fatal(err)
+		}
+		return dir
+	}
+	const target = "//app:layers"
+	local := t.TempDir()
+	remote := httptest.NewServer(cache.Store{Dir: local}.Handler())
+	defer remote.Close()
+	var want map[string]fingerprint
+	for i, version := range []string{"one", "one", "two"} {
+		if i != 1 {
+			ref := checkout(version)
+			run(t, ref, os.Getenv("BAZEL_9"), bazel9Args(t.TempDir(), "build", target)...)
+			want = p.scan(t, filepath.Join(ref, "bazel-bin"), ref)
+		}
+		dir := checkout(version)
+		args := []string{"--repository_disable_download", target}
+		if i == 1 {
+			local = t.TempDir()
+			args = append([]string{"--remote-cache=" + remote.URL}, args...)
+		}
+		st := s.build(t, dir, local, args...)
+		got := p.scan(t, filepath.Join(dir, "fazel-bin"), dir)
+		compareProducts(t, want, got)
+		compareProducts(t, got, want)
+		t.Logf("version %s: %d products match Bazel: %+v", version, len(want), st)
+		if st.Hit != (i != 0) || st.Hit && st.Evaluations != 0 || st.Restored+st.Executed != 13 ||
+			st.Executed != []int{13, 0, 2}[i] {
+			t.Fatalf("version %s: %+v", version, st)
+		}
+	}
+}
+
 // js_run_binary uses bazel_lib's map_each callback to pass --bazel-bindir
 // and wraps a FilesToRunProvider with the spawn_binary toolchain.
 func TestJSRunBinary(t *testing.T) {

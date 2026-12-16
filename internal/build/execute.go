@@ -157,7 +157,12 @@ func (e *executor) execute(ctx context.Context, a *action, stageJobs int) (bool,
 		} else if a.Depfile != "" {
 			manifest = cache.Key("includes", []any{platform, a, a.headers.digest, e.files[a.Inputs[0]].digest})
 			if mask, ok := store.Get(manifest); ok && len(mask) == 1+len(a.headers.names) && mask[0] == 1 {
-				key = e.objectKey(manifest, a, mask)
+				key = e.dependencyKey(manifest, a, mask)
+			}
+		} else if a.Run != nil && a.Run.UnusedInputs != nil {
+			manifest = cache.Key("unused-inputs", []any{platform, a})
+			if mask, ok := store.Get(manifest); ok && len(mask) == len(a.Inputs) {
+				key = e.dependencyKey(manifest, a, mask)
 			}
 		} else {
 			parts := make([]any, 0, 2+2*len(a.Inputs))
@@ -284,6 +289,14 @@ func (e *executor) execute(ctx context.Context, a *action, stageJobs int) (bool,
 	if err := e.runAction(ctx, a, dir); err != nil {
 		return false, err
 	}
+	if manifest != "" {
+		mask, err := a.dependencies(dir)
+		if err != nil {
+			return false, err
+		}
+		key = e.dependencyKey(manifest, a, mask)
+		store.Put(manifest, mask)
+	}
 	if a.Directory {
 		tree := pendingTree{name: a.Outputs[0]}
 		defer tree.discard()
@@ -291,14 +304,6 @@ func (e *executor) execute(ctx context.Context, a *action, stageJobs int) (bool,
 			return false, err
 		}
 		return false, e.commitTree(&tree)
-	}
-	if manifest != "" {
-		mask, err := a.dependencies(dir)
-		if err != nil {
-			return false, err
-		}
-		key = e.objectKey(manifest, a, mask)
-		store.Put(manifest, mask)
 	}
 	files := make([][]byte, len(a.Outputs))
 	trees := make(treeBatch, len(a.Trees))

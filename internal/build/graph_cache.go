@@ -622,6 +622,9 @@ func decodeGraph(data []byte) (graph, bool) {
 	}
 	for i := range record.Actions {
 		a := &record.Actions[i]
+		if a.Run != nil && a.Run.UnusedInputs != nil && a.validateUnusedInputs() != nil {
+			return graph{}, false
+		}
 		if a.Depfile == "" {
 			continue
 		}

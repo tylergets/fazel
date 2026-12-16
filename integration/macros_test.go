@@ -288,6 +288,54 @@ Path(out).write_text(repr([os.getenv("PATH"), os.environ["NOTE"], mapped, litera
 	}
 }
 
+// Switching the selected input must re-stage the entire declaration and
+// replace the mask, including when the previous hint came from another worker.
+func TestUnusedInputsSwitch(t *testing.T) {
+	s := setup(t)
+	remote := httptest.NewServer(cache.Store{Dir: t.TempDir()}.Handler())
+	defer remote.Close()
+	files := map[string]string{
+		"WORKSPACE": "",
+		"BUILD": `load(":pick.bzl", "pick")
+pick(name="value", srcs=["select", "left file", "right file"])`,
+		"pick.bzl": `def _impl(ctx):
+    out = ctx.actions.declare_file("result")
+    unused = ctx.actions.declare_file("unused")
+    ctx.actions.run(
+        executable = "` + os.Getenv("FAZEL_PYTHON") + `",
+        inputs = ctx.files.srcs, outputs = [out, unused], unused_inputs_list = unused,
+        arguments = ["-c", """from pathlib import Path
+import sys
+chosen = Path("select").read_text()
+Path(sys.argv[1]).write_bytes(Path(chosen).read_bytes())
+Path(sys.argv[2]).write_text("right file" if chosen == "left file" else "left file")
+""", out.path, unused.path],
+    )
+    return [DefaultInfo(files=depset([out]))]
+pick = rule(implementation=_impl, attrs={"srcs": attr.label_list(allow_files=True)})`,
+		"left file": "left", "right file": "right",
+	}
+	for _, change := range []struct {
+		path, text, want string
+		runs             int
+	}{
+		{"select", "left file", "left", 1},
+		{"right file", "updated", "left", 0},
+		{"select", "right file", "updated", 1},
+		{"left file", "old", "updated", 0},
+		{"right file", "final", "final", 1},
+	} {
+		files[change.path] = change.text
+		dir := t.TempDir()
+		writeWorkspace(t, dir, files)
+		st := s.build(t, dir, t.TempDir(), "--spawn_strategy=isolated", "--remote-cache="+remote.URL, "--remote-upload", "//:value")
+		got, err := os.ReadFile(filepath.Join(dir, "fazel-bin/result"))
+		if err != nil || string(got) != change.want || st.Executed != change.runs || st.Restored != 1-change.runs {
+			t.Fatalf("after %s: %q, %v, %+v", change.path, got, err, st)
+		}
+	}
+}
+
 func TestShellExecutable(t *testing.T) {
 	s := setup(t)
 	dir, local, shell := t.TempDir(), t.TempDir(), filepath.Join(t.TempDir(), "shell")

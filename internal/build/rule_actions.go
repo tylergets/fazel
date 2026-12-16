@@ -309,6 +309,11 @@ func (s *ruleActions) register(act *action, outputs starlark.Iterable, progress 
 	if len(act.Outputs) == 0 {
 		return fmt.Errorf("action requires at least one output")
 	}
+	if act.Run != nil && act.Run.UnusedInputs != nil {
+		if err := act.validateUnusedInputs(); err != nil {
+			return err
+		}
+	}
 	if previous != nil {
 		act.Outputs, act.Trees = unique(act.Outputs), unique(act.Trees)
 	}
@@ -467,12 +472,13 @@ func (act *action) configureRun(env, req *starlark.Dict) error {
 // These fields, like the argv and the tool's own bytes, participate in the
 // action key. A changed runtime dependency must invalidate the generator.
 type runAction struct {
-	Env        []string                   `json:",omitempty"`
-	DefaultEnv bool                       `json:",omitempty"`
-	Workspace  string                     `json:",omitempty"`
-	Runfiles   map[string]runfileManifest `json:",omitempty"`
-	Deferred   []argChunk                 `json:",omitempty"`
-	ParamLimit int                        `json:",omitempty"`
+	Env          []string                   `json:",omitempty"`
+	UnusedInputs *unusedInputsList          `json:",omitempty"`
+	DefaultEnv   bool                       `json:",omitempty"`
+	Workspace    string                     `json:",omitempty"`
+	Runfiles     map[string]runfileManifest `json:",omitempty"`
+	Deferred     []argChunk                 `json:",omitempty"`
+	ParamLimit   int                        `json:",omitempty"`
 }
 
 func (r *runAction) addRunfiles(g *graph, program string, files runfileManifest) error {
@@ -522,8 +528,8 @@ func (s *ruleActions) run(_ *starlark.Thread, _ *starlark.Builtin, args starlark
 	if err := s.checkExecGroup(group); err != nil {
 		return nil, err
 	}
-	if unusedInputs != nil {
-		return nil, fmt.Errorf("unused_inputs_list is unsupported")
+	if unusedInputs != nil && (unusedInputs.directory || unusedInputs.symlink) {
+		return nil, fmt.Errorf("unused_inputs_list must be a regular file")
 	}
 	if err := act.configureRun(env, requirements); err != nil {
 		return nil, err
@@ -536,6 +542,7 @@ func (s *ruleActions) run(_ *starlark.Thread, _ *starlark.Builtin, args starlark
 	if err != nil {
 		return nil, err
 	}
+	numInputs := len(act.Inputs)
 	if err := s.addTools(&act, tools); err != nil {
 		return nil, err
 	}
@@ -556,6 +563,11 @@ func (s *ruleActions) run(_ *starlark.Thread, _ *starlark.Builtin, args starlark
 		act.Args = []string{string(v)}
 	default:
 		return nil, fmt.Errorf("expected executable File, FilesToRunProvider or string, got %s", v.Type())
+	}
+	if unusedInputs != nil {
+		// A tool may also appear in the data files (e.g. Node in a JS
+		// image). Keep the tool dependency even if its data copy is unused.
+		act.Run.UnusedInputs = &unusedInputsList{unusedInputs.name, slices.Clone(act.Inputs[numInputs:])}
 	}
 	act.Inputs = unique(act.Inputs)
 	if err := act.addArguments(arguments); err != nil {
