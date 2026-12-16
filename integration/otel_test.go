@@ -97,23 +97,33 @@ func buildOtel(t testing.TB, ref, root, target string) {
 	run(t, ref, os.Getenv("BAZEL_9"), bazel9Args(root, "build", append(flags, target)...)...)
 }
 
-// Change only a trailing comment so each build has a new action key but
-// all products, including the compiled consumer, must match the same oracle.
-func BenchmarkOpenTelemetryEdits(b *testing.B) {
-	s := setup(b)
+func otelOracle(b *testing.B) map[string]fingerprint {
+	b.Helper()
 	gazelleCaches(b, "OTEL_MODULE_PROXY")
 	b.Setenv("USE_BAZEL_VERSION", "9.3.3")
 	otelWorkspace(b)
 	p := otelProject
 	ref := p.checkout(b)
 	buildOtel(b, ref, b.TempDir(), p.targets[0])
-	want := p.products(b, filepath.Join(ref, "bazel-bin"))
+	return p.products(b, filepath.Join(ref, "bazel-bin"))
+}
+
+func BenchmarkOpenTelemetryWarm(b *testing.B) {
+	s := setup(b)
+	s.benchmarkEdits(b, otelProject, otelOracle(b), 0, func(string, int) {})
+}
+
+// Change only a trailing comment so each build has a new action key but
+// all products, including the compiled consumer, must match the same oracle.
+func BenchmarkOpenTelemetryEdits(b *testing.B) {
+	s := setup(b)
+	want := otelOracle(b)
 	const source = "lib/observability/export.go"
-	original, err := os.ReadFile(filepath.Join(ref, source))
+	original, err := os.ReadFile(filepath.Join(os.Getenv(otelProject.src), source))
 	if err != nil {
 		b.Fatal(err)
 	}
-	s.benchmarkEdits(b, p, want, 1, func(dir string, i int) {
+	s.benchmarkEdits(b, otelProject, want, 1, func(dir string, i int) {
 		writeWorkspace(b, dir, map[string]string{source: fmt.Sprintf("%s// edit %d\n", original, i)})
 	})
 }

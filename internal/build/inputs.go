@@ -88,6 +88,10 @@ func (e *executor) readSource(in *artifact, name string, retained *atomic.Int64)
 	}
 	if r != nil && r.Generated != nil {
 		if file, ok := r.Generated[rel]; ok && r.PinnedTree != "" {
+			if file.packed != nil {
+				in.digest, in.mode = file.packed.Digest, 0444|file.Exec&0111
+				return nil
+			}
 			if file.Download == nil {
 				// The graph owns the verified bytes, even on a worker with
 				// no repository tree. A nil artifact payload means read disk.
@@ -116,6 +120,8 @@ func (e *executor) readSource(in *artifact, name string, retained *atomic.Int64)
 						digest = file.Metadata.Digest
 					} else if file.Download != nil {
 						digest = file.Download.SHA256
+					} else if file.packed != nil {
+						digest = file.packed.Digest
 					} else {
 						digest = cache.Digest(file.Data)
 					}
@@ -277,8 +283,18 @@ func (e *executor) stageSource(in *artifact, name, dest string) error {
 	if r == nil || r.Archive == nil && r.Generated == nil {
 		return in.stageVerified(src, dest, "")
 	}
-	if in.mode.IsDir() && r.Generated != nil {
-		return r.writeGenerated(dest, rel+"/", repositoryCache{store: cache.Store{Dir: e.store.Dir}, offline: true})
+	if r.Generated != nil {
+		c := repositoryCache{store: cache.Store{Dir: e.store.Dir}, offline: true}
+		if in.mode.IsDir() {
+			return r.writeGenerated(dest, rel+"/", c)
+		}
+		if file := r.Generated[rel]; file.packed != nil {
+			data, err := file.contents(c)
+			if err != nil {
+				return err
+			}
+			return os.WriteFile(dest, data, in.mode)
+		}
 	}
 	if r.download != nil {
 		if _, err := os.Stat(src); os.IsNotExist(err) {

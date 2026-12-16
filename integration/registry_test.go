@@ -1397,7 +1397,8 @@ generate = repository_rule(implementation=_impl)`, sha256.Sum256([]byte("seed"))
 		t.Fatalf("overwritten download: %v %s", err, out)
 	}
 	editArchiveSource(t, rule, `"prefix", sha256="0" * 64`, `"prefix", sha256=pin`)
-	s.build(t, dir, local, "//:copy")
+	remote := smallEntryCache(t)
+	s.build(t, dir, local, remote, "--remote-upload", "//:copy")
 	// Damage the published tree without changing size, mtime or mode.
 	files, err := filepath.Glob(filepath.Join(local, "repositories/*/payload"))
 	if err != nil || len(files) != 1 {
@@ -1422,17 +1423,15 @@ generate = repository_rule(implementation=_impl)`, sha256.Sum256([]byte("seed"))
 		t.Fatalf("damaged repository changed cached inputs: %+v", st)
 	}
 	editArchiveSource(t, filepath.Join(dir, "BUILD"), "genrule(", "# reload\ngenrule(")
-	if st := s.build(t, dir, local, "//:copy"); st.Hit || st.Restored != 1 {
+	if st := s.build(t, dir, local, remote, "--remote-upload", "//:copy"); st.Hit || st.Restored != 1 {
 		t.Fatalf("damaged repository changed action inputs: %+v", st)
 	}
-	// The verified local tree can serve analysis, but an empty worker
-	// still needs the bytes from the new graph, even on an action miss.
+	// Only the graph fits the remote cache. Rebuild the missing action
+	// from the captured repository, then change its other input offline.
 	editArchiveSource(t, filepath.Join(dir, "BUILD"), "genrule(", "# reload again\ngenrule(")
-	s.build(t, dir, local, "//:copy")
-	remote := httptest.NewServer(cache.Store{Dir: local}.Handler())
-	defer remote.Close()
+	s.build(t, dir, local, remote, "--remote-upload", "//:copy")
 	fresh := t.TempDir()
-	if st := s.build(t, dir, fresh, "--remote-cache="+remote.URL, "//:copy"); !st.Hit || st.Restored != 1 {
+	if st := s.build(t, dir, fresh, remote, "//:copy"); !st.Hit || st.Evaluations != 0 || st.Executed != 1 {
 		t.Fatalf("fresh worker: %+v", st)
 	}
 	writeWorkspace(t, dir, map[string]string{"suffix": "!"})

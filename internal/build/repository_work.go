@@ -959,6 +959,7 @@ func execResult(code int, stdout, stderr string) starlark.Value {
 // executable bits. A remote hit can reconstruct them without rerunning tools.
 type repoFile struct {
 	Data      []byte
+	packed    *packedText     // graph hit: inflate only when staging an action input
 	Blob      string          `json:",omitempty"` // large archive command output, by SHA-256
 	Exec      os.FileMode     `json:",omitempty"`
 	Download  *downloadedFile `json:",omitempty"`
@@ -980,6 +981,9 @@ func (w *repoWork) referenceMetadata(files map[string]repoFile) {
 }
 
 func (file repoFile) contents(c repositoryCache) ([]byte, error) {
+	if file.packed != nil {
+		return file.packed.unpack()
+	}
 	if ref := file.Metadata; ref != nil {
 		data, err := c.localMetadata(ref.URL)
 		if err != nil || cache.Digest(data) != ref.Digest {

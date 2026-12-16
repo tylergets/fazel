@@ -250,7 +250,7 @@ func (e *executor) execute(ctx context.Context, a *action, stageJobs int) (bool,
 		if err != nil {
 			return false, err
 		}
-		a.Text.Content = content
+		a.Text.Content = string(content)
 	}
 	// A terminal write needs neither a shell nor a private execution tree.
 	if a.Text != nil && len(a.Inputs) == 0 && len(e.files[a.Outputs[0]].producer.children) == 0 {

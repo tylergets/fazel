@@ -2,9 +2,6 @@ package integration_test
 
 import (
 	"fmt"
-	"io"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -12,8 +9,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"fazel/internal/cache"
 )
 
 // A provider carries a generated file across packages. The default output
@@ -239,17 +234,7 @@ func TestLicenseReportEviction(t *testing.T) {
 	ref := p.checkout(t)
 	run(t, ref, os.Getenv("BAZEL_9"), bazel9Args(t.TempDir(), "build", p.targets...)...)
 	want := p.products(t, filepath.Join(ref, "bazel-bin"))
-	handler := cache.Store{Dir: t.TempDir()}.Handler()
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodPut && r.ContentLength > 1<<20 {
-			io.Copy(io.Discard, r.Body)
-			w.WriteHeader(http.StatusNoContent)
-			return
-		}
-		handler.ServeHTTP(w, r)
-	}))
-	defer server.Close()
-	remote := "--remote-cache=" + server.URL
+	remote := smallEntryCache(t)
 	s.build(t, p.checkout(t), t.TempDir(), remote, "--remote-upload", "//:digest")
 	dir, disk := p.checkout(t), t.TempDir()
 	st := s.build(t, dir, disk, remote, "//:digest")

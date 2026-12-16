@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"io/fs"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
@@ -90,6 +92,22 @@ func (s suite) build(t testing.TB, dir, local string, args ...string) stats {
 		t.Fatalf("build stats: %v: %s", err, out)
 	}
 	return st
+}
+
+// Model a cache that silently evicts records larger than 1 MiB.
+func smallEntryCache(t *testing.T) string {
+	t.Helper()
+	handler := cache.Store{Dir: t.TempDir()}.Handler()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPut && r.ContentLength > 1<<20 {
+			io.Copy(io.Discard, r.Body)
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		handler.ServeHTTP(w, r)
+	}))
+	t.Cleanup(server.Close)
+	return "--remote-cache=" + server.URL
 }
 
 type artifact struct {

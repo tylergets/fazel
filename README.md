@@ -1536,6 +1536,12 @@ and reduced the cache record from 123.2 MB to 14.6 MB. Median
 fell from 1.765 s to 970 ms in seven alternating pairs. A worker can
 stage those files directly on a miss, without recreating the module trees.
 
+For graphs with at least 1 MiB of generated payloads, Fazel compresses
+eligible files individually. It keeps the original SHA-256 and mode for
+action lookup and verifies each file when a miss needs its contents.
+This reduced an OpenTelemetry graph from 14.6 MB to 5.7 MB while keeping
+the sources available offline.
+
 For unmodified downloads Fazel can reuse the verified pin and mode. A fresh
 worker can restore cached npm packages without fetching their tarballs. On a miss,
 Fazel verifies the downloaded bytes before the action runs. Omitting
