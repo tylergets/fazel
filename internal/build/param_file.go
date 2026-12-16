@@ -115,6 +115,10 @@ func argvSize(args []string) int {
 	return n
 }
 
+// Bazel reserves space for a parameter file reference per command line,
+// including each contiguous run of literal arguments.
+func paramLimit(chunks int) int { return 32768 - 512*chunks }
+
 // Materialize private response files only on an action miss, once any
 // generated input directories have been verified and staged.
 func (e *executor) expandArgs(act *action, dir string) ([]string, error) {

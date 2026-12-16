@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -74,6 +76,9 @@ func BenchmarkJavaResources(b *testing.B) {
 	benchmarkProjects(b, []project{javaResources}, `- Reproduce with `+"`./scripts/benchmark.sh --java-resources 3`"+`.
   Both tools build the original StarlarkMethodProcessorTest target from
   Bazel 7.6.0 with rules_java 7.11.1, Java Tools 13.8 and OpenJDK 21.
+- Eight jobs, alternating tool order, Bazel batch mode. Cold builds start
+  with empty action caches. The edit reuses the original checkout. Fresh
+  workers use empty local caches and independently seeded loopback HTTP caches.
 - The 115 products include the exec-configured ijar and singlejar tools,
   their C++ objects, the compiled class JAR and the test JAR containing
   31 Java source resources. Test execution is outside the timer.
@@ -136,8 +141,9 @@ func TestJavaTool(t *testing.T) {
 			"BUILD": `load("@rules_java//java:defs.bzl", "java_binary", "java_library")
 genrule(name = "template", outs = ["templates/example/prefix.txt"], cmd = "printf 'generated:' > $@")
 java_library(name = "assets", resources = [":template"], resource_strip_prefix = "templates")
+java_library(name = "invalid", resources = [":template"], resource_strip_prefix = "temp")
 java_binary(name = "Generate", srcs = ["java/example/Generate.java"],
-    resources = ["src/main/resources/example/suffix.txt", "java/example/format.txt"],
+    resources = ["src/main/resources/example/suffix.txt", "java/example/format.txt"] + glob(["assets/*.txt"]),
     runtime_deps = [":assets"])
 [genrule(name = n, tools = [":Generate"], outs = [n + ".txt"],
     cmd = "$(location :Generate) $@ > $@") for n in ["first", "second"]]`,
@@ -155,6 +161,8 @@ public class Generate {
     }
 }`,
 		})
+		// Force SingleJar to read a shell-quoted response file.
+		writeWorkspace(t, dir, javaBulkFiles("assets", ".txt", "data"))
 		return dir
 	}
 	ref := checkout()
@@ -166,6 +174,20 @@ public class Generate {
 		t.Fatalf("expected only the second consumer to execute: %+v", st)
 	}
 	compareProducts(t, want, p.products(t, filepath.Join(dir, "fazel-bin")))
+	cmd := exec.Command(s.binary, "build", "--cache-dir="+cache, "//:invalid")
+	cmd.Dir = dir
+	if out, err := cmd.CombinedOutput(); err == nil || !bytes.Contains(out, []byte("Resource file 'templates/example/prefix.txt' is not under the specified prefix")) {
+		t.Fatalf("invalid resource_strip_prefix: %v: %s", err, out)
+	}
+}
+
+// Exceed the 32 KiB command line limit with paths containing spaces.
+func javaBulkFiles(dir, extension, content string) map[string]string {
+	files := make(map[string]string)
+	for i := range 192 {
+		files[fmt.Sprintf("%s/%s %03d%s", dir, strings.Repeat("long", 44), i, extension)] = content
+	}
+	return files
 }
 
 // A generated implementation can change without changing its interface.
@@ -179,7 +201,7 @@ func TestJavaLibraries(t *testing.T) {
 		"MODULE.bazel": `bazel_dep(name = "rules_java", version = "7.11.1")`,
 		"BUILD": `load("@rules_java//java:defs.bzl", "java_library")
 genrule(name = "generate", srcs = ["Message.in"], outs = ["Message.java"], cmd = "cp $< $@")
-java_library(name = "message", srcs = [":generate"])
+java_library(name = "message", srcs = [":generate"] + glob(["src/*.java"]))
 java_library(name = "greeter", srcs = ["Greeting.java"], deps = [":message"],
     visibility = ["//visibility:public"])`,
 		"Greeting.java": `package example;
@@ -193,6 +215,10 @@ java_binary(name = "runner", srcs = ["Runner.java"], main_class = "example.app.R
 public class Runner {
     public static void main(String[] args) { example.Greeting.sayHi(); }
 }`,
+	}
+	// JavaBuilder and Turbine both need unquoted response files.
+	for name, data := range javaBulkFiles("src", ".java", "package example;") {
+		files[name] = data
 	}
 	cache := t.TempDir()
 	for i, message := range []string{"Hello", "World"} {

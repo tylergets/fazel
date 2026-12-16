@@ -373,9 +373,7 @@ func (act *action) addArguments(arguments *starlark.List) error {
 		maySpill = maySpill || chunk.Param != nil && !chunk.Param.Always
 	}
 	if maySpill {
-		// Bazel reserves space for a parameter file reference per command
-		// line, including each contiguous run of literal arguments.
-		act.Run.ParamLimit = 32768 - 512*chunks
+		act.Run.ParamLimit = paramLimit(chunks)
 	}
 	return nil
 }

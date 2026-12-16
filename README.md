@@ -882,6 +882,12 @@ because it runs with the full JAR. Annotation processors also run from full
 JARs: editing `StarlarkMethodProcessor` reruns its compiler and the four
 JavaBuilder actions that use it.
 
+The [Java resources benchmark](benchmarks/JAVA-RESOURCES_BENCHMARKS.md)
+builds `StarlarkMethodProcessorTest` with 31 bundled Java source files.
+All 30 timed builds matched 115 products. Three-run medians for Fazel and
+batch Bazel 7.6.0 were 12.094 and 20.867 s cold, 336 ms and 8.683 s on
+fresh HTTP workers, and 26 ms and 4.930 s after editing a resource.
+
 Both configurations need the same 139.5 MB JDK platform JAR. On the earlier
 71-product workload at `579db57`, sharing its generator and storing repeated
 compiler arguments once reduced local cache records from 280,040,721 to

@@ -330,6 +330,20 @@ func (a *analyzer) javaResources(l label, j *javaAttrs) ([]javaResource, error) 
 	return resources, nil
 }
 
+// Keep the executable (including Java's JVM flags and -jar) inline. The
+// compilers read one literal argument per line; SingleJar uses shell quoting.
+func javaAction(inputs, outputs, args []string, fixed int, format string) action {
+	act := action{Inputs: inputs, Outputs: outputs, Args: args}
+	if argvSize(args) > paramLimit(2) {
+		act.Args = args[:fixed]
+		act.Run = &runAction{DefaultEnv: true, Deferred: []argChunk{{
+			At: fixed, Values: args[fixed:], Format: format,
+			Param: &paramFile{Reference: argFormat{"@", ""}, Always: true},
+		}}}
+	}
+	return act
+}
+
 func (a *analyzer) javaResourceJar(resources []javaResource, classes, jar string) error {
 	tool, err := a.javaTool("singlejar_cc_bin")
 	if err != nil {
@@ -346,7 +360,7 @@ func (a *analyzer) javaResourceJar(resources []javaResource, classes, jar string
 		}
 		args = append(args, arg)
 	}
-	a.graph.Actions = append(a.graph.Actions, action{Inputs: inputs, Outputs: []string{jar}, Args: args})
+	a.graph.Actions = append(a.graph.Actions, javaAction(inputs, []string{jar}, args, 1, "shell"))
 	return nil
 }
 
@@ -497,6 +511,7 @@ func (a *analyzer) compileJava(l label, r *rule, srcs, runtime []string) (target
 	}
 	jvm = append(jvm, tc.jvm...)
 	args := append(jvm[:len(jvm):len(jvm)], "-jar", tc.tools+"/JavaBuilder_deploy.jar")
+	fixed := len(args)
 	args = append(args,
 		"--output", classes, "--native_header_output", outputs[1], "--output_manifest_proto", outputs[2], "--compress_jar")
 	if len(srcs) > 0 {
@@ -540,7 +555,7 @@ func (a *analyzer) compileJava(l label, r *rule, srcs, runtime []string) (target
 	}
 	full := append(inputs[:len(inputs):len(inputs)], classpath...)
 	full = append(full, manifests...)
-	a.graph.Actions = append(a.graph.Actions, action{Inputs: unique(append(full, processorInputs...)), Outputs: outputs, Args: args})
+	a.graph.Actions = append(a.graph.Actions, javaAction(unique(append(full, processorInputs...)), outputs, args, fixed, "multiline"))
 	if classes != jar {
 		if err := a.javaResourceJar(resources, classes, jar); err != nil {
 			return target{}, err
@@ -552,14 +567,16 @@ func (a *analyzer) compileJava(l label, r *rule, srcs, runtime []string) (target
 			return target{files: []string{jar}, java: info, runfiles: runtime}, nil
 		}
 		info.jar, info.hjar, info.jdeps = jar, base+"-hjar.jar", base+"-hjar.jdeps"
-		header := append(jvm, "-Dturbine.ctSymPath="+tc.home+"/lib/ct.sym", "-jar", tc.tools+"/turbine_direct_binary_deploy.jar",
-			"--output", info.hjar, "--output_deps", info.jdeps, "--bootclasspath", tc.boot)
+		header := append(jvm, "-Dturbine.ctSymPath="+tc.home+"/lib/ct.sym", "-jar", tc.tools+"/turbine_direct_binary_deploy.jar")
+		fixed := len(header)
+		header = append(header, "--output", info.hjar, "--output_deps", info.jdeps, "--bootclasspath", tc.boot)
 		header = append(header, sources...)
 		if len(direct) > 0 {
 			header = append(append(header, "--classpath"), direct...)
 		}
 		header = append(header, "--reduce_classpath_mode", "NONE")
-		info.header = &action{Inputs: append(inputs, direct...), Outputs: []string{info.hjar, info.jdeps}, Args: header}
+		hjar := javaAction(append(inputs, direct...), []string{info.hjar, info.jdeps}, header, fixed, "multiline")
+		info.header = &hjar
 		return target{files: []string{jar}, java: info, runfiles: runtime}, nil
 	}
 
