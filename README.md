@@ -498,6 +498,8 @@ It compares the complete JSON with Bazel 7 (`applicable_licenses`) and
 Bazel 9 (`package_metadata`) on cold, shared-disk and fresh HTTP builds.
 With [4,095 licenses](benchmarks/LICENSE_ANALYSIS.md), indexing provider
 depsets cut median cold build time from 2.254 s to 693 ms across 11 pairs.
+The [five-state comparison](benchmarks/LICENSES_BENCHMARKS.md) adds a
+checksum action and changes one nested filegroup's license assignment.
 
 At `72eea08`, the cold and shared-disk comparisons covered **51 workloads and 6,294
 products per cache state**: 30 Bazel 7 workloads and 21 Bazel 9 workloads.
@@ -1667,6 +1669,7 @@ nix develop -c go test -count=1 -v ./...          # Run tests with verbose outpu
 ./scripts/benchmark.sh --transitions 3            # C++ variants, wrapped test and split transitions
 ./scripts/benchmark.sh --exec 3                   # Target and exec generators
 ./scripts/benchmark.sh --providers 3              # Provider examples and 2,048 libraries
+./scripts/benchmark.sh --licenses 3               # 4,095 licenses, JSON inventory and checksum
 ./scripts/benchmark.sh --venv 3                   # rules_venv Python source indexing and lint aspect
 ./scripts/benchmark.sh --ruff 3                   # rules_venv Ruff aspect and Python source edits
 ./scripts/benchmark.sh --lint 3                   # ShellCheck and Ruff aspects, SARIF and Python edits

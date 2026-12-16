@@ -201,6 +201,31 @@ func BenchmarkLicenseAnalysis(b *testing.B) {
 	samples.report(b)
 }
 
+func editLicense(t testing.TB, dir string) {
+	editArchiveSource(t, filepath.Join(dir, "lib/sub/BUILD"), "//:notice1", "//:notice2")
+}
+
+func BenchmarkLicenses(b *testing.B) {
+	b.Setenv("USE_BAZEL_VERSION", "9.3.3")
+	p := licenseWorkspace(b, 4095)
+	editArchiveSource(b, filepath.Join(os.Getenv(p.src), "BUILD"), `licenses_used(name="manifest", deps=[":bundle"])`,
+		`licenses_used(name="manifest", deps=[":bundle"])
+genrule(name="digest", srcs=[":manifest"], outs=["manifest.sha256"], cmd="sha256sum < $< > $@")`)
+	p.targets, p.count = []string{"//:digest"}, 2
+	benchmarkProjects(b, []project{p}, `- Reproduce with `+"`./scripts/benchmark.sh --licenses 3`"+`. The upstream
+  licenses_used macro and gather_licenses_info aspect collect 4,095 MIT
+  notices from overlapping filegroup closures. Two more targets reuse
+  notices, one via a package default. A third opts out.
+- Compare the complete JSON and its SHA-256 file after every build.
+  Bazel writes JSON internally and caches the checksum action on disk
+  or HTTP. Fazel caches both. Changing a nested BUILD file to select a
+  different license requires reanalysis and changes both outputs.
+- Eight jobs, offline inputs and alternating tool order. Bazel 9.3.3 runs
+  in batch mode with installation extraction excluded. The HTTP workers
+  start with empty local caches. Checkout and comparison are untimed.
+`)
+}
+
 // A filegroup requests only a named output; its contents depend on the
 // selected toolchain and the order and values of configured dictionary keys.
 func TestConfiguredOutputGroup(t *testing.T) {
